@@ -882,7 +882,7 @@ async fn a_moment_of_any_year_is_a_key_a_second_read_finds(pool: PgPool) {
     sqlx::raw_sql(
         "CREATE TABLE ticks (at timestamptz PRIMARY KEY, label text NOT NULL);
          INSERT INTO ticks VALUES ('9999-12-31T23:59:59-06:00', 'end of time'), ('infinity', 'never'),
-                                  ('0001-01-01 00:00:00+00 BC', 'long ago'), ('2026-12-02T12:00:00.123456Z', 'now');
+                                  ('-infinity', 'always'), ('0001-01-01 00:00:00+00 BC', 'long ago'), ('2026-12-02T12:00:00.123456Z', 'now');
          GRANT SELECT ON ticks TO automations_reader;",
     )
     .execute(&pool)
@@ -891,7 +891,7 @@ async fn a_moment_of_any_year_is_a_key_a_second_read_finds(pool: PgPool) {
     let facts = facts(&pool).await;
     let query = facts.query("ticks").unwrap().select("label").unwrap();
     let rows = query.fetch(&pool, &Scope::All, &at()).await.unwrap();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     let keyed = query
         .statement(&Scope::Keys(vec![rows[0].key().to_vec()]), &at())
         .unwrap();
@@ -1006,7 +1006,7 @@ async fn a_key_without_time_zone_is_the_same_whatever_the_zone_of_the_read(pool:
     sqlx::raw_sql(
         "CREATE TABLE readings (at timestamp PRIMARY KEY, label text NOT NULL);
          INSERT INTO readings VALUES ('2026-03-08 02:30', 'in the gap'), ('2026-03-08 03:30', 'after'),
-                                     ('infinity', 'never');
+                                     ('infinity', 'never'), ('-infinity', 'always');
          GRANT SELECT ON readings TO automations_reader;",
     )
     .execute(&pool)
@@ -1016,7 +1016,7 @@ async fn a_key_without_time_zone_is_the_same_whatever_the_zone_of_the_read(pool:
     let query = facts.query("readings").unwrap().select("label").unwrap();
     let new_york = at().in_time_zone("America/New_York").unwrap();
     let rows = query.fetch(&pool, &Scope::All, &new_york).await.unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     let keys: Vec<&[Value]> = rows.iter().map(Row::key).collect();
     assert_ne!(keys[0], keys[1]);
     for row in &rows {
@@ -1026,6 +1026,42 @@ async fn a_key_without_time_zone_is_the_same_whatever_the_zone_of_the_read(pool:
                 .await
                 .unwrap();
             assert_eq!(again.len(), 1, "{row:?}");
+            assert_eq!(again[0].fact("label"), row.fact("label"));
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_date_key_and_a_composite_key_with_a_moment_find_their_rows(pool: PgPool) {
+    shop(&pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE days (d date PRIMARY KEY, label text NOT NULL);
+         INSERT INTO days VALUES ('2026-12-02', 'today'), ('infinity', 'never'), ('-infinity', 'always');
+         CREATE TABLE series (id int8, at timestamp, label text NOT NULL, PRIMARY KEY (id, at));
+         INSERT INTO series VALUES (1, '2026-12-02 10:00', 'reading'), (2, '-infinity', 'first'),
+                                   (2, 'infinity', 'last');
+         GRANT SELECT ON days, series TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let facts = facts(&pool).await;
+    for table in ["days", "series"] {
+        let query = facts.query(table).unwrap().select("label").unwrap();
+        let rows = query.fetch(&pool, &Scope::All, &at()).await.unwrap();
+        assert_eq!(rows.len(), 3, "{table}");
+        let one_by_one: Vec<Vec<Value>> = rows.iter().map(|r| r.key().to_vec()).collect();
+        let together = query
+            .fetch(&pool, &Scope::Keys(one_by_one.clone()), &at())
+            .await
+            .unwrap();
+        assert_eq!(together.len(), 3, "{table}");
+        for (row, key) in rows.iter().zip(one_by_one) {
+            let again = query
+                .fetch(&pool, &Scope::Keys(vec![key]), &at())
+                .await
+                .unwrap();
+            assert_eq!(again.len(), 1, "{table}: {row:?}");
             assert_eq!(again[0].fact("label"), row.fact("label"));
         }
     }

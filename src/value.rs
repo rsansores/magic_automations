@@ -182,7 +182,7 @@ pub(crate) fn micros(time: SystemTime) -> i64 {
     let saturate = |d: Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
     match time.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(after) => saturate(after),
-        Err(before) => -saturate(before.duration()),
+        Err(before) => i64::try_from(before.duration().as_micros()).map_or(i64::MIN, |m| -m),
     }
 }
 
@@ -288,6 +288,8 @@ mod tests {
             SystemTime::UNIX_EPOCH + Duration::from_micros(i64::MAX.unsigned_abs())
         );
         assert_eq!(micros(from_micros(-5)), -5);
+        assert_eq!(micros(from_micros(i64::MIN)), i64::MIN);
+        assert_eq!(micros(from_micros(i64::MAX)), i64::MAX);
         assert_eq!(rfc3339(from_micros(i64::MAX)), "infinity");
         assert_eq!(rfc3339(from_micros(i64::MIN)), "-infinity");
         assert_eq!(
