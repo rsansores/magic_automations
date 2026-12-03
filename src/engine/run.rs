@@ -172,6 +172,9 @@ impl Engine {
             .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
         let mut tx = self.pool().begin().await?;
         self.0.session.begin(&mut tx, rule).await?;
+        // After the session, which may change `current_user`, and on the
+        // read's own connection: RLS applies to the role the read runs as.
+        crate::role::holds_row_security(&mut tx, None).await?;
         if past.is_some() {
             sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
                 .bind(crate::value::rfc3339(at.now()))
@@ -954,17 +957,19 @@ async fn gate(
     Ok(held(guards, last.map(Into::into), in_last_hour, now).map(Gate::Held))
 }
 
-/// Whether a run that failed so may succeed if run again: not a rule that
-/// no longer checks, nor a statement the database refuses for what it says
-/// — a key not of its column's type, a grant the role lacks — which fail
-/// the same however often they run.
-fn worth_retrying(error: &Error) -> bool {
+/// Whether a read that failed so — a run's, or a follow-up's recheck — may
+/// succeed if tried again: not a rule that no longer checks, nor a
+/// statement the database refuses for what it says — a key not of its
+/// column's type, a grant the role lacks — nor a read refused for a role
+/// that bypasses row-level security, which fail the same however often
+/// they run.
+pub(crate) fn worth_retrying(error: &Error) -> bool {
     let refused = |e: &dyn sqlx::error::DatabaseError| {
         e.code()
             .is_some_and(|code| code.starts_with("22") || code.starts_with("42"))
     };
     match error {
-        Error::Invalid(_) => false,
+        Error::Invalid(_) | Error::Facts(crate::Error::BypassesRowSecurity { .. }) => false,
         Error::Database(sqlx::Error::Database(e))
         | Error::Facts(crate::Error::Database(sqlx::Error::Database(e))) => !refused(e.as_ref()),
         _ => true,

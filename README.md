@@ -14,8 +14,7 @@ twice:
   is not granted is not in the catalogue, so what an automation can see is
   what the database says it can. Which rows it sees is still row-level
   security's to decide, when a fact is read — so the role must be one it
-  holds: not a superuser, not `BYPASSRLS`, not the tables' owner unless
-  security is forced on it.
+  holds ([Security](#security)).
 - **A field is a column the role can read**, typed in a small closed set —
   text, integer, decimal, boolean, timestamp, date, uuid, json, an enum and
   its values, or *other* for the rest — and described by the column's
@@ -355,8 +354,9 @@ as in memory.
 
 Which rows the statement reads, of the subject and of every list an
 aggregation runs over, is row-level security's to decide: run it in a
-transaction as the automations' role. A role that bypasses it reads every
-row.
+transaction as the automations' role. `Query::fetch` runs on the executor
+it is given, as whatever role that is: a role that bypasses row-level
+security reads every row ([Security](#security)).
 
 ## The engine
 
@@ -482,6 +482,38 @@ the guard that held a row back, what fired, and what became of each job.
 trigger would have — each tick of a sweep, each event the application's
 `History` has — and returns the rows it would have fired for, doing nothing.
 With `History::table_at`, rows are read as they were at each moment.
+
+## Security
+
+Row-level security is the boundary between one tenant's rows and
+another's. The crate refuses to read as a role that bypasses it — a
+superuser or a role with `BYPASSRLS` — wherever it sets up the read; what
+it does not set up, the application keeps behind that boundary:
+
+- `Catalog::introspect` refuses such a role — `Error::BypassesRowSecurity`,
+  naming the role and why (`RlsBypass::Superuser`, `RlsBypass::BypassRls`).
+  The pool it reads through only reads the system catalogues, and may be
+  any role.
+- The engine reads a rule's facts as its `Session` leaves the transaction —
+  the role row-level security applies to is `current_user`, whatever the
+  connection logged in as — and refuses the read, before it runs, when that
+  role is such a role. Every read of the engine is one of those: events,
+  sweeps, runs on demand, follow-ups and backtests.
+- The engine checks the role, not what a `History::table_at` reads: a
+  history table needs the policies of its live table, and a view over one
+  `security_invoker`.
+- A table's owner bypasses row-level security on it too, unless the table
+  says `FORCE ROW LEVEL SECURITY`. That is not checked: make the
+  automations' role own nothing it reads, or force security on what it
+  owns.
+- `Query::fetch` runs on the executor the application gives it, and checks
+  nothing: run it in a transaction as the automations' role
+  (`SET LOCAL ROLE`).
+
+```sql
+CREATE ROLE automations_reader NOLOGIN;      -- not SUPERUSER, not BYPASSRLS
+GRANT automations_reader TO app;             -- the pool's role may SET ROLE to it
+```
 
 ## Examples
 

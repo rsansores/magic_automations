@@ -11,9 +11,20 @@ pub enum Error {
     /// A schema the catalogue was asked for does not exist.
     #[error("no schema is named {0}")]
     UnknownSchema(String),
-    /// No role has the name the catalogue was asked for.
+    /// No role has the name the catalogue was asked for, or the one a
+    /// rule's facts would be read as.
     #[error("no role is named {0}")]
     UnknownRole(String),
+    /// The role facts would be read as bypasses row-level security, which
+    /// is the boundary between the rows of one tenant and another's:
+    /// automations never read as such a role.
+    #[error("`{role}` bypasses row-level security ({reason}), and automations read only as a role it holds")]
+    BypassesRowSecurity {
+        /// The role.
+        role: String,
+        /// Why it bypasses it.
+        reason: RlsBypass,
+    },
     /// A query was scoped to keys, and its subject has no primary key the
     /// role can read.
     #[error(
@@ -40,4 +51,23 @@ pub enum Error {
         /// The schemas they are in.
         schemas: [String; 2],
     },
+}
+
+/// Why a role bypasses row-level security.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RlsBypass {
+    /// It is a superuser.
+    Superuser,
+    /// It has the attribute `BYPASSRLS`.
+    BypassRls,
+}
+
+impl std::fmt::Display for RlsBypass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RlsBypass::Superuser => "a superuser",
+            RlsBypass::BypassRls => "BYPASSRLS",
+        })
+    }
 }

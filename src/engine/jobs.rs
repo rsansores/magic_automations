@@ -758,9 +758,12 @@ impl Engine {
                         self.now(),
                     )
                     .await
-                    .map_err(|e| match e {
-                        Error::Invalid(invalid) => Failure::permanent(invalid.to_string()),
-                        other => Failure::transient(other.to_string()),
+                    .map_err(|e| {
+                        if super::run::worth_retrying(&e) {
+                            Failure::transient(e.to_string())
+                        } else {
+                            Failure::permanent(e.to_string())
+                        }
                     })?;
                 match rows.first().filter(|r| r.holds()) {
                     Some(row) => {

@@ -8,8 +8,9 @@
 //! ([`Field`]s), and the foreign keys between them, walked either way
 //! ([`Relation`]s). Nothing is declared twice: a fact is a column, its
 //! description the column's comment, and what an automation may see is what
-//! its role is granted. Row-level security still decides which rows it sees,
-//! for a role it holds (see [`Catalog::introspect_in`]).
+//! its role is granted. Row-level security still decides which rows it sees:
+//! a role that bypasses it is refused (see [`Catalog::introspect_in`] and
+//! [`Error::BypassesRowSecurity`]).
 //!
 //! A fact path names a field from a subject, through relations
 //! (`customer.district.name` from an order); [`Catalog::resolve`] resolves
@@ -99,12 +100,13 @@ mod lint;
 mod model;
 mod path;
 mod query;
+mod role;
 mod sql;
 mod value;
 mod window;
 
 pub use catalog::Catalog;
-pub use error::Error;
+pub use error::{Error, RlsBypass};
 pub use expr::{Cause, ExpressionError, Position};
 pub use facts::{DefinitionError, Facts};
 pub use formula::{Aggregation, Formula, Function};

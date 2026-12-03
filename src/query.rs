@@ -374,7 +374,9 @@ impl<'f> Query<'f> {
     /// holds unless [`Row::holds`] says otherwise. Rows come in key order.
     ///
     /// Run it in a transaction as the automations' role, so that
-    /// row-level security decides which rows it reads.
+    /// row-level security decides which rows it reads. The role is not
+    /// checked here: on an executor that is a superuser or has `BYPASSRLS`,
+    /// it reads every row.
     ///
     /// # Errors
     ///

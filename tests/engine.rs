@@ -12,7 +12,7 @@ use magic_automations::engine::{
     EventKey, Execution, Failure, Guard, Guards, History, Interval, JobState, Notice, Notifier,
     Outcome, Question, QuietHours, Reply, RunOutcome, Trigger, Variable,
 };
-use magic_automations::{Catalog, Facts, Subject, Value};
+use magic_automations::{Catalog, Facts, RlsBypass, Subject, Value};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -280,18 +280,23 @@ struct Shop {
     writes: Writes,
 }
 
+/// A role of the whole server with `attributes`, made once.
+async fn role(pool: &PgPool, name: &str, attributes: &str) {
+    sqlx::raw_sql(&format!(
+        "DO $$ BEGIN
+             CREATE ROLE {name} NOLOGIN {attributes};
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+         END $$"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// The shop, its role and the engine's tables, with Ann and Bob in the
 /// North and Cid in the South, none owing; the clock at noon.
 async fn shop(pool: PgPool) -> Shop {
-    sqlx::raw_sql(
-        "DO $$ BEGIN
-             CREATE ROLE automations_reader NOLOGIN;
-         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
-         END $$",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    role(&pool, ROLE, "").await;
     sqlx::raw_sql(include_str!("../examples/schema.sql"))
         .execute(&pool)
         .await
@@ -745,6 +750,159 @@ async fn a_request_runs_a_rule_once(pool: PgPool) {
     assert_eq!(outcome(&log), (2, 2, RunOutcome::Completed));
     let again = shop.engine.run(rule.id, keys, "r-1", None).await.unwrap();
     assert_eq!(outcome(&shop.engine.log(again).await.unwrap()).1, 0);
+}
+
+/// A rule reads the rows its role's policies show it, and never as a role
+/// that bypasses them, whatever its session sets.
+#[sqlx::test]
+async fn a_rule_reads_only_as_a_role_row_level_security_holds(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    sqlx::raw_sql(
+        "ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY north ON customers FOR SELECT TO automations_reader
+             USING (district_id = 1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rule = active(&shop, "Paid", paid()).await;
+    let sweep = active(&shop, "Overdue", overdue()).await;
+    let keys = vec![vec![Value::Int(1)], vec![Value::Int(3)]];
+    let run = shop
+        .engine
+        .run(rule.id, keys.clone(), "r-1", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (2, 1, RunOutcome::Completed),
+        "Cid, in the South, is not read"
+    );
+
+    role(&pool, "automations_superuser", "SUPERUSER").await;
+    role(&pool, "automations_bypass", "BYPASSRLS").await;
+    // Granted the read, so without the check Cid would fire.
+    sqlx::raw_sql("GRANT SELECT ON ALL TABLES IN SCHEMA public TO automations_bypass")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (name, why) in [
+        ("automations_superuser", RlsBypass::Superuser),
+        ("automations_bypass", RlsBypass::BypassRls),
+    ] {
+        let past = Engine::builder(
+            pool.clone(),
+            Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+        )
+        .session(engine::AsRole(name.into()))
+        .history(Past)
+        .build();
+        let refused = |e: &Error| {
+            matches!(
+                e,
+                Error::Facts(magic_automations::Error::BypassesRowSecurity { role, reason })
+                    if role == name && *reason == why
+            )
+        };
+        // A run that fails so is logged, and handing it again would not help.
+        let run = past
+            .run(rule.id, keys.clone(), &format!("r-{name}"), None)
+            .await
+            .unwrap();
+        let log = past.log(run).await.unwrap();
+        let reason = Error::Facts(magic_automations::Error::BypassesRowSecurity {
+            role: name.into(),
+            reason: why,
+        })
+        .to_string();
+        assert_eq!(
+            outcome(&log),
+            (0, 0, RunOutcome::Failed { reason }),
+            "{name}"
+        );
+        let from = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
+        let to = Utc.with_ymd_and_hms(2026, 11, 2, 0, 0, 0).unwrap().into();
+        let err = past.backtest(sweep.id, from, to).await.unwrap_err();
+        assert!(refused(&err), "{name}: {err}");
+    }
+}
+
+/// The dead job of an overdue follow-up of Ann's, its recheck read as
+/// `session`'s role once `setup` ran after the facts were read; and the
+/// notices sent.
+async fn dead_follow_up(pool: PgPool, session: &str, setup: &str) -> (engine::Job, Vec<String>) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().action(Action::FollowUp {
+            after: Interval::days(3),
+            recheck: None,
+            then: vec![notify("{{name}} still owes")],
+        }),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    shop.engine.sweep(rule.id).await.unwrap();
+    shop.work().await;
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    sqlx::raw_sql(setup).execute(&pool).await.unwrap();
+    let clock = shop.clock.clone();
+    let engine = Engine::builder(pool.clone(), facts)
+        .session(engine::AsRole(session.into()))
+        .notifier(shop.notices.clone())
+        .clock(move || clock.now())
+        .build();
+    shop.clock.advance(Duration::from_secs(3 * 24 * 60 * 60));
+    while engine.work().await.unwrap() > 0 {}
+    let mut dead = engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap();
+    assert_eq!(dead.len(), 1, "{:?}", shop.notices.titles());
+    assert_eq!(dead[0].attempts, 1);
+    (dead.remove(0), shop.notices.titles())
+}
+
+/// A follow-up's recheck refused for its session's role is dead at once,
+/// though the role may read the table.
+#[sqlx::test]
+async fn a_follow_up_read_as_a_role_that_bypasses_row_level_security_is_dead(pool: PgPool) {
+    role(&pool, "automations_bypass", "BYPASSRLS").await;
+    let (job, notices) = dead_follow_up(
+        pool,
+        "automations_bypass",
+        "GRANT SELECT ON customers TO automations_bypass",
+    )
+    .await;
+    assert!(
+        job.error
+            .as_deref()
+            .is_some_and(|e| e.contains("bypasses row-level security")),
+        "{:?}",
+        job.error
+    );
+    assert_eq!(notices, ["Ann is overdue"]);
+}
+
+/// A recheck the database refuses for what it says fails the same however
+/// often it runs: dead at once, as a run is not handed again.
+#[sqlx::test]
+async fn a_follow_up_whose_recheck_the_database_refuses_is_dead(pool: PgPool) {
+    let (job, notices) = dead_follow_up(
+        pool,
+        ROLE,
+        "REVOKE SELECT ON customers FROM automations_reader",
+    )
+    .await;
+    assert!(
+        job.error
+            .as_deref()
+            .is_some_and(|e| e.contains("permission denied")),
+        "{:?}",
+        job.error
+    );
+    assert_eq!(notices, ["Ann is overdue"]);
 }
 
 // Guards.
@@ -1534,11 +1692,8 @@ async fn a_schema_of_that_name_that_is_not_the_engines_is_refused(pool: PgPool) 
 /// migrations; and an engine refuses a database without it.
 #[sqlx::test(migrations = false)]
 async fn a_host_runs_each_step_in_a_migration_of_its_own(pool: PgPool) {
-    let facts = Facts::new(
-        Catalog::introspect(&pool, "postgres")
-            .await
-            .unwrap_or_else(|_| panic!("the test's user reads the catalogue")),
-    );
+    role(&pool, ROLE, "").await;
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
     let engine = Engine::builder(pool.clone(), facts).build();
     assert!(
         matches!(engine.start().await, Err(Error::Schema(why)) if why.contains("not installed"))

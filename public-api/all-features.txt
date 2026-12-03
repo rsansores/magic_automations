@@ -1460,6 +1460,9 @@ impl core::marker::UnsafeUnpin for magic_automations::DefinitionError
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::DefinitionError
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::DefinitionError
 #[non_exhaustive] pub enum magic_automations::Error
+pub magic_automations::Error::BypassesRowSecurity
+pub magic_automations::Error::BypassesRowSecurity::reason: magic_automations::RlsBypass
+pub magic_automations::Error::BypassesRowSecurity::role: alloc::string::String
 pub magic_automations::Error::Database(sqlx_core::error::Error)
 pub magic_automations::Error::DuplicateSubject
 pub magic_automations::Error::DuplicateSubject::name: alloc::string::String
@@ -1672,6 +1675,27 @@ impl core::marker::Unpin for magic_automations::PathError
 impl core::marker::UnsafeUnpin for magic_automations::PathError
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::PathError
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::PathError
+#[non_exhaustive] pub enum magic_automations::RlsBypass
+pub magic_automations::RlsBypass::BypassRls
+pub magic_automations::RlsBypass::Superuser
+impl core::clone::Clone for magic_automations::RlsBypass
+pub fn magic_automations::RlsBypass::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::RlsBypass
+impl core::cmp::PartialEq for magic_automations::RlsBypass
+pub fn magic_automations::RlsBypass::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::RlsBypass
+pub fn magic_automations::RlsBypass::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::RlsBypass
+pub fn magic_automations::RlsBypass::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::RlsBypass
+impl core::marker::StructuralPartialEq for magic_automations::RlsBypass
+impl core::marker::Freeze for magic_automations::RlsBypass
+impl core::marker::Send for magic_automations::RlsBypass
+impl core::marker::Sync for magic_automations::RlsBypass
+impl core::marker::Unpin for magic_automations::RlsBypass
+impl core::marker::UnsafeUnpin for magic_automations::RlsBypass
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::RlsBypass
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::RlsBypass
 #[non_exhaustive] pub enum magic_automations::Scope
 pub magic_automations::Scope::All
 pub magic_automations::Scope::Keys(alloc::vec::Vec<alloc::vec::Vec<magic_automations::Value>>)
