@@ -165,9 +165,15 @@ impl From<SystemTime> for Value {
     }
 }
 
-/// A moment in RFC 3339, in UTC, to the microsecond.
+/// A moment in RFC 3339, in UTC, to the microsecond; `infinity` or
+/// `-infinity`, as PostgreSQL writes them, for one beyond any date.
 pub(crate) fn rfc3339(time: SystemTime) -> String {
-    clamped(time).to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    let m = micros(time);
+    match DateTime::from_timestamp_micros(m) {
+        Some(t) => t.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+        None if m < 0 => "-infinity".to_owned(),
+        None => "infinity".to_owned(),
+    }
 }
 
 /// Microseconds from the Unix epoch, saturating.
@@ -179,15 +185,37 @@ pub(crate) fn micros(time: SystemTime) -> i64 {
     }
 }
 
-/// The moment `micros` microseconds from the Unix epoch.
+/// The moment `micros` microseconds from the Unix epoch. One beyond any
+/// date chrono holds is infinity — the latest or earliest moment — and one
+/// the platform cannot hold is the nearest it can.
 pub(crate) fn from_micros(micros: i64) -> SystemTime {
-    let d = Duration::from_micros(micros.unsigned_abs());
-    let moment = if micros >= 0 {
-        SystemTime::UNIX_EPOCH.checked_add(d)
-    } else {
-        SystemTime::UNIX_EPOCH.checked_sub(d)
+    let micros = match DateTime::from_timestamp_micros(micros) {
+        Some(_) => micros,
+        None if micros < 0 => i64::MIN,
+        None => i64::MAX,
     };
-    moment.unwrap_or(SystemTime::UNIX_EPOCH)
+    let at = |m: i128| {
+        let m = i64::try_from(m).expect("between two i64");
+        let d = Duration::from_micros(m.unsigned_abs());
+        if m >= 0 {
+            SystemTime::UNIX_EPOCH.checked_add(d)
+        } else {
+            SystemTime::UNIX_EPOCH.checked_sub(d)
+        }
+    };
+    let (mut fits, mut over) = (0_i128, i128::from(micros));
+    if let Some(t) = at(over) {
+        return t;
+    }
+    while (over - fits).abs() > 1 {
+        let middle = fits + (over - fits) / 2;
+        if at(middle).is_some() {
+            fits = middle;
+        } else {
+            over = middle;
+        }
+    }
+    at(fits).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// A moment as chrono has it, to the microsecond: one beyond its range is
@@ -213,6 +241,11 @@ mod rfc3339 {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
         let text = String::deserialize(d)?;
+        match text.as_str() {
+            "infinity" => return Ok(super::from_micros(i64::MAX)),
+            "-infinity" => return Ok(super::from_micros(i64::MIN)),
+            _ => {}
+        }
         DateTime::parse_from_rfc3339(&text)
             .map(|t| super::from_micros(t.with_timezone(&Utc).timestamp_micros()))
             .map_err(serde::de::Error::custom)
@@ -245,6 +278,14 @@ mod tests {
             SystemTime::UNIX_EPOCH + Duration::from_micros(i64::MAX.unsigned_abs())
         );
         assert_eq!(micros(from_micros(-5)), -5);
+        assert_eq!(rfc3339(from_micros(i64::MAX)), "infinity");
+        assert_eq!(rfc3339(from_micros(i64::MIN)), "-infinity");
+        assert_eq!(
+            Value::Timestamp(far).key_text().as_deref(),
+            Some("infinity")
+        );
+        let beyond = DateTime::<Utc>::MAX_UTC.timestamp_micros() + 1;
+        assert_eq!(micros(from_micros(beyond)), i64::MAX);
         assert_eq!(clamped(from_micros(i64::MIN)), DateTime::<Utc>::MIN_UTC);
     }
 
@@ -267,11 +308,20 @@ mod tests {
             Value::Int(2),
             Value::from("a"),
             Value::Timestamp(t),
+            Value::Timestamp(from_micros(i64::MAX)),
+            Value::Timestamp(from_micros(i64::MIN)),
         ];
         let json = serde_json::to_value(&values).unwrap();
         assert_eq!(
             json,
-            serde_json::json!(["null", {"int": 2}, {"string": "a"}, {"timestamp": "2025-12-02T12:00:00Z"}])
+            serde_json::json!([
+                "null",
+                {"int": 2},
+                {"string": "a"},
+                {"timestamp": "2025-12-02T12:00:00Z"},
+                {"timestamp": "infinity"},
+                {"timestamp": "-infinity"}
+            ])
         );
         assert_eq!(serde_json::from_value::<Vec<Value>>(json).unwrap(), values);
     }

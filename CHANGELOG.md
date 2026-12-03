@@ -36,8 +36,9 @@ What the catalogue reads and what the linter finds are unchanged.
   (`Query::fetch`), each aggregation a grouped subquery. The conditions
   joined by `&&` the database computes as CEL would are its `WHERE`
   (`Query::in_database`); the rest is evaluated in memory
-  (`Query::in_memory`) and a `Row` says whether it holds. Every value is a
-  bound parameter.
+  (`Query::in_memory`) and a `Row` says whether it holds, and why a
+  registered fact has no value (`Row::fault`). Every value is a bound
+  parameter. A time zone is a name or an ISO offset (`-06:00`).
 - **Values.** `Value` and `ValueType`: what a fact is in a condition. A
   moment is a `std::time::SystemTime`, to the microsecond; `infinity` and
   `-infinity` are the latest and earliest. A decimal NaN is null. A

@@ -324,7 +324,7 @@ fn bind(binds: &mut Binds, value: &cel::Value) -> Option<String> {
             cel::Value::Bool(b) => Bind::Bool(*b),
             cel::Value::Int(i) => Bind::Int(*i),
             cel::Value::UInt(u) => Bind::Int(i64::try_from(*u).ok()?),
-            cel::Value::Float(f) => Bind::Double(*f),
+            cel::Value::Float(f) if !f.is_nan() => Bind::Double(*f),
             cel::Value::String(s) => Bind::Text(s.to_string()),
             cel::Value::Timestamp(t) => Bind::Timestamp(t.with_timezone(&Utc)),
             _ => return None,

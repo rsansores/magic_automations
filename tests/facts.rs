@@ -786,3 +786,68 @@ async fn now_is_the_moment_unless_the_subject_has_a_fact_of_that_name(pool: PgPo
     );
     assert!(facts.check("orders", "customer.now < placed_at").is_ok());
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_iso_offset_is_the_zone_of_that_offset(pool: PgPool) {
+    shop(&pool).await;
+    // 03:00 UTC is the day before in Mexico City (UTC-6), today in UTC+6.
+    order(
+        &pool,
+        1,
+        1.0,
+        "paid",
+        Utc.with_ymd_and_hms(2026, 12, 2, 3, 0, 0).unwrap(),
+    )
+    .await;
+    let mut facts = facts(&pool).await;
+    facts
+        .define(
+            "customers",
+            "today",
+            Aggregation::count(ORDERS)
+                .within(Window::Days(0))
+                .by("placed_at")
+                .into(),
+        )
+        .unwrap();
+    let today = |zone: &'static str| {
+        let (pool, facts) = (&pool, &facts);
+        async move { values(pool, facts, "today", &at().in_time_zone(zone)).await[0].clone() }
+    };
+    assert_eq!(today("America/Mexico_City").await, Value::Int(0));
+    assert_eq!(today("-06:00").await, Value::Int(0));
+    assert_eq!(today("+06:00").await, Value::Int(1));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_decimal_key_is_read_exactly_and_rows_come_in_its_order(pool: PgPool) {
+    shop(&pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE lots (code numeric PRIMARY KEY, label text NOT NULL);
+         INSERT INTO lots VALUES (9, 'nine'), (10, 'ten'), (-1, 'minus one'), (-2, 'minus two'),
+                                 (12345678901234567890.123, 'long');
+         GRANT SELECT ON lots TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let facts = facts(&pool).await;
+    let query = facts.query("lots").unwrap().select("label").unwrap();
+    let rows = query.fetch(&pool, &Scope::All, &at()).await.unwrap();
+    let keys: Vec<&[Value]> = rows.iter().map(Row::key).collect();
+    assert_eq!(
+        keys,
+        [
+            &[Value::from("-2")][..],
+            &[Value::from("-1")],
+            &[Value::from("9")],
+            &[Value::from("10")],
+            &[Value::from("12345678901234567890.123")],
+        ]
+    );
+    let again = query
+        .fetch(&pool, &Scope::Keys(vec![rows[4].key().to_vec()]), &at())
+        .await
+        .unwrap();
+    assert_eq!(again[0].fact("label"), Some(&Value::from("long")));
+}

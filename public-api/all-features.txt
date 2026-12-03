@@ -726,6 +726,7 @@ impl magic_automations::Row
 pub fn magic_automations::Row::error(&self) -> core::option::Option<&str>
 pub fn magic_automations::Row::fact(&self, &str) -> core::option::Option<&magic_automations::Value>
 pub fn magic_automations::Row::facts(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, magic_automations::Value>
+pub fn magic_automations::Row::fault(&self, &str) -> core::option::Option<&str>
 pub fn magic_automations::Row::holds(&self) -> bool
 pub fn magic_automations::Row::key(&self) -> &[magic_automations::Value]
 impl core::clone::Clone for magic_automations::Row

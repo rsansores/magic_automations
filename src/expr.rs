@@ -846,9 +846,9 @@ fn scalar(ty: &Ty) -> bool {
 fn bindable(value: &cel::Value) -> bool {
     match value {
         cel::Value::UInt(u) => i64::try_from(*u).is_ok(),
+        cel::Value::Float(f) => !f.is_nan(),
         cel::Value::Bool(_)
         | cel::Value::Int(_)
-        | cel::Value::Float(_)
         | cel::Value::String(_)
         | cel::Value::Timestamp(_)
         | cel::Value::Null => true,
@@ -1077,6 +1077,17 @@ mod tests {
             .filter("name == 'ñññññ' && vip")
             .unwrap();
         assert_eq!(query.in_database(), ["name == 'ñññññ'", "vip"]);
+    }
+
+    #[test]
+    fn a_comparison_with_not_a_number_is_cels_alone() {
+        let facts = Facts::new(sample());
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .filter("total < double('NaN') && total in [1.0, double('NaN')] && total > 1.0")
+            .unwrap();
+        assert_eq!(query.in_database(), ["total > 1.0"]);
     }
 
     #[test]

@@ -36,8 +36,8 @@ impl At {
     }
 
     /// The same moment, its days counted in `time_zone`: a name the
-    /// database knows (`America/Mexico_City`), or an offset (`-06:00`).
-    /// One it does not know fails the query.
+    /// database knows (`America/Mexico_City`), or an ISO 8601 offset from
+    /// UTC (`-06:00`, behind it). One it does not know fails the query.
     pub fn in_time_zone(mut self, time_zone: &str) -> Self {
         time_zone.clone_into(&mut self.time_zone);
         self
@@ -86,6 +86,7 @@ impl Scope {
 pub struct Row {
     key: Vec<Value>,
     facts: BTreeMap<String, Value>,
+    faults: BTreeMap<String, String>,
     verdict: Result<bool, String>,
 }
 
@@ -117,6 +118,13 @@ impl Row {
     /// The error the condition has for the row, if any.
     pub fn error(&self) -> Option<&str> {
         self.verdict.as_ref().err().map(String::as_str)
+    }
+
+    /// Why the fact of `path` has no value, when it is a registered fact
+    /// whose function returned a value of another type than its own: it
+    /// reads as null, and a condition that reads it has this error.
+    pub fn fault(&self, path: &str) -> Option<&str> {
+        self.faults.get(path).map(String::as_str)
     }
 }
 
@@ -385,6 +393,13 @@ impl<'f> Query<'f> {
             }
         }));
 
+        let faults = self
+            .uses
+            .iter()
+            .zip(errors)
+            .zip(&self.shown)
+            .filter_map(|((u, e), shown)| Some((u.path.clone(), e.filter(|_| *shown)?)))
+            .collect();
         let facts = self
             .uses
             .iter()
@@ -396,6 +411,7 @@ impl<'f> Query<'f> {
         Row {
             key,
             facts,
+            faults,
             verdict,
         }
     }
@@ -441,6 +457,15 @@ impl<'f> Query<'f> {
             })
             .collect()
     }
+}
+
+/// Whether `zone` is an ISO 8601 offset: `+hh:mm` or `-hh:mm`.
+fn iso_offset(zone: &str) -> bool {
+    let b = zone.as_bytes();
+    b.len() == 6
+        && matches!(b[0], b'+' | b'-')
+        && b[3] == b':'
+        && [1, 2, 4, 5].iter().all(|&i| b[i].is_ascii_digit())
 }
 
 /// The verdict of the conditions evaluated in memory, as CEL's `&&` has
@@ -619,9 +644,16 @@ impl<'q, 'f> Writer<'q, 'f> {
         self.now.clone().expect("bound")
     }
 
+    /// The time zone's parameter. An ISO offset is an interval: as text,
+    /// PostgreSQL would read it as a POSIX zone, whose sign is the other.
     fn zone(&mut self) -> String {
         if self.zone.is_none() {
-            self.zone = Some(self.binds.bind(Bind::Text(self.at.time_zone.clone())));
+            let zone = &self.at.time_zone;
+            let mut parameter = self.binds.bind(Bind::Text(zone.clone()));
+            if iso_offset(zone) {
+                parameter.push_str("::interval");
+            }
+            self.zone = Some(parameter);
         }
         self.zone.clone().expect("bound")
     }
@@ -671,6 +703,7 @@ impl<'q, 'f> Writer<'q, 'f> {
                 _ => self.field("\"r\"", field).value,
             };
             base_columns.push(format!("{value} AS \"k{i}\""));
+            base_columns.push(format!("\"r\".{} AS \"o{i}\"", ident(c)));
         }
         let mut columns: Vec<ValueType> = key_types.clone();
         let read = |sql: String, ty: ValueType| match ty {
@@ -766,7 +799,7 @@ impl<'q, 'f> Writer<'q, 'f> {
             sql.push_str(cte);
         }
         let order: Vec<String> = (0..key_types.len())
-            .map(|i| format!("\"b\".\"k{i}\""))
+            .map(|i| format!("\"b\".\"o{i}\""))
             .collect();
         sql.push_str(&format!(
             " SELECT {} FROM \"base\" \"b\"{} WHERE {}",
@@ -1219,6 +1252,25 @@ mod tests {
     }
 
     #[test]
+    fn an_iso_offset_is_an_interval_and_a_name_is_text() {
+        let facts = facts();
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .select("spent_30d")
+            .unwrap();
+        let sql = |zone: &str| {
+            query
+                .statement(&Scope::All, &at().in_time_zone(zone))
+                .unwrap()
+                .sql
+        };
+        assert!(sql("-06:00").contains("AT TIME ZONE $2::text::interval"));
+        assert!(sql("America/Mexico_City").contains("AT TIME ZONE $2::text)"));
+        assert!(!iso_offset("-6:00") && !iso_offset("UTC") && iso_offset("+05:30"));
+    }
+
+    #[test]
     fn a_scope_of_keys_binds_them_cast_to_the_key() {
         let facts = facts();
         let query = facts.query("customers").unwrap().select("name").unwrap();
@@ -1370,6 +1422,11 @@ mod tests {
         );
         assert!(row.holds(), "{row:?}");
         assert_eq!(row.fact("score"), Some(&Value::Null));
+        assert_eq!(
+            row.fault("score"),
+            Some("`score` is a int, and its function returned a string")
+        );
+        assert_eq!(row.fault("name"), None);
     }
 
     #[test]
