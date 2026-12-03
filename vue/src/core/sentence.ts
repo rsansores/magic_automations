@@ -10,7 +10,7 @@ import { parseInterval, parseSchedule } from './durations.js'
 import { count, normalizeLocale } from './format.js'
 import type { Translate } from './i18n.js'
 import type { Names } from './names.js'
-import { placeholdersIn } from './rule.js'
+import { pieces } from './rule.js'
 
 /** How a sentence is said: the words, the locale, and what things are
  * called. */
@@ -54,14 +54,15 @@ export function sayInterval(interval: Interval, say: Pick<Say, 't'>): string {
 
 /** What `text`'s `{{…}}` stand for, said: each fact by its name. */
 function sayText(text: string, subject: string, say: Say): string {
-  let said = text
-  for (const name of placeholdersIn(text))
-    if (!name.startsWith('ai.') && !name.startsWith('document.'))
-      said = said.replaceAll(
-        new RegExp(`\\{\\{\\s*${name.replaceAll('.', '\\.')}\\s*\\}\\}`, 'g'),
-        say.names.fact(subject, name),
-      )
-  return said
+  return pieces(text)
+    .map((piece) =>
+      'text' in piece
+        ? piece.text
+        : piece.name.startsWith('ai.') || piece.name.startsWith('document.')
+          ? `{{${piece.name}}}`
+          : say.names.fact(subject, piece.name),
+    )
+    .join('')
 }
 
 function sayValue(clause: Clause, subject: string, say: Say): string {
@@ -128,7 +129,7 @@ function sayAction(action: Action, subject: string, say: Say): string {
         return t('sentence.action.ask')
       case 'follow_up': {
         const after = sayInterval(action.after, say)
-        return action.recheck == null
+        return action.recheck == null || action.recheck.trim() === ''
           ? t('sentence.action.follow_up', { after })
           : t('sentence.action.follow_up.recheck', {
               after,

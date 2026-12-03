@@ -9,6 +9,7 @@
 
 import type { FactOption } from './catalogue.js'
 import { intervalOf, parseInterval, secondsOf, type Length } from './durations.js'
+import { parseMoment } from './time.js'
 
 export type Operator =
   | 'eq'
@@ -35,7 +36,9 @@ export type Operator =
   /** A moment after another: `x > timestamp("…")`. */
   | 'after'
 
-export type Literal = string | number | boolean
+/** A value a clause compares with. An integer too large for a number to
+ * hold exactly is a bigint. */
+export type Literal = string | number | bigint | boolean
 
 /** One thing that must hold of a row. */
 export interface Clause {
@@ -118,27 +121,47 @@ function celDuration(length: Length): string {
  * since CEL compares an int with an int and a double with a double. */
 function literal(value: Literal, type: string | null | undefined): string {
   if (typeof value === 'string') return JSON.stringify(value)
-  if (typeof value === 'boolean') return String(value)
+  if (typeof value === 'boolean' || typeof value === 'bigint') return String(value)
   if (type === 'double' && Number.isInteger(value)) return `${value}.0`
   return String(value)
 }
 
-/** Why a clause cannot be written, or null. */
-export function clauseProblem(clause: Clause): 'value' | 'values' | null {
+/** Whether `value` is one a fact of `type` (`int`, `double`, `string`,
+ * `bool`, `timestamp`) is compared with; any value but a non-finite number
+ * when the type is not known. */
+export function literalFits(value: Literal, type?: string | null): boolean {
+  switch (type) {
+    // CEL as the crate checks it compares an int with a double, either way.
+    case 'int':
+    case 'double':
+      return typeof value === 'bigint' || (typeof value === 'number' && Number.isFinite(value))
+    case 'string':
+      return typeof value === 'string'
+    case 'bool':
+      return typeof value === 'boolean'
+    default:
+      return typeof value !== 'number' || Number.isFinite(value)
+  }
+}
+
+/** Why a clause cannot be written, or null: it lacks its value, or holds
+ * one that is no value of its fact's `type`, when it is known. */
+export function clauseProblem(clause: Clause, type?: string | null): 'value' | 'values' | null {
   switch (operandOf(clause.op)) {
     case 'none':
       return null
     case 'many':
-      return clause.values && clause.values.length > 0 ? null : 'values'
+      return clause.values && clause.values.length > 0 && clause.values.every((v) => literalFits(v, type))
+        ? null
+        : 'values'
     case 'interval':
       return typeof clause.value === 'string' && parseInterval(clause.value) ? null : 'value'
     case 'moment':
-      return typeof clause.value === 'string' && !Number.isNaN(Date.parse(clause.value)) ? null : 'value'
-    case 'one':
-      return clause.value === undefined ||
-        (typeof clause.value === 'number' && !Number.isFinite(clause.value))
-        ? 'value'
-        : null
+      return typeof clause.value === 'string' && parseMoment(clause.value) != null ? null : 'value'
+    case 'one': {
+      const text = ['contains', 'starts_with', 'ends_with'].includes(clause.op) ? 'string' : type
+      return clause.value === undefined || !literalFits(clause.value, text) ? 'value' : null
+    }
   }
 }
 
@@ -148,9 +171,9 @@ export function writeClause(
   clause: Clause,
   typeOf?: (path: string) => string | null | undefined,
 ): string | undefined {
-  if (clauseProblem(clause)) return undefined
   const { fact, op, value, values } = clause
   const type = typeOf?.(fact)
+  if (clauseProblem(clause, type)) return undefined
   const list = () => `[${(values ?? []).map((v) => literal(v, type)).join(', ')}]`
   switch (op) {
     case 'is_true':
@@ -197,7 +220,10 @@ export function writeCondition(
 // ---------------------------------------------------------------- reading
 
 type Token =
-  { t: 'name'; v: string } | { t: 'string'; v: string } | { t: 'number'; v: number } | { t: 'op'; v: string }
+  | { t: 'name'; v: string }
+  | { t: 'string'; v: string }
+  | { t: 'number'; v: number | bigint }
+  | { t: 'op'; v: string }
 
 /** CEL's tokens, as far as clauses use them; null at anything else. */
 function tokens(text: string): Token[] | null {
@@ -243,7 +269,11 @@ function tokens(text: string): Token[] | null {
     }
     const number = /^\d+(\.\d+)?([eE][+-]?\d+)?/.exec(text.slice(i))
     if (number) {
-      out.push({ t: 'number', v: Number(number[0]) })
+      const n = Number(number[0])
+      out.push({
+        t: 'number',
+        v: /^\d+$/.test(number[0]) && !Number.isSafeInteger(n) ? BigInt(number[0]) : n,
+      })
       i += number[0].length
       continue
     }
@@ -291,7 +321,8 @@ function clause(ts: Token[]): Clause | null {
     const tok = peek()
     if (tok?.t === 'op' && tok.v === '-' && peek(1)?.t === 'number') {
       i += 2
-      return -(ts[i - 1] as { v: number }).v
+      const n = (ts[i - 1] as { v: number | bigint }).v
+      return typeof n === 'bigint' ? -n : -n
     }
     if (tok?.t === 'string' || tok?.t === 'number') {
       i++
@@ -387,7 +418,7 @@ function clause(ts: Token[]): Clause | null {
   // path < timestamp("…"), path > timestamp("…")
   const moment = call('timestamp')
   if (moment !== null) {
-    if (!done() || Number.isNaN(Date.parse(moment))) return null
+    if (!done() || parseMoment(moment) == null) return null
     if (op.v === '<') return { fact, op: 'before', value: moment }
     if (op.v === '>') return { fact, op: 'after', value: moment }
     return null

@@ -50,13 +50,18 @@ export function fold(text: string): string {
   return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 }
 
-/** The rules whose name or subject holds every word of `query`, case and
- * accents aside; every rule for no query. */
-export function searchRules<T extends Pick<RuleRow, 'name' | 'subject'>>(rows: T[], query: string): T[] {
+/** The rules whose name or subject — as the database names it, or as
+ * `subjectName` says it — holds every word of `query`, case and accents
+ * aside; every rule for no query. */
+export function searchRules<T extends Pick<RuleRow, 'name' | 'subject'>>(
+  rows: T[],
+  query: string,
+  subjectName: (subject: string) => string = (s) => s,
+): T[] {
   const words = fold(query).split(/\s+/).filter(Boolean)
   if (words.length === 0) return rows
   return rows.filter((row) => {
-    const text = fold(`${row.name} ${row.subject}`)
+    const text = fold(`${row.name} ${row.subject} ${subjectName(row.subject)}`)
     return words.every((w) => text.includes(w))
   })
 }

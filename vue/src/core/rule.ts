@@ -8,7 +8,7 @@
 // Every function returns a new definition and leaves the one it was given
 // as it was, so an editor keeps the saved version beside the draft.
 
-import type { Action, Definition, Invalid, Trigger } from './contract/types.js'
+import type { Action, Definition, Trigger } from './contract/types.js'
 
 /** The steps of a rule, in the order an editor shows them. */
 export const STEPS = ['when', 'only_if', 'ask', 'do', 'limits'] as const
@@ -127,11 +127,10 @@ export function stepOf(part: string): Step {
   }
 }
 
-/** Whether a refusal is about the action at `path` itself or a part of it,
- * not one nested inside it. */
-export function refuses(invalid: Invalid | null | undefined, path: ActionPath): boolean {
-  if (!invalid) return false
-  const at = pathOf(invalid.part)
+/** Whether a part of the rule is the action at `path` itself or a part of
+ * it — `actions[0].then[1].to` is in `[0, 1]` — not one nested inside it. */
+export function partIn(part: string, path: ActionPath): boolean {
+  const at = pathOf(part)
   return at != null && at.length === path.length && at.every((index, i) => index === path[i])
 }
 
@@ -215,7 +214,9 @@ export function walkActions(definition: Definition): { action: Action; path: num
  * `ask`; a document's name and address (`document.name`, `document.url`)
  * in what runs after a `document`. */
 export function placeholdersAt(definition: Definition, path: ActionPath): string[] {
-  const names = (definition.ask?.fields ?? []).map((f) => `ai.${f}`)
+  // `ai.answer` is an answer's words wherever it is: a field of that name
+  // gives no other.
+  const names = (definition.ask?.fields ?? []).filter((f) => f !== 'answer').map((f) => `ai.${f}`)
   let list = definition.actions
   for (const index of path.slice(0, -1)) {
     const action = list[index]
@@ -228,17 +229,65 @@ export function placeholdersAt(definition: Definition, path: ActionPath): string
   return names
 }
 
+/** A piece of a text: as written, or a `{{…}}` and the name it holds. */
+export type Piece = { text: string } | { name: string }
+
+/** A text cut into what is written and its `{{…}}`, as magic_channels
+ * reads it: a placeholder runs from a `{{` to the first `}}` after it,
+ * whatever it holds, its name trimmed; a `{{` with no `}}` after it is
+ * text. */
+export function pieces(text: string): Piece[] {
+  const found: Piece[] = []
+  let rest = text
+  for (;;) {
+    const start = rest.indexOf('{{')
+    const end = start === -1 ? -1 : rest.indexOf('}}', start + 2)
+    if (end === -1) {
+      if (rest !== '') found.push({ text: rest })
+      return found
+    }
+    if (start > 0) found.push({ text: rest.slice(0, start) })
+    found.push({ name: rest.slice(start + 2, end).trim() })
+    rest = rest.slice(end + 2)
+  }
+}
+
 /** The `{{…}}` a text holds, in order, each once. */
 export function placeholdersIn(text: string): string[] {
   const found: string[] = []
-  for (const match of text.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g))
-    if (!found.includes(match[1]!)) found.push(match[1]!)
+  for (const piece of pieces(text)) if ('name' in piece && !found.includes(piece.name)) found.push(piece.name)
   return found
+}
+
+/** A definition as JSON with what is absent and what is null alike, and
+ * every object's keys in order: two that say the same thing are equal. */
+function normal(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normal)
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, v]) => v != null)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => [k, normal(v)]),
+    )
+  return value ?? null
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(normal(a)) === JSON.stringify(normal(b))
+
+/** Whether two definitions say the same thing: a key absent in one and null
+ * in the other, or in another order, is no difference. */
+export function sameDefinition(a: Definition, b: Definition): boolean {
+  return same(a, b)
+}
+
+/** A row's key, as one text: its values, by commas. */
+export function keyText(key: unknown[]): string {
+  return key.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ')
 }
 
 /** Which steps differ between two versions of a rule. */
 export function changedSteps(before: Definition, after: Definition): Step[] {
-  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
   const changed: Step[] = []
   if (
     !same(before.subject, after.subject) ||

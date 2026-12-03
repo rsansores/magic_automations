@@ -85,6 +85,20 @@ describe('a draft', () => {
     expect(problemsOf(event, catalogue).map((p) => p.code)).toEqual(['no_event', 'no_action'])
   })
 
+  it('refuses an event rule about rows a key of several columns names', () => {
+    const lines = {
+      subjects: [{ ...listing.subjects[0]!, name: 'lines', key: ['order_id', 'product_id'] }],
+    }
+    const event: Definition = {
+      ...emptyDefinition('lines'),
+      trigger: { on: 'event', types: ['line.added.v1'], key: 'subject' },
+      actions: [{ do: 'notify', audience: 'a', title: 't', body: 'b' }],
+    }
+    expect(problemsOf(event, { facts: lines }).map((p) => [p.part, p.code])).toEqual([
+      ['trigger.key', 'composite_key'],
+    ])
+  })
+
   it('nests four actions deep at most', () => {
     const nest = (depth: number): ReturnType<typeof newAction> =>
       depth === 0

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // A condition, drawn as its clauses — a fact, an operator, a value, each
-// that must hold — or as its text when it is more than clauses.
+// that must hold — or as its text when it is more than clauses. What a
+// field gives is read by the condition editor; this only binds it.
 import { computed } from 'vue'
 import type { FactOption } from '../core/catalogue.js'
-import { operandOf, type Clause, type Literal } from '../core/condition.js'
+import { operandOf, type Clause } from '../core/condition.js'
 import type { Translate } from '../core/i18n.js'
 import type { Names } from '../core/names.js'
+import { literalText } from '../core/values.js'
 import IntervalInput from './IntervalInput.vue'
 import type { ConditionEditor } from './useCondition.js'
 
@@ -20,29 +22,9 @@ const props = defineProps<{
 
 const usable = computed(() => props.facts.filter((f) => f.valueType != null))
 const clauses = computed(() => props.condition.clauses.value ?? [])
-
-/** A typed value as its fact takes it. */
-function parse(text: string, fact: FactOption | undefined): Literal {
-  if (fact?.valueType === 'int') return Number.parseInt(text, 10)
-  if (fact?.valueType === 'double') return Number.parseFloat(text)
-  return text
-}
-const valuesOf = (clause: Clause) => (clause.values ?? []).map(String)
-function toggle(index: number, clause: Clause, value: string, on: boolean) {
-  const values = valuesOf(clause).filter((v) => v !== value)
-  props.condition.update(index, { values: on ? [...values, value] : values })
-}
-function list(index: number, clause: Clause, text: string) {
-  const fact = props.condition.factOf(clause.fact)
-  props.condition.update(index, {
-    values: text
-      .split(',')
-      .map((v) => v.trim())
-      .filter(Boolean)
-      .map((v) => parse(v, fact)),
-  })
-}
-const momentOf = (value: Literal | undefined) => (typeof value === 'string' ? value.slice(0, 16) : '')
+const valuesOf = (clause: Clause) => (clause.values ?? []).map(literalText)
+const isNumber = (clause: Clause) =>
+  ['int', 'double'].includes(props.condition.factOf(clause.fact)?.valueType ?? '')
 </script>
 
 <template>
@@ -62,7 +44,7 @@ const momentOf = (value: Literal | undefined) => (typeof value === 'string' ? va
           @change="condition.update(index, { fact: ($event.target as HTMLSelectElement).value })"
         >
           <option v-if="!usable.some((f) => f.path === clause.fact)" :value="clause.fact">
-            {{ clause.fact }}
+            {{ names.fact(subject, clause.fact) }}
           </option>
           <option v-for="fact in usable" :key="fact.path" :value="fact.path">
             {{ names.fact(subject, fact.path) }}
@@ -83,8 +65,8 @@ const momentOf = (value: Literal | undefined) => (typeof value === 'string' ? va
           <select
             v-if="(condition.factOf(clause.fact)?.values.length ?? 0) > 0"
             :aria-label="t('condition.value')"
-            :value="clause.value"
-            @change="condition.update(index, { value: ($event.target as HTMLSelectElement).value })"
+            :value="literalText(clause.value)"
+            @change="condition.setValue(index, ($event.target as HTMLSelectElement).value)"
           >
             <option value="" disabled />
             <option v-for="v in condition.factOf(clause.fact)?.values" :key="v" :value="v">
@@ -94,15 +76,13 @@ const momentOf = (value: Literal | undefined) => (typeof value === 'string' ? va
           <input
             v-else
             :type="
-              ['int', 'double'].includes(condition.factOf(clause.fact)?.valueType ?? '') ? 'number' : 'text'
+              isNumber(clause) && !['contains', 'starts_with', 'ends_with'].includes(clause.op)
+                ? 'number'
+                : 'text'
             "
             :aria-label="t('condition.value')"
-            :value="clause.value"
-            @input="
-              condition.update(index, {
-                value: parse(($event.target as HTMLInputElement).value, condition.factOf(clause.fact)),
-              })
-            "
+            :value="literalText(clause.value)"
+            @input="condition.setValue(index, ($event.target as HTMLInputElement).value)"
           />
         </template>
         <template v-else-if="operandOf(clause.op) === 'many'">
@@ -116,7 +96,7 @@ const momentOf = (value: Literal | undefined) => (typeof value === 'string' ? va
               <input
                 type="checkbox"
                 :checked="valuesOf(clause).includes(v)"
-                @change="toggle(index, clause, v, ($event.target as HTMLInputElement).checked)"
+                @change="condition.toggle(index, v, ($event.target as HTMLInputElement).checked)"
               />
               {{ names.value(subject, clause.fact, v) }}
             </label>
@@ -126,7 +106,7 @@ const momentOf = (value: Literal | undefined) => (typeof value === 'string' ? va
             type="text"
             :aria-label="t('condition.value')"
             :value="valuesOf(clause).join(', ')"
-            @change="list(index, clause, ($event.target as HTMLInputElement).value)"
+            @change="condition.setValue(index, ($event.target as HTMLInputElement).value)"
           />
         </template>
         <IntervalInput
@@ -140,8 +120,8 @@ const momentOf = (value: Literal | undefined) => (typeof value === 'string' ? va
           v-else-if="operandOf(clause.op) === 'moment'"
           type="datetime-local"
           :aria-label="t('condition.value')"
-          :value="momentOf(clause.value)"
-          @input="condition.update(index, { value: `${($event.target as HTMLInputElement).value}:00Z` })"
+          :value="condition.momentField(clause)"
+          @input="condition.setValue(index, ($event.target as HTMLInputElement).value)"
         />
         <button type="button" class="ma-remove" @click="condition.remove(index)">
           {{ t('condition.remove') }}

@@ -39,6 +39,23 @@ describe('the sentence a rule reads as', () => {
     expect(sentence.limits).toHaveLength(3)
   })
 
+  it('says any text, whatever its braces hold, each fact by its name', () => {
+    const send = (to: string): Definition => ({
+      ...welcome,
+      actions: [{ do: 'send', channel: 'email', to, content: { text: { text: 'x' } } }],
+    })
+    expect(sentenceOf(send('{{email)}}'), english).actions).toBe('email email)')
+    const dollars = { ...english, names: namesOf({ facts: listing }, { fact: () => '$& $1' }) }
+    expect(sentenceOf(send('{{name}} at {{ai.why}} {{x'), dollars).actions).toBe(
+      'email $& $1 at {{ai.why}} {{x',
+    )
+    const recheck: Definition = {
+      ...welcome,
+      actions: [{ do: 'follow_up', after: '1d', recheck: '', then: [] }],
+    }
+    expect(sentenceOf(recheck, english).actions).toBe('after 1 day, if it still holds')
+  })
+
   it('says a condition that is more than clauses as one that holds', () => {
     const sentence = sentenceOf({ ...welcome, condition: 'vip || orders_30d > 2' }, english)
     expect(sentence.conditions).toEqual(['its condition holds'])

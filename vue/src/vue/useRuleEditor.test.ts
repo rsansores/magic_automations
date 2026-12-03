@@ -66,7 +66,7 @@ describe('useRuleEditor', () => {
     expect(e.condition.clauses.value).toHaveLength(4)
     expect(e.draft.value.condition).toBe(rules[0]!.definition.condition)
     expect(e.problems.value).toEqual([{ part: 'condition', code: 'clause_value', params: { fact: 'name' } }])
-    expect(e.problemAt('condition')).toBe('Give name a value.')
+    expect(e.problemAt('condition')).toBe('Give name a value of its type.')
     e.condition.update(3, { op: 'starts_with', value: 'A' })
     expect(e.draft.value.condition).toBe(`${rules[0]!.definition.condition} && name.startsWith("A")`)
     e.condition.update(2, { fact: 'birthday' })
@@ -86,9 +86,17 @@ describe('useRuleEditor', () => {
 
   it('changes the trigger, the schedule and what the AI is asked', () => {
     const { e, scope } = editor()
-    e.setSchedule({ kind: 'every', every: { n: 1, unit: 'h' } })
+    e.setEvery(1, 'h')
     expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'every 1h' })
-    expect(e.schedule.value).toEqual({ kind: 'every', every: { n: 1, unit: 'h' } })
+    expect(e.schedule.value).toEqual({ kind: 'every', n: 1, unit: 'h' })
+    // Cleared, the number is gone and the unit and the kind stay.
+    e.setEvery(Number.NaN, 'h')
+    expect(e.schedule.value).toEqual({ kind: 'every', n: Number.NaN, unit: 'h' })
+    expect(e.problemAt('trigger.schedule')).toBe('“every h” is no schedule.')
+    e.setDailyTimes('18:30, 09:00')
+    expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'daily 09:00 18:30' })
+    e.setDailyTimes('9:00')
+    expect(e.schedule.value).toEqual({ kind: 'daily', times: ['9:00'] })
     e.setTrigger('event')
     e.setEvents(['customer.created.v1'])
     e.setEventKey({ body: '/customer_id' })
@@ -99,9 +107,16 @@ describe('useRuleEditor', () => {
     })
     e.startAsk()
     expect(e.problemsByStep.value.ask).toBe(1)
-    e.updateAsk({ question: 'Is {{name}} upset?', fields: ['why'] })
+    e.updateAsk({ question: 'Is {{name}} upset?' })
+    e.setAskFields('why, answer 2x')
+    expect(e.problemsLeft('ask').map((p) => p.part)).toEqual(['ask.fields[2]'])
+    e.setAskFields('why answer')
     expect(e.problemsByStep.value.ask).toBe(0)
     expect(e.placeholders([0]).context).toEqual(['ai.why'])
+    e.setThreshold('')
+    expect(e.problemAt('ask.threshold')).toBe('A confidence is from 0 to 1.')
+    e.setThreshold('0.9')
+    expect(e.draft.value.ask?.threshold).toBe(0.9)
     e.setAsk(null)
     expect(e.draft.value.ask).toBeNull()
     scope.stop()
@@ -119,6 +134,77 @@ describe('useRuleEditor', () => {
     e.remove([1, 0])
     e.remove([0])
     expect(e.draft.value.actions.map((a) => a.do)).toEqual(['follow_up'])
+    scope.stop()
+  })
+
+  it('makes every change a field asks for: a template, an input, a most', () => {
+    const { e, scope } = editor()
+    e.add([], 'send')
+    e.patch([2], { channel: 'whatsapp' })
+    e.setContentKind([2], 'template')
+    e.setContent([2], { template: { name: '', variables: [{ name: '2', value: '{{name}}' }] } })
+    e.setTemplate([2], 'reminder')
+    expect(e.action([2])).toMatchObject({
+      content: {
+        template: {
+          name: 'reminder',
+          language: 'es_MX',
+          variables: [
+            { name: '1', value: '' },
+            { name: '2', value: '{{name}}' },
+          ],
+        },
+      },
+    })
+    e.add([], 'execute')
+    e.setOperation([3], 'tag_customer')
+    e.setInputField([3], 'tag', '{{name}}')
+    expect(e.action([3])).toMatchObject({ input: { tag: '{{name}}' } })
+    e.setInputField([3], 'tag', '')
+    expect(e.action([3])).toMatchObject({ input: {} })
+    e.setInputJson([3], '', '{"a": 1}')
+    expect(e.action([3])).toMatchObject({ input: { a: 1 } })
+    e.setInputJson([3], 'x', '{not json')
+    expect(e.action([3])).toMatchObject({ input: { a: 1, x: '{not json' } })
+    e.setMost('max_per_run', '')
+    expect(e.draft.value.guards.max_per_run).toBeUndefined()
+    e.setMost('max_per_hour', '1.5')
+    expect(e.problemAt('guards.max_per_hour')).toBe('A most is 1 or more.')
+    scope.stop()
+  })
+
+  it('gives a follow-up a condition of its own, from one empty clause, kept with its action', () => {
+    const { e, scope } = editor(ref({ ...(rules[0]!.definition as Definition), condition: null }))
+    const recheck = e.recheck([1])
+    expect(recheck.own()).toBe(true)
+    recheck.setOwn(false)
+    expect(e.action([1])).toMatchObject({ recheck: null })
+    expect(recheck.own()).toBe(false)
+    recheck.setOwn(true)
+    expect(recheck.own()).toBe(true)
+    expect(recheck.editor.clauses.value).toHaveLength(1)
+    expect(e.problemAt('actions[1].recheck')).toMatch(/^Give .* a value of its type\.$/)
+    recheck.editor.update(0, { fact: 'vip' })
+    expect(e.action([1])).toMatchObject({ recheck: 'vip == true' })
+    // Moved, the action keeps its condition, and nothing stays at its old place.
+    e.move([1], -1)
+    expect(e.action([0])).toMatchObject({ do: 'follow_up', recheck: 'vip == true' })
+    expect(e.recheck([1]).own()).toBe(false)
+    scope.stop()
+  })
+
+  it('is dirty only when it says something else, and takes a v-model back without starting over', async () => {
+    const definition = ref(rules[0]!.definition as Definition)
+    const { e, scope } = editor(definition)
+    e.condition.add('name')
+    e.condition.remove(3)
+    e.setGuards({ cooldown: null })
+    e.setGuards({ cooldown: '7d' })
+    expect(e.dirty.value).toBe(false)
+    e.condition.add('name')
+    definition.value = JSON.parse(JSON.stringify(e.draft.value)) as Definition
+    await nextTick()
+    expect(e.condition.clauses.value).toHaveLength(4)
     scope.stop()
   })
 

@@ -5,6 +5,7 @@
 use super::log::{key_text, plain};
 use super::run::held;
 use super::{time, Engine, Error, Rule, RuleId, Trigger};
+use crate::value::rfc3339 as moment;
 use crate::{Scope, Value};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -43,7 +44,7 @@ pub struct Backtest {
 #[non_exhaustive]
 pub struct Firing {
     /// When.
-    #[serde(with = "crate::value::rfc3339")]
+    #[serde(with = "moment")]
     #[cfg_attr(test, ts(type = "string"))]
     pub at: SystemTime,
     /// The row, by its primary key.

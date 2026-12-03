@@ -79,6 +79,7 @@ pub use jobs::{Job, JobState};
 pub use log::{Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome};
 pub use schema::{install, migration, SCHEMA_VERSION};
 
+use crate::value::rfc3339 as moment;
 use crate::Facts;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -147,7 +148,7 @@ pub struct Rule {
     /// runs until it is off.
     pub halted: bool,
     /// When it was created.
-    #[serde(with = "crate::value::rfc3339")]
+    #[serde(with = "moment")]
     #[cfg_attr(test, ts(type = "string"))]
     pub created_at: SystemTime,
 }
@@ -167,7 +168,7 @@ pub struct Version {
     /// Who saved it, if the application said.
     pub created_by: Option<String>,
     /// When.
-    #[serde(with = "crate::value::rfc3339")]
+    #[serde(with = "moment")]
     #[cfg_attr(test, ts(type = "string"))]
     pub created_at: SystemTime,
 }

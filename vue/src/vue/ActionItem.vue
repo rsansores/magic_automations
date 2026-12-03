@@ -2,23 +2,24 @@
 // One action, its fields drawn by its kind and filled from the catalogue —
 // who, which channel and template, which operation and its input, which
 // document — and, inside it, what runs after it: a follow-up's (if its
-// condition still holds), an approval's, a document's, an answer's.
+// condition still holds), an approval's, a document's, an answer's. Every
+// change is the editor's; this only binds it.
 import { computed, useId } from 'vue'
 import type { InputField } from '../core/catalogue.js'
-import type { Action, Content } from '../core/contract/types.js'
-import { holdsThen, type ActionPath } from '../core/rule.js'
+import type { Action } from '../core/contract/types.js'
+import { holdsThen, partOf, type ActionPath } from '../core/rule.js'
 import ActionList from './ActionList.vue'
 import ConditionClauses from './ConditionClauses.vue'
 import IntervalInput from './IntervalInput.vue'
+import ProblemList from './ProblemList.vue'
 import TextField from './TextField.vue'
-import { useCondition } from './useCondition.js'
 import type { RuleEditor } from './useRuleEditor.js'
 
 const props = defineProps<{ editor: RuleEditor; path: ActionPath; count: number }>()
 const e = props.editor
 const t = e.t
 const action = computed(() => e.action(props.path)!)
-const part = computed(() => props.path.map((i, d) => `${d === 0 ? 'actions' : 'then'}[${i}]`).join('.'))
+const part = computed(() => partOf(props.path))
 const problem = (field: string) => e.problemAt(`${part.value}.${field}`)
 const placeholders = computed(() => e.placeholders(props.path))
 const factName = (path: string) => e.names.value.fact(e.draft.value.subject, path)
@@ -26,57 +27,53 @@ const set = (fields: Record<string, unknown>) => e.patch(props.path, fields)
 const index = computed(() => props.path[props.path.length - 1]!)
 const group = useId()
 
-// A follow-up's own condition, as clauses.
-const recheck = useCondition({
-  condition: () => (action.value?.do === 'follow_up' ? action.value.recheck : null),
-  set: (text) => set({ recheck: text }),
-  facts: () => e.facts.value,
-})
-
+const audience = computed(() => ('audience' in action.value ? action.value.audience : ''))
 const send = computed(() => (action.value.do === 'send' ? action.value : null))
 const template = computed(() =>
   send.value && 'template' in send.value.content ? send.value.content.template : null,
 )
 const text = computed(() => (send.value && 'text' in send.value.content ? send.value.content.text : null))
-const setContent = (content: Content) => set({ content })
-function pickTemplate(name: string) {
-  const known = e.templates(send.value?.channel ?? '').find((x) => x.name === name)
-  setContent({
-    template: {
-      name,
-      ...(known?.language ? { language: known.language } : {}),
-      variables: (known?.variables ?? []).map((v) => ({
-        name: v,
-        value: template.value?.variables.find((w) => w.name === v)?.value ?? '',
-      })),
-    },
-  })
-}
-
 const execute = computed(() => (action.value.do === 'execute' ? action.value : null))
 const input = computed(() => (execute.value?.input ?? {}) as Record<string, unknown>)
 const fields = computed<InputField[]>(() => (execute.value ? e.inputOf(execute.value.operation) : []))
-function setInput(field: InputField, value: unknown) {
-  const next = { ...input.value }
-  if (value === '' || value === undefined) delete next[field.name]
-  else next[field.name] = value
-  set({ input: next })
-}
-function setJson(field: InputField, textValue: string) {
-  try {
-    setInput(field, textValue.trim() === '' ? undefined : JSON.parse(textValue))
-  } catch {
-    setInput(field, textValue)
-  }
-}
+const fieldValue = (field: InputField) => (field.name === '' ? execute.value?.input : input.value[field.name])
+const jsonText = (value: unknown) =>
+  value === undefined || (typeof value === 'object' && value !== null && Object.keys(value).length === 0)
+    ? ''
+    : typeof value === 'string'
+      ? value
+      : JSON.stringify(value)
+const recheck = computed(() => (action.value.do === 'follow_up' ? e.recheck(props.path) : null))
 
-function toggleFact(path: string, on: boolean) {
-  if (action.value.do !== 'ask') return
-  const facts = action.value.facts.filter((f) => f !== path)
-  set({ facts: on ? [...facts, path] : facts })
-}
+/** The fields this action draws, by its kind: what is wrong with each is
+ * shown beside it, and the rest of the action's problems are listed. */
+const shown = computed(() => {
+  const own = (names: string[]) => names.map((n) => `${part.value}.${n}`)
+  switch (action.value.do) {
+    case 'notify':
+      return own(['audience', 'title', 'body'])
+    case 'approval':
+      return own(['audience', 'title', 'message', 'expires'])
+    case 'send':
+      return own([
+        'to',
+        'content',
+        'content.name',
+        ...(template.value?.variables ?? []).map((_, i) => `content.variables[${i}]`),
+      ])
+    case 'execute':
+      return own(['operation'])
+    case 'document':
+      return own(['kind'])
+    case 'ask':
+      return own(['question'])
+    case 'follow_up':
+      return own(['after', 'recheck'])
+  }
+  return []
+})
+const left = computed(() => e.problemsIn(props.path).filter((p) => !shown.value.includes(p.part)))
 const thenLabel = (a: Action) => t(`action.then.${a.do}`)
-const audience = computed(() => ('audience' in action.value ? action.value.audience : ''))
 </script>
 
 <template>
@@ -95,11 +92,11 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
     </header>
 
     <template v-if="action.do === 'notify' || action.do === 'approval'">
-      <label class="ma-field">
+      <label class="ma-field" :data-invalid="problem('audience') ? '' : undefined">
         <span class="ma-label">{{ t('action.audience') }}</span>
         <select
           v-if="e.audiences.value.length > 0"
-          :value="action.audience"
+          :value="audience"
           @change="set({ audience: ($event.target as HTMLSelectElement).value })"
         >
           <option value="" disabled />
@@ -113,7 +110,7 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
         <input
           v-else
           type="text"
-          :value="action.audience"
+          :value="audience"
           @input="set({ audience: ($event.target as HTMLInputElement).value })"
         />
         <span v-if="problem('audience')" class="ma-problem" role="alert">{{ problem('audience') }}</span>
@@ -149,7 +146,7 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
           :fact-name="factName"
           @update:model-value="set({ message: $event })"
         />
-        <label class="ma-field">
+        <label class="ma-field" :data-invalid="problem('expires') ? '' : undefined">
           <span class="ma-label">{{ t('action.expires') }}</span>
           <IntervalInput
             :model-value="action.expires"
@@ -179,24 +176,24 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
         @update:model-value="set({ to: $event })"
       />
       <fieldset class="ma-choices">
-        <label
-          ><input
+        <label>
+          <input
             type="radio"
             :name="`${group}-content`"
             :checked="text !== null"
-            @change="setContent({ text: { text: '' } })"
+            @change="e.setContentKind(path, 'text')"
           />
-          {{ t('action.content.text') }}</label
-        >
-        <label
-          ><input
+          {{ t('action.content.text') }}
+        </label>
+        <label>
+          <input
             type="radio"
             :name="`${group}-content`"
             :checked="template !== null"
-            @change="setContent({ template: { name: '', variables: [] } })"
+            @change="e.setContentKind(path, 'template')"
           />
-          {{ t('action.content.template') }}</label
-        >
+          {{ t('action.content.template') }}
+        </label>
       </fieldset>
       <template v-if="text">
         <TextField
@@ -206,7 +203,7 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
           :placeholders="placeholders"
           :t="t"
           :fact-name="factName"
-          @update:model-value="setContent({ text: { ...text, subject: $event } })"
+          @update:model-value="e.setContent(path, { text: { ...text, subject: $event } })"
         />
         <TextField
           :model-value="text.text"
@@ -216,16 +213,16 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
           :problem="problem('content')"
           :t="t"
           :fact-name="factName"
-          @update:model-value="setContent({ text: { ...text, text: $event } })"
+          @update:model-value="e.setContent(path, { text: { ...text, text: $event } })"
         />
       </template>
       <template v-else-if="template">
-        <label class="ma-field">
+        <label class="ma-field" :data-invalid="problem('content.name') ? '' : undefined">
           <span class="ma-label">{{ t('action.template') }}</span>
           <select
             v-if="e.templates(send.channel).length > 0"
             :value="template.name"
-            @change="pickTemplate(($event.target as HTMLSelectElement).value)"
+            @change="e.setTemplate(path, ($event.target as HTMLSelectElement).value)"
           >
             <option value="" disabled />
             <option v-for="x in e.templates(send.channel)" :key="x.name" :value="x.name">
@@ -236,9 +233,7 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
             v-else
             type="text"
             :value="template.name"
-            @input="
-              setContent({ template: { ...template, name: ($event.target as HTMLInputElement).value } })
-            "
+            @input="e.setTemplate(path, ($event.target as HTMLInputElement).value)"
           />
           <span v-if="problem('content.name')" class="ma-problem" role="alert">{{
             problem('content.name')
@@ -254,7 +249,7 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
           :t="t"
           :fact-name="factName"
           @update:model-value="
-            setContent({
+            e.setContent(path, {
               template: {
                 ...template,
                 variables: template.variables.map((v, j) => (j === i ? { ...v, value: $event } : v)),
@@ -266,11 +261,11 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
     </template>
 
     <template v-else-if="execute">
-      <label class="ma-field">
+      <label class="ma-field" :data-invalid="problem('operation') ? '' : undefined">
         <span class="ma-label">{{ t('action.operation') }}</span>
         <select
           :value="execute.operation"
-          @change="set({ operation: ($event.target as HTMLSelectElement).value, input: {} })"
+          @change="e.setOperation(path, ($event.target as HTMLSelectElement).value)"
         >
           <option value="" disabled />
           <option
@@ -285,25 +280,31 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
         </select>
         <span v-if="problem('operation')" class="ma-problem" role="alert">{{ problem('operation') }}</span>
       </label>
-      <fieldset v-if="fields.length > 0" class="ma-field">
+      <fieldset v-if="execute.operation" class="ma-field">
         <legend class="ma-label">{{ t('action.input') }}</legend>
         <template v-for="field in fields" :key="field.name">
           <label v-if="field.type === 'boolean'" class="ma-field">
             <input
               type="checkbox"
-              :checked="input[field.name] === true"
-              @change="setInput(field, ($event.target as HTMLInputElement).checked)"
+              :checked="fieldValue(field) === true"
+              @change="e.setInputField(path, field.name, ($event.target as HTMLInputElement).checked)"
             />
             <span class="ma-label">{{ field.title ?? field.name }}</span>
           </label>
           <label v-else-if="field.values.length > 0" class="ma-field">
             <span class="ma-label">{{ field.title ?? field.name }}</span>
             <select
-              :value="input[field.name]"
-              @change="setInput(field, ($event.target as HTMLSelectElement).value)"
+              :value="field.values.indexOf(fieldValue(field))"
+              @change="
+                e.setInputField(
+                  path,
+                  field.name,
+                  field.values[Number(($event.target as HTMLSelectElement).value)],
+                )
+              "
             >
-              <option value="" />
-              <option v-for="v in field.values" :key="String(v)" :value="v">{{ v }}</option>
+              <option :value="-1" />
+              <option v-for="(v, i) in field.values" :key="i" :value="i">{{ v }}</option>
             </select>
           </label>
           <label v-else-if="field.type === 'number' || field.type === 'integer'" class="ma-field">
@@ -311,40 +312,40 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
             <input
               type="number"
               :step="field.type === 'integer' ? 1 : 'any'"
-              :value="input[field.name]"
+              :value="fieldValue(field)"
               @input="
-                setInput(
-                  field,
+                e.setInputField(
+                  path,
+                  field.name,
                   ($event.target as HTMLInputElement).value === ''
                     ? undefined
-                    : Number(($event.target as HTMLInputElement).value),
+                    : ($event.target as HTMLInputElement).valueAsNumber,
                 )
               "
             />
           </label>
           <label v-else-if="field.type === 'json'" class="ma-field">
-            <span class="ma-label">{{ field.title ?? field.name }}</span>
+            <span class="ma-label">{{ field.title ?? (field.name || t('action.input')) }}</span>
             <textarea
-              :value="input[field.name] === undefined ? '' : JSON.stringify(input[field.name])"
-              @change="setJson(field, ($event.target as HTMLTextAreaElement).value)"
+              :value="jsonText(fieldValue(field))"
+              @change="e.setInputJson(path, field.name, ($event.target as HTMLTextAreaElement).value)"
             />
           </label>
           <TextField
             v-else
-            :model-value="typeof input[field.name] === 'string' ? (input[field.name] as string) : ''"
+            :model-value="typeof fieldValue(field) === 'string' ? (fieldValue(field) as string) : ''"
             :label="field.title ?? field.name"
             :placeholders="placeholders"
             :t="t"
             :fact-name="factName"
-            @update:model-value="setInput(field, $event)"
+            @update:model-value="e.setInputField(path, field.name, $event)"
           />
         </template>
       </fieldset>
-      <span v-if="problem('input')" class="ma-problem" role="alert">{{ problem('input') }}</span>
     </template>
 
     <template v-else-if="action.do === 'document'">
-      <label class="ma-field">
+      <label class="ma-field" :data-invalid="problem('kind') ? '' : undefined">
         <span class="ma-label">{{ t('action.kind') }}</span>
         <select
           v-if="e.documents.value.length > 0"
@@ -383,15 +384,15 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
           <input
             type="checkbox"
             :checked="action.facts.includes(fact.path)"
-            @change="toggleFact(fact.path, ($event.target as HTMLInputElement).checked)"
+            @change="e.toggleActionFact(path, fact.path, ($event.target as HTMLInputElement).checked)"
           />
           {{ factName(fact.path) }}
         </label>
       </fieldset>
     </template>
 
-    <template v-else-if="action.do === 'follow_up'">
-      <label class="ma-field">
+    <template v-else-if="action.do === 'follow_up' && recheck">
+      <label class="ma-field" :data-invalid="problem('after') ? '' : undefined">
         <span class="ma-label">{{ t('action.after') }}</span>
         <IntervalInput
           :model-value="action.after"
@@ -403,27 +404,27 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
       </label>
       <fieldset class="ma-field">
         <legend class="ma-label">{{ t('action.recheck') }}</legend>
-        <label
-          ><input
+        <label>
+          <input
             type="radio"
             :name="`${group}-recheck`"
-            :checked="action.recheck == null"
-            @change="set({ recheck: null })"
+            :checked="!recheck.own()"
+            @change="recheck.setOwn(false)"
           />
-          {{ t('action.recheck.rule') }}</label
-        >
-        <label
-          ><input
+          {{ t('action.recheck.rule') }}
+        </label>
+        <label>
+          <input
             type="radio"
             :name="`${group}-recheck`"
-            :checked="action.recheck != null"
-            @change="set({ recheck: e.draft.value.condition ?? '' })"
+            :checked="recheck.own()"
+            @change="recheck.setOwn(true)"
           />
-          {{ t('condition.add') }}</label
-        >
+          {{ t('action.recheck.own') }}
+        </label>
         <ConditionClauses
-          v-if="action.recheck != null"
-          :condition="recheck"
+          v-if="recheck.own()"
+          :condition="recheck.editor"
           :facts="e.facts.value"
           :subject="e.draft.value.subject"
           :t="t"
@@ -433,18 +434,7 @@ const audience = computed(() => ('audience' in action.value ? action.value.audie
       </fieldset>
     </template>
 
-    <ul
-      v-if="e.problemsIn(path).some((p) => p.part === part || p.part === `${part}.then`)"
-      class="ma-problems"
-      role="alert"
-    >
-      <li
-        v-for="p in e.problemsIn(path).filter((p) => p.part === part || p.part === `${part}.then`)"
-        :key="p.part"
-      >
-        {{ p.message }}
-      </li>
-    </ul>
+    <ProblemList :problems="left" />
 
     <div v-if="holdsThen(action)" class="ma-then">
       <span class="ma-label">{{ thenLabel(action) }}</span>

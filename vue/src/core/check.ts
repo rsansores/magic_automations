@@ -83,7 +83,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
   const listing = catalogue.facts
   const subject = subjectOf(listing, definition.subject)
   if (!subject) add('subject', 'unknown_subject', { subject: definition.subject })
-  else if (!subject.keyed) add('subject', 'unkeyed_subject', { subject: definition.subject })
+  else if (subject.key == null) add('subject', 'unkeyed_subject', { subject: definition.subject })
   const known = (path: string) => !subject || factAt(listing, definition.subject, path) !== undefined
   const interval = (part: string, value: Interval) => {
     if (!parseInterval(value)) add(part, 'interval', { value })
@@ -99,17 +99,23 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
     trigger.types.forEach((type, i) => {
       if (!/^[!-~]{1,255}$/.test(type)) add(`trigger.types[${i}]`, 'event_type', { type })
     })
+    if (subject?.key && subject.key.length !== 1)
+      add('trigger.key', 'composite_key', { subject: subject.name })
     if (typeof trigger.key === 'object' && trigger.key.body !== '' && !trigger.key.body.startsWith('/'))
       add('trigger.key.body', 'pointer', { pointer: trigger.key.body })
   } else if (trigger.on === 'sweep' && !parseSchedule(trigger.schedule)) {
     add('trigger.schedule', 'schedule', { schedule: trigger.schedule })
   }
 
-  const clauses = readCondition(definition.condition)
-  clauses?.forEach((clause) => {
-    if (!known(clause.fact)) add('condition', 'unknown_fact', { fact: clause.fact })
-    else if (clauseProblem(clause)) add('condition', 'clause_value', { fact: clause.fact })
-  })
+  /** The clauses of a condition, each about a fact there is, with a value
+   * of its type. */
+  const condition = (part: string, cel: string | null | undefined) =>
+    readCondition(cel)?.forEach((clause) => {
+      const fact = subject ? factAt(listing, definition.subject, clause.fact) : undefined
+      if (subject && !fact) add(part, 'unknown_fact', { fact: clause.fact })
+      else if (clauseProblem(clause, fact?.valueType)) add(part, 'clause_value', { fact: clause.fact })
+    })
+  condition('condition', definition.condition)
 
   const ask = definition.ask
   if (ask) {
@@ -169,9 +175,8 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
           break
         case 'follow_up':
           interval(`${here}.after`, action.after)
-          readCondition(action.recheck)?.forEach((clause) => {
-            if (!known(clause.fact)) add(`${here}.recheck`, 'unknown_fact', { fact: clause.fact })
-          })
+          if (action.recheck != null && action.recheck.trim() === '') add(`${here}.recheck`, 'empty')
+          condition(`${here}.recheck`, action.recheck)
           if (action.then.length === 0) add(`${here}.then`, 'no_follow_up_action')
           break
         case 'approval':

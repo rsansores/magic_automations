@@ -1,8 +1,9 @@
 // A condition as clauses a person edits: each a fact, an operator and a
 // value. The CEL is written from the clauses whole — one that still lacks
-// its value is kept here and left out of it — and read back into them
-// when it changes from outside (another version, the AI's proposal). A
-// condition that is more than clauses is edited as its text.
+// its value, or holds one of another type, is kept here and left out of it
+// — and read back into them when it changes from outside (another version,
+// the AI's proposal). A condition that is more than clauses is edited as
+// its text.
 
 import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import type { FactOption } from '../core/catalogue.js'
@@ -15,19 +16,27 @@ import {
   type Clause,
   type Operator,
 } from '../core/condition.js'
+import { momentFromInput, momentToInput, parseList, parseLiteral } from '../core/values.js'
 
 export interface ConditionOptions {
   /** The condition, as the rule holds it. */
   condition: MaybeRefOrGetter<string | null | undefined>
   /** Called with the condition to hold: none for no clause. */
   set: (condition: string | null) => void
-  /** The facts a clause may be about. */
+  /** The facts a clause may be about: what a picker offers. */
   facts: MaybeRefOrGetter<FactOption[]>
+  /** The fact a path reaches, whether a picker offers it or not: what a
+   * clause's literals are written for. The offered ones by default. */
+  factOf?: (path: string) => FactOption | undefined
+  /** The time zone a moment is typed in: the rule's. UTC by default. */
+  timeZone?: MaybeRefOrGetter<string | undefined>
 }
 
 export function useCondition(options: ConditionOptions) {
   const facts = computed(() => toValue(options.facts))
-  const factOf = (path: string) => facts.value.find((f) => f.path === path)
+  const factOf = (path: string) => options.factOf?.(path) ?? facts.value.find((f) => f.path === path)
+  const typeOf = (path: string) => factOf(path)?.valueType
+  const zone = () => toValue(options.timeZone) ?? 'UTC'
   const clauses = ref<Clause[] | null>(readCondition(toValue(options.condition)))
   let written: string | null | undefined = toValue(options.condition) ?? null
 
@@ -42,7 +51,7 @@ export function useCondition(options: ConditionOptions) {
 
   function write(next: Clause[]) {
     clauses.value = next
-    written = writeCondition(next, (path) => factOf(path)?.valueType)
+    written = writeCondition(next, typeOf)
     options.set(written)
   }
 
@@ -80,6 +89,28 @@ export function useCondition(options: ConditionOptions) {
     write(list)
   }
 
+  /** The clause's value, as typed in its field: read for its fact's type.
+   * A value that does not read is kept as typed, and named a problem. */
+  function setValue(index: number, raw: string) {
+    const clause = clauses.value?.[index]
+    if (!clause) return
+    if (operandOf(clause.op) === 'moment') update(index, { value: momentFromInput(raw, zone()) ?? raw })
+    else if (operandOf(clause.op) === 'many') update(index, { values: parseList(raw, typeOf(clause.fact)) })
+    else update(index, { value: parseLiteral(raw, typeOf(clause.fact)) })
+  }
+
+  /** One of an enum's values put in or taken out of the clause's list. */
+  function toggle(index: number, value: string, on: boolean) {
+    const clause = clauses.value?.[index]
+    if (!clause) return
+    const values = (clause.values ?? []).filter((v) => v !== value)
+    update(index, { values: on ? [...values, value] : values })
+  }
+
+  /** A clause's moment, as the rule's time zone's wall time a field shows. */
+  const momentField = (clause: Clause) =>
+    momentToInput(typeof clause.value === 'string' ? clause.value : undefined, zone())
+
   function remove(index: number) {
     write((clauses.value ?? []).filter((_, i) => i !== index))
   }
@@ -92,10 +123,27 @@ export function useCondition(options: ConditionOptions) {
     options.set(trimmed)
   }
 
-  /** The clauses that lack their value: kept here, and out of the rule. */
-  const incomplete = computed(() => (clauses.value ?? []).flatMap((c, i) => (clauseProblem(c) ? [i] : [])))
+  /** The clauses that lack their value, or hold one of another type: kept
+   * here, and out of the rule. */
+  const incomplete = computed(() =>
+    (clauses.value ?? []).flatMap((c, i) => (clauseProblem(c, typeOf(c.fact)) ? [i] : [])),
+  )
 
-  return { clauses, asClauses, text, factOf, operatorsFor, add, update, remove, setText, incomplete }
+  return {
+    clauses,
+    asClauses,
+    text,
+    factOf,
+    operatorsFor,
+    add,
+    update,
+    setValue,
+    toggle,
+    momentField,
+    remove,
+    setText,
+    incomplete,
+  }
 }
 
 export type ConditionEditor = ReturnType<typeof useCondition>

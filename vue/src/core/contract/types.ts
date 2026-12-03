@@ -58,7 +58,7 @@ time_zone: string, };
 
 /**
  * What sets a rule off. Any rule also runs when it is asked to
- * (`Engine::run`(super::Engine::run)).
+ * (`Engine::run`).
  */
 export type Trigger = { "on": "event", 
 /**
@@ -712,10 +712,12 @@ name: string,
  */
 description: string | null, 
 /**
- * Whether a rule can be about it: it has a primary key the role can
- * read, which names a row.
+ * Its primary key's columns, in the key's order: what names one of
+ * its rows. None when it has none the role can read all of, and no
+ * rule can be about it; an event rule's subject has a key of one
+ * column, which an event names.
  */
-keyed: boolean, 
+key: Array<string> | null, 
 /**
  * Its fields, in the table's order, then the facts defined on it, by
  * name.
@@ -744,11 +746,9 @@ kind: FactKind,
  */
 value_type: ValueType | null, 
 /**
- * A field's type, as the catalogue reads it: `text`, `integer`,
- * `decimal`, `boolean`, `timestamp`, `date`, `uuid`, `json`, `enum`,
- * or `other`; none for a defined fact.
+ * A field's type, as the catalogue reads it; none for a defined fact.
  */
-field_type: string | null, 
+field_type: FieldKind | null, 
 /**
  * An enum field's values, in the type's order; empty for any other.
  */
@@ -766,6 +766,12 @@ description: string | null, };
  * What a fact is.
  */
 export type FactKind = "field" | "calculated" | "registered";
+
+/**
+ * A field's type, as the catalogue reads it (`FieldType`,
+ * without an enum's values or another type's name).
+ */
+export type FieldKind = "text" | "integer" | "decimal" | "boolean" | "timestamp" | "date" | "uuid" | "json" | "enum" | "other";
 
 /**
  * A relation of a subject, as a path walks it.

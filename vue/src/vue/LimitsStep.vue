@@ -4,18 +4,21 @@
 // the host's to say, in the `runs-as` slot.
 import { computed } from 'vue'
 import IntervalInput from './IntervalInput.vue'
+import ProblemList from './ProblemList.vue'
 import type { RuleEditor } from './useRuleEditor.js'
 
 const props = defineProps<{ editor: RuleEditor }>()
 const e = props.editor
 const guards = computed(() => e.draft.value.guards)
-const most = (text: string) => (text.trim() === '' ? null : Number(text))
+/** The parts drawn beside their field; the rest of the step's are listed. */
+const SHOWN = ['guards.cooldown', 'guards.max_per_hour', 'guards.max_per_run', 'guards.quiet_hours']
+const mostText = (most: number | null | undefined) => (most == null || Number.isNaN(most) ? '' : most)
 </script>
 
 <template>
   <section class="ma-step" data-step="limits">
     <h3 class="ma-step-title">{{ e.t('step.limits') }}</h3>
-    <div class="ma-field">
+    <div class="ma-field" :data-invalid="e.problemAt('guards.cooldown') ? '' : undefined">
       <label>
         <input
           type="checkbox"
@@ -31,35 +34,28 @@ const most = (text: string) => (text.trim() === '' ? null : Number(text))
         :t="e.t"
         @update:model-value="e.setGuards({ cooldown: $event })"
       />
-      <span v-if="e.problemAt('guards.cooldown')" class="ma-problem" role="alert">{{
-        e.problemAt('guards.cooldown')
-      }}</span>
+      <span v-if="e.problemAt('guards.cooldown')" class="ma-problem" role="alert">
+        {{ e.problemAt('guards.cooldown') }}
+      </span>
     </div>
-    <label class="ma-field">
-      <span class="ma-label">{{ e.t('guards.max_per_hour') }}</span>
+    <label
+      v-for="name in ['max_per_hour', 'max_per_run'] as const"
+      :key="name"
+      class="ma-field"
+      :data-invalid="e.problemAt(`guards.${name}`) ? '' : undefined"
+    >
+      <span class="ma-label">{{ e.t(`guards.${name}`) }}</span>
       <input
         type="number"
         min="1"
-        :value="guards.max_per_hour ?? ''"
-        @input="e.setGuards({ max_per_hour: most(($event.target as HTMLInputElement).value) })"
+        :value="mostText(guards[name])"
+        @input="e.setMost(name, ($event.target as HTMLInputElement).value)"
       />
-      <span v-if="e.problemAt('guards.max_per_hour')" class="ma-problem" role="alert">{{
-        e.problemAt('guards.max_per_hour')
-      }}</span>
+      <span v-if="e.problemAt(`guards.${name}`)" class="ma-problem" role="alert">
+        {{ e.problemAt(`guards.${name}`) }}
+      </span>
     </label>
-    <label class="ma-field">
-      <span class="ma-label">{{ e.t('guards.max_per_run') }}</span>
-      <input
-        type="number"
-        min="1"
-        :value="guards.max_per_run ?? ''"
-        @input="e.setGuards({ max_per_run: most(($event.target as HTMLInputElement).value) })"
-      />
-      <span v-if="e.problemAt('guards.max_per_run')" class="ma-problem" role="alert">{{
-        e.problemAt('guards.max_per_run')
-      }}</span>
-    </label>
-    <div class="ma-field">
+    <div class="ma-field" :data-invalid="e.problemAt('guards.quiet_hours') ? '' : undefined">
       <label>
         <input
           type="checkbox"
@@ -95,10 +91,11 @@ const most = (text: string) => (text.trim() === '' ? null : Number(text))
           "
         />
       </template>
-      <span v-if="e.problemAt('guards.quiet_hours')" class="ma-problem" role="alert">{{
-        e.problemAt('guards.quiet_hours')
-      }}</span>
+      <span v-if="e.problemAt('guards.quiet_hours')" class="ma-problem" role="alert">
+        {{ e.problemAt('guards.quiet_hours') }}
+      </span>
     </div>
+    <ProblemList :problems="e.problemsLeft('limits', SHOWN)" />
     <slot name="runs-as" />
   </section>
 </template>

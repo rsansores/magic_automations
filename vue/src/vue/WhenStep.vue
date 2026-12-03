@@ -3,8 +3,9 @@
 // the catalogue's, a schedule that fires when the condition becomes true of
 // a row, or only when asked.
 import { computed, useId } from 'vue'
-import { MOST_TIMES, UNITS, parseInterval, parseTimeOfDay, type Unit, type When } from '../core/durations.js'
+import { UNITS, type Unit } from '../core/durations.js'
 import type { TriggerKind } from '../core/rule.js'
+import ProblemList from './ProblemList.vue'
 import type { RuleEditor } from './useRuleEditor.js'
 
 const props = defineProps<{ editor: RuleEditor }>()
@@ -12,39 +13,21 @@ const e = props.editor
 const t = e.t
 const kinds: TriggerKind[] = ['event', 'sweep', 'manual']
 const group = useId()
+/** The parts drawn beside their field; the rest of the step's are listed. */
+const SHOWN = ['subject', 'trigger.types', 'trigger.key', 'trigger.key.body', 'trigger.schedule', 'time_zone']
 
 const trigger = computed(() => e.trigger.value)
 const types = computed(() => (trigger.value.on === 'event' ? trigger.value.types : []))
 const keyBody = computed(() =>
   trigger.value.on === 'event' && typeof trigger.value.key === 'object' ? trigger.value.key.body : null,
 )
-const when = computed<When>(() => e.schedule.value ?? { kind: 'daily', times: ['09:00'] })
-
-function toggleType(type: string, on: boolean) {
-  const rest = types.value.filter((x) => x !== type)
-  e.setEvents(on ? [...rest, type] : rest)
-}
-function setTimes(text: string) {
-  const times = text.split(/[\s,]+/).filter(Boolean)
-  e.setSchedule(
-    times.every((x) => parseTimeOfDay(x) != null) && times.length > 0 && times.length <= MOST_TIMES
-      ? { kind: 'daily', times }
-      : `daily ${times.join(' ')}`,
-  )
-}
-function setEvery(n: number, unit: Unit) {
-  e.setSchedule(
-    Number.isInteger(n) && n > 0 && parseInterval(`${n}${unit}`)
-      ? { kind: 'every', every: { n, unit } }
-      : `every ${n}${unit}`,
-  )
-}
+const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times: [] })
 </script>
 
 <template>
   <section class="ma-step" data-step="when">
     <h3 class="ma-step-title">{{ t('step.when') }}</h3>
-    <label class="ma-field">
+    <label class="ma-field" :data-invalid="e.problemAt('subject') ? '' : undefined">
       <span class="ma-label">{{ t('trigger.subject') }}</span>
       <select
         :value="e.draft.value.subject"
@@ -63,6 +46,7 @@ function setEvery(n: number, unit: Unit) {
           type="radio"
           :name="`${group}-trigger`"
           :checked="trigger.on === kind"
+          :disabled="kind === 'event' && !e.canListen.value && trigger.on !== 'event'"
           @change="e.setTrigger(kind)"
         />
         {{ t(`trigger.${kind}`) }}
@@ -70,105 +54,113 @@ function setEvery(n: number, unit: Unit) {
     </fieldset>
 
     <template v-if="trigger.on === 'event'">
-      <fieldset class="ma-field">
+      <fieldset class="ma-field" :data-invalid="e.problemAt('trigger.types') ? '' : undefined">
         <legend class="ma-label">{{ t('trigger.events') }}</legend>
         <label v-for="event in e.events.value" :key="event.type">
           <input
             type="checkbox"
             :checked="types.includes(event.type)"
-            @change="toggleType(event.type, ($event.target as HTMLInputElement).checked)"
+            @change="e.toggleEvent(event.type, ($event.target as HTMLInputElement).checked)"
           />
           {{ e.names.value.event(event.type) }}
         </label>
         <label v-for="type in types.filter((x) => !e.events.value.some((ev) => ev.type === x))" :key="type">
-          <input type="checkbox" checked @change="toggleType(type, false)" />
+          <input type="checkbox" checked @change="e.toggleEvent(type, false)" />
           {{ type }}
         </label>
-        <span v-if="e.problemAt('trigger.types')" class="ma-problem" role="alert">{{
-          e.problemAt('trigger.types')
-        }}</span>
+        <span v-if="e.problemAt('trigger.types')" class="ma-problem" role="alert">
+          {{ e.problemAt('trigger.types') }}
+        </span>
       </fieldset>
-      <fieldset class="ma-field">
+      <fieldset class="ma-field" :data-invalid="e.problemAt('trigger.key') ? '' : undefined">
         <legend class="ma-label">{{ t('trigger.key') }}</legend>
-        <label
-          ><input
+        <label>
+          <input
             type="radio"
             :name="`${group}-key`"
             :checked="keyBody === null"
             @change="e.setEventKey('subject')"
           />
-          {{ t('trigger.key.subject') }}</label
-        >
-        <label
-          ><input
+          {{ t('trigger.key.subject') }}
+        </label>
+        <label>
+          <input
             type="radio"
             :name="`${group}-key`"
             :checked="keyBody !== null"
             @change="e.setEventKey({ body: '/id' })"
           />
-          {{ t('trigger.key.body') }}</label
-        >
+          {{ t('trigger.key.body') }}
+        </label>
         <input
           v-if="keyBody !== null"
           type="text"
+          :aria-label="t('trigger.key.body')"
+          :data-invalid="e.problemAt('trigger.key.body') ? '' : undefined"
           :value="keyBody"
           @input="e.setEventKey({ body: ($event.target as HTMLInputElement).value })"
         />
+        <span v-if="e.problemAt('trigger.key.body')" class="ma-problem" role="alert">
+          {{ e.problemAt('trigger.key.body') }}
+        </span>
+        <span v-if="e.problemAt('trigger.key')" class="ma-problem" role="alert">{{
+          e.problemAt('trigger.key')
+        }}</span>
       </fieldset>
     </template>
 
     <template v-else-if="trigger.on === 'sweep'">
       <fieldset class="ma-choices">
-        <label
-          ><input
+        <label>
+          <input
             type="radio"
             :name="`${group}-schedule`"
             :checked="when.kind === 'daily'"
-            @change="e.setSchedule({ kind: 'daily', times: ['09:00'] })"
+            @change="e.setSchedule('daily 09:00')"
           />
-          {{ t('trigger.schedule.daily') }}</label
-        >
-        <label
-          ><input
+          {{ t('trigger.schedule.daily') }}
+        </label>
+        <label>
+          <input
             type="radio"
             :name="`${group}-schedule`"
             :checked="when.kind === 'every'"
-            @change="e.setSchedule({ kind: 'every', every: { n: 15, unit: 'm' } })"
+            @change="e.setSchedule('every 15m')"
           />
-          {{ t('trigger.schedule.every') }}</label
-        >
+          {{ t('trigger.schedule.every') }}
+        </label>
       </fieldset>
       <input
         v-if="when.kind === 'daily'"
         type="text"
         :aria-label="t('trigger.schedule.daily')"
         :value="when.times.join(' ')"
-        @change="setTimes(($event.target as HTMLInputElement).value)"
+        @change="e.setDailyTimes(($event.target as HTMLInputElement).value)"
       />
       <span v-else class="ma-interval">
         <input
           type="number"
           min="1"
           :aria-label="t('trigger.schedule.every')"
-          :value="when.every.n"
-          @input="setEvery(Number(($event.target as HTMLInputElement).value), when.every.unit)"
+          :value="Number.isNaN(when.n) ? '' : when.n"
+          @input="e.setEvery(($event.target as HTMLInputElement).valueAsNumber, when.unit)"
         />
         <select
-          :value="when.every.unit"
-          @change="setEvery(when.every.n, ($event.target as HTMLSelectElement).value as Unit)"
+          :value="when.unit"
+          @change="e.setEvery(when.n, ($event.target as HTMLSelectElement).value as Unit)"
         >
           <option v-for="unit in UNITS.filter((u) => u !== 's')" :key="unit" :value="unit">
             {{ t(`unit.${unit}`) }}
           </option>
         </select>
       </span>
-      <span v-if="e.problemAt('trigger.schedule')" class="ma-problem" role="alert">{{
-        e.problemAt('trigger.schedule')
-      }}</span>
+      <span v-if="e.problemAt('trigger.schedule')" class="ma-problem" role="alert">
+        {{ e.problemAt('trigger.schedule') }}
+      </span>
       <p class="ma-hint">{{ t('trigger.sweep.detail') }}</p>
     </template>
 
-    <label class="ma-field">
+    <label class="ma-field" :data-invalid="e.problemAt('time_zone') ? '' : undefined">
       <span class="ma-label">{{ t('trigger.time_zone') }}</span>
       <input
         type="text"
@@ -179,6 +171,7 @@ function setEvery(n: number, unit: Unit) {
         e.problemAt('time_zone')
       }}</span>
     </label>
+    <ProblemList :problems="e.problemsLeft('when', SHOWN)" />
     <slot name="after" />
   </section>
 </template>

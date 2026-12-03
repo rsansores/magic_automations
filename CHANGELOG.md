@@ -17,10 +17,11 @@ went, and what the catalogue reads and the linter finds is unchanged.
   (`magic_automations_vue/core`), every word a message a host rewords. Its
   types are generated from the crate's, and its fixtures are what the
   crate serializes (`src/engine/contract_tests.rs`).
-- **`Facts::listing`** answers a `Listing`: every subject (`ListedSubject`),
-  whether a rule can be about it, its facts (`ListedFact`: a field, a
-  calculated or a registered fact, `FactKind`; its CEL type, a field's type
-  and an enum's values) and its relations (`ListedRelation`), serialized.
+- **`Facts::listing`** answers a `Listing`: every subject (`ListedSubject`)
+  and its key, which says whether a rule can be about it and an event name
+  its rows; its facts (`ListedFact`: a field, a calculated or a registered
+  fact, `FactKind`; its CEL type, a field's type, `FieldKind`, and an
+  enum's values) and its relations (`ListedRelation`), serialized.
 - **Serialized for a front end** (`Serialize`, whatever the features):
   `engine::Rule`, `engine::Version`, `engine::LogEntry`, `engine::Backtest`
   and `engine::Firing`, each moment in RFC 3339 and each row's key and facts

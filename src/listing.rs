@@ -25,9 +25,11 @@ pub struct ListedSubject {
     pub name: String,
     /// Its table's comment, if any.
     pub description: Option<String>,
-    /// Whether a rule can be about it: it has a primary key the role can
-    /// read, which names a row.
-    pub keyed: bool,
+    /// Its primary key's columns, in the key's order: what names one of
+    /// its rows. None when it has none the role can read all of, and no
+    /// rule can be about it; an event rule's subject has a key of one
+    /// column, which an event names.
+    pub key: Option<Vec<String>>,
     /// Its fields, in the table's order, then the facts defined on it, by
     /// name.
     pub facts: Vec<ListedFact>,
@@ -47,10 +49,8 @@ pub struct ListedFact {
     /// The CEL type of its values; none for a field no condition can use
     /// (JSON, an array, another type).
     pub value_type: Option<ValueType>,
-    /// A field's type, as the catalogue reads it: `text`, `integer`,
-    /// `decimal`, `boolean`, `timestamp`, `date`, `uuid`, `json`, `enum`,
-    /// or `other`; none for a defined fact.
-    pub field_type: Option<String>,
+    /// A field's type, as the catalogue reads it; none for a defined fact.
+    pub field_type: Option<FieldKind>,
     /// An enum field's values, in the type's order; empty for any other.
     pub values: Vec<String>,
     /// Whether it may be null: a field's column, or any defined fact.
@@ -73,6 +73,35 @@ pub enum FactKind {
     Registered,
 }
 
+/// A field's type, as the catalogue reads it ([`FieldType`](crate::FieldType),
+/// without an enum's values or another type's name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FieldKind {
+    /// `text`, `varchar`, `char`, `name`, `citext`.
+    Text,
+    /// `smallint`, `integer`, `bigint`.
+    Integer,
+    /// `numeric`, `real`, `double precision`, `money`.
+    Decimal,
+    /// `boolean`.
+    Boolean,
+    /// `timestamp` and `timestamptz`.
+    Timestamp,
+    /// `date`.
+    Date,
+    /// `uuid`.
+    Uuid,
+    /// `json` and `jsonb`.
+    Json,
+    /// An enum type: its values are [`ListedFact::values`].
+    Enum,
+    /// Any other type, which a condition cannot use.
+    Other,
+}
+
 /// A relation of a subject, as a path walks it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -89,18 +118,20 @@ pub struct ListedRelation {
     pub description: Option<String>,
 }
 
-fn field_type(ty: &FieldType) -> &'static str {
-    match ty {
-        FieldType::Text => "text",
-        FieldType::Integer => "integer",
-        FieldType::Decimal => "decimal",
-        FieldType::Boolean => "boolean",
-        FieldType::Timestamp => "timestamp",
-        FieldType::Date => "date",
-        FieldType::Uuid => "uuid",
-        FieldType::Json => "json",
-        FieldType::Enum { .. } => "enum",
-        FieldType::Other(_) => "other",
+impl From<&FieldType> for FieldKind {
+    fn from(ty: &FieldType) -> Self {
+        match ty {
+            FieldType::Text => FieldKind::Text,
+            FieldType::Integer => FieldKind::Integer,
+            FieldType::Decimal => FieldKind::Decimal,
+            FieldType::Boolean => FieldKind::Boolean,
+            FieldType::Timestamp => FieldKind::Timestamp,
+            FieldType::Date => FieldKind::Date,
+            FieldType::Uuid => FieldKind::Uuid,
+            FieldType::Json => FieldKind::Json,
+            FieldType::Enum { .. } => FieldKind::Enum,
+            FieldType::Other(_) => FieldKind::Other,
+        }
     }
 }
 
@@ -117,7 +148,7 @@ impl Facts {
                     name: f.name().to_owned(),
                     kind: FactKind::Field,
                     value_type: ValueType::of(f.ty()),
-                    field_type: Some(field_type(f.ty()).to_owned()),
+                    field_type: Some(f.ty().into()),
                     values: match f.ty() {
                         FieldType::Enum { values, .. } => values.clone(),
                         _ => Vec::new(),
@@ -140,7 +171,7 @@ impl Facts {
                 ListedSubject {
                     name: subject.name().to_owned(),
                     description: subject.description().map(str::to_owned),
-                    keyed: subject.primary_key().is_some(),
+                    key: subject.primary_key().map(<[String]>::to_vec),
                     facts: fields.chain(defined).collect(),
                     relations: subject
                         .relations()

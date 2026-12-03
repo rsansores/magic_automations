@@ -5,6 +5,7 @@ export * from './contract/types.js'
 export {
   subjectOf,
   ruleSubjects,
+  eventsName,
   factsOf,
   factAt,
   eventsOf,
@@ -27,6 +28,7 @@ export type {
 export {
   operandOf,
   operatorsOf,
+  literalFits,
   clauseProblem,
   writeClause,
   writeCondition,
@@ -57,7 +59,7 @@ export {
   partOf,
   pathOf,
   stepOf,
-  refuses,
+  partIn,
   addAction,
   replaceAction,
   removeAction,
@@ -65,9 +67,23 @@ export {
   walkActions,
   placeholdersAt,
   placeholdersIn,
+  pieces,
   changedSteps,
+  sameDefinition,
+  keyText,
 } from './rule.js'
-export type { Step, ActionKind, ActionPath, TriggerKind } from './rule.js'
+export type { Step, ActionKind, ActionPath, TriggerKind, Piece } from './rule.js'
+export {
+  parseLiteral,
+  parseList,
+  literalText,
+  offsetOf,
+  momentFromInput,
+  momentToInput,
+  readLength,
+  lengthText,
+  readWhen,
+} from './values.js'
 export { problemsOf, MOST_ACTIONS, DEEPEST, LONGEST_TEXT } from './check.js'
 export type { Problem } from './check.js'
 export { namesOf } from './names.js'

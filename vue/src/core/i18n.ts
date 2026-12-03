@@ -117,6 +117,7 @@ const en: MessageTable = {
   'action.after': 'After',
   'action.recheck': 'If still',
   'action.recheck.rule': 'The rule’s condition',
+  'action.recheck.own': 'A condition of its own',
   'action.message': 'Message',
   'action.expires': 'Expires after',
   'action.then': 'Then',
@@ -222,6 +223,7 @@ const en: MessageTable = {
 
   // The backtest.
   'backtest.title': 'Had it been active',
+  'backtest.run': 'Test it against the past',
   'backtest.firings': plural('fired {n} time', 'fired {n} times'),
   'backtest.rows': plural('for {n} row', 'for {n} rows'),
   'backtest.moments': plural('{n} moment evaluated', '{n} moments evaluated'),
@@ -300,11 +302,13 @@ const en: MessageTable = {
   'problem.unknown_subject': 'There is no subject {subject}.',
   'problem.unkeyed_subject': '{subject} has no key that names a row.',
   'problem.no_event': 'Pick an event it listens to.',
+  'problem.composite_key':
+    'An event names one row by one value, and the key of {subject} has several columns.',
   'problem.event_type': '“{type}” is no event type.',
   'problem.pointer': '“{pointer}” is no JSON pointer: it starts with /.',
   'problem.schedule': '“{schedule}” is no schedule.',
   'problem.unknown_fact': 'There is no fact {fact}.',
-  'problem.clause_value': 'Give {fact} a value.',
+  'problem.clause_value': 'Give {fact} a value of its type.',
   'problem.empty': 'It is empty.',
   'problem.too_long': 'It is longer than {most} characters.',
   'problem.threshold': 'A confidence is from 0 to 1.',

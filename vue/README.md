@@ -73,8 +73,6 @@ const catalogue: Catalogue = {
 ```vue
 <script setup lang="ts">
 import { RuleEditor, RuleSentence, BacktestPanel } from 'magic_automations_vue'
-
-const draft = ref(rule.definition)
 </script>
 
 <template>
@@ -88,7 +86,7 @@ const draft = ref(rule.definition)
     <template #runs-as>Runs as {{ agent }}, and does only what it may.</template>
     <template #aside="{ editor }">
       <RuleSentence :sentence="editor.sentence.value" :title="editor.t('sentence.title')" />
-      <BacktestPanel :definition="draft" :run="(from, to) => api.backtest(rule.id, from, to)" />
+      <BacktestPanel :definition="rule.definition" :run="(days) => api.backtest(rule.id, days)" />
     </template>
   </RuleEditor>
 </template>
@@ -108,7 +106,14 @@ const draft = ref(rule.definition)
 
 The editor saves nothing. It says the draft on every change; the host
 sends it, and hands the refusal back as `invalid`, which the editor shows
-beside the part it names (`actions[0].then[1].to`). What it can find with
+beside the part it names (`actions[0].then[1].to`). A `definition` that
+says what the draft says starts nothing over, so a host may hand the draft
+back (a v-model); one that says something else — another version, the AI's
+proposal — does.
+
+A backtest tests the rule as it is saved: `BacktestPanel` takes the tested
+version's `definition`, and `run` takes the number of days back, the end of
+the period being the server's now. What it can find with
 the catalogue alone — an empty text, a fact that is not there, a `{{…}}`
 with no value where it is, a follow-up that does nothing — it finds as it
 is made (`editor.problems`).
@@ -118,14 +123,14 @@ is made (`editor.problems`).
 Every view is a composable underneath, which a host calls in a component of
 its own and draws with its own pieces:
 
-| Composable                                          | What it gives                                                                                                                                                                                                    |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `useRuleEditor({ definition, catalogue, invalid })` | the draft, each step's pickers (`subjects`, `facts`, `events`, `operations`, `inputOf`, `templates`…), its changes (`setTrigger`, `condition.add`, `add`, `patch`, `move`…), `problems`, `problemAt`, `sentence` |
-| `useCondition`                                      | a condition as clauses — fact, operator, value — and the CEL written from them                                                                                                                                   |
-| `useRuleList(rules, { query })`                     | the rows, searched                                                                                                                                                                                               |
-| `useBacktest({ run, backtest, definition })`        | the result, its summary, `start`                                                                                                                                                                                 |
-| `useRunLog(entries)`                                | the run, and a sentence for each thing in it                                                                                                                                                                     |
-| `useFactCatalogue(listing, { query })`              | the subjects, searched                                                                                                                                                                                           |
+| Composable                                          | What it gives                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `useRuleEditor({ definition, catalogue, invalid })` | the draft; each step's pickers (`subjects`, `facts`, `events`, `operations`, `inputOf`, `templates`…); every change a field asks for, made from what was typed (`setTrigger`, `setDailyTimes`, `setEvery`, `condition.setValue`, `setAskFields`, `setTemplate`, `setInputField`, `recheck(path)`, `setMost`, `add`, `move`…); `problems`, `problemAt`, `problemsIn`, `problemsLeft`; `sentence` |
+| `useCondition`                                      | a condition as clauses — fact, operator, value — and the CEL written from them                                                                                                                                                                                                                                                                                                                  |
+| `useRuleList(rules, { query })`                     | the rows, searched                                                                                                                                                                                                                                                                                                                                                                              |
+| `useBacktest({ run, backtest, definition })`        | the result, its summary, `start`: `run(days)` through the host                                                                                                                                                                                                                                                                                                                                  |
+| `useRunLog(entries)`                                | the run, and a sentence for each thing in it                                                                                                                                                                                                                                                                                                                                                    |
+| `useFactCatalogue(listing, { query })`              | the subjects, searched                                                                                                                                                                                                                                                                                                                                                                          |
 
 Under them, `magic_automations_vue/core` is framework-free: the crate's
 types, generated from its own (`Rule`, `Definition`, `Action`, `LogEntry`,

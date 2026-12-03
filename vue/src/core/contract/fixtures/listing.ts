@@ -6,7 +6,9 @@ export default {
     {
       "name": "customers",
       "description": "The customers.",
-      "keyed": true,
+      "key": [
+        "id"
+      ],
       "facts": [
         {
           "name": "id",
@@ -108,7 +110,9 @@ export default {
     {
       "name": "districts",
       "description": "The districts.",
-      "keyed": true,
+      "key": [
+        "id"
+      ],
       "facts": [
         {
           "name": "id",
@@ -153,7 +157,9 @@ export default {
     {
       "name": "orders",
       "description": "The orders.",
-      "keyed": true,
+      "key": [
+        "id"
+      ],
       "facts": [
         {
           "name": "id",
@@ -217,7 +223,9 @@ export default {
     {
       "name": "transfers",
       "description": "The transfers.",
-      "keyed": true,
+      "key": [
+        "id"
+      ],
       "facts": [
         {
           "name": "id",

@@ -7,7 +7,7 @@
 // crate knows no event type, operation, document or audience of the
 // application, so the host lists them in the same answer, as it knows them.
 
-import type { FactKind, Listing, ListedFact, ListedSubject, ValueType } from './contract/types.js'
+import type { FactKind, FieldKind, Listing, ListedFact, ListedSubject, ValueType } from './contract/types.js'
 
 /** An event type a rule can listen to. */
 export interface EventType {
@@ -94,7 +94,7 @@ export interface FactOption {
   /** The CEL type of its values; null for one no condition can use. */
   valueType: ValueType | null
   /** A field's type: `text`, `date`, `enum`…; null for a defined fact. */
-  fieldType: string | null
+  fieldType: FieldKind | null
   /** An enum's values. */
   values: string[]
   nullable: boolean
@@ -108,7 +108,12 @@ export function subjectOf(listing: Listing, name: string): ListedSubject | undef
 
 /** The subjects a rule can be about: those with a key that names a row. */
 export function ruleSubjects(listing: Listing): ListedSubject[] {
-  return listing.subjects.filter((s) => s.keyed)
+  return listing.subjects.filter((s) => s.key != null)
+}
+
+/** Whether an event can name a row of `subject`: its key is one column. */
+export function eventsName(listing: Listing, subject: string): boolean {
+  return subjectOf(listing, subject)?.key?.length === 1
 }
 
 function option(fact: ListedFact, owner: string, via: string[]): FactOption {
@@ -135,26 +140,26 @@ export interface FactsOptions {
 }
 
 /** Every fact a path from `subject` reaches: its own first, then those of
- * the rows each many-to-one relation leads to, breadth first, never back
- * through a subject already on the way. A one-to-many relation is a list,
- * which only a calculated fact reads: none is walked. */
+ * the rows each many-to-one relation leads to, breadth first, as far as
+ * `depth` relations — a relation back to a subject on the way (a row's
+ * parent) included. A one-to-many relation is a list, which only a
+ * calculated fact reads: none is walked. */
 export function factsOf(listing: Listing, subject: string, options: FactsOptions = {}): FactOption[] {
   const depth = options.depth ?? 2
   const usable = options.usable ?? true
   const found: FactOption[] = []
-  let level: { subject: ListedSubject; via: string[]; seen: string[] }[] = []
   const root = subjectOf(listing, subject)
-  if (root) level.push({ subject: root, via: [], seen: [root.name] })
+  let level: { subject: ListedSubject; via: string[] }[] = root ? [{ subject: root, via: [] }] : []
   for (let hops = 0; level.length > 0; hops++) {
     const next: typeof level = []
-    for (const { subject: s, via, seen } of level) {
+    for (const { subject: s, via } of level) {
       for (const fact of s.facts)
         if (!usable || fact.value_type != null) found.push(option(fact, s.name, via))
       if (hops === depth) continue
       for (const relation of s.relations) {
-        if (relation.many || seen.includes(relation.target)) continue
+        if (relation.many) continue
         const target = subjectOf(listing, relation.target)
-        if (target) next.push({ subject: target, via: [...via, relation.name], seen: [...seen, target.name] })
+        if (target) next.push({ subject: target, via: [...via, relation.name] })
       }
     }
     level = next
@@ -224,9 +229,21 @@ function typeOf(schema: JsonSchema): InputField['type'] {
 }
 
 /** The fields of an operation's input, in the schema's order: an object's
- * properties. An input that is no object is one field, `json`. */
+ * properties. An input with no properties to draw — no schema, or one that
+ * is no object — is one `json` field named `''`, the whole input. */
 export function inputFields(schema: JsonSchema | undefined): InputField[] {
-  if (!schema?.properties) return []
+  if (!schema?.properties)
+    return [
+      {
+        name: '',
+        type: 'json',
+        required: false,
+        values: [],
+        title: schema?.title ?? null,
+        description: schema?.description ?? null,
+        default: schema?.default,
+      },
+    ]
   const required = new Set(schema.required ?? [])
   return Object.entries(schema.properties).map(([name, property]) => ({
     name,

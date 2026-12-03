@@ -3,18 +3,18 @@
 // for which rows, and what each action would have done — what makes
 // someone who does not program trust it before they activate it. It runs
 // the backtest through `run` (the host's handler of `Engine::backtest`),
-// or shows the one handed in.
+// or shows the one handed in; `definition` is the tested version's.
 import type { Backtest, Definition } from '../core/contract/types.js'
 import type { Messages } from '../core/i18n.js'
 import { moment } from '../core/format.js'
-import { partOf } from '../core/rule.js'
+import { keyText, partOf } from '../core/rule.js'
 import type { BacktestRow } from '../core/backtest.js'
 import { useBacktest } from './useBacktest.js'
 
 const props = defineProps<{
   definition?: Definition | null
   backtest?: Backtest | null
-  run?: (from: Date, to: Date) => Promise<Backtest>
+  run?: (days: number) => Promise<Backtest>
   days?: number
   locale?: string
   messages?: Messages
@@ -27,22 +27,22 @@ defineSlots<{
 const panel = useBacktest({
   definition: () => props.definition,
   backtest: () => props.backtest,
-  run: props.run,
+  run: (days) => props.run!(days),
+  canRun: () => props.run != null,
   days: () => props.days,
   locale: () => props.locale,
   messages: () => props.messages,
 })
-const { summary, running, error, start, t } = panel
+const { summary, running, error, canRun, start, t } = panel
 const lang = panel.locale
-const keyOf = (key: unknown[]) => key.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ')
 defineExpose({ panel })
 </script>
 
 <template>
   <section class="ma-backtest" :aria-busy="running">
     <h3 class="ma-backtest-title">{{ t('backtest.title') }}</h3>
-    <slot v-if="run" name="start" :start="() => start()" :running="running">
-      <button type="button" :disabled="running" @click="start()">{{ t('backtest.title') }}</button>
+    <slot v-if="canRun" name="start" :start="() => start()" :running="running">
+      <button type="button" :disabled="running" @click="start()">{{ t('backtest.run') }}</button>
     </slot>
     <p v-if="error" class="ma-problem" role="alert">{{ error }}</p>
     <template v-if="summary">
@@ -73,7 +73,7 @@ defineExpose({ panel })
         <tbody>
           <tr v-for="row in summary.rows" :key="row.id">
             <td>
-              <slot name="row" :row="row">{{ keyOf(row.key) }}</slot>
+              <slot name="row" :row="row">{{ keyText(row.key) }}</slot>
             </td>
             <td>{{ row.times }}</td>
             <td>{{ row.last == null ? '' : moment(row.last, lang) }}</td>

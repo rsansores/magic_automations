@@ -25,7 +25,7 @@ export function useRuleList(
   const all = computed(() => (toValue(rules) ?? []).map(ruleRow))
   /** The rows the search keeps, each with what it says when it runs. */
   const rows = computed(() =>
-    searchRules(all.value, toValue(options.query) ?? '').map((row) => ({
+    searchRules(all.value, toValue(options.query) ?? '', names.value.subject).map((row) => ({
       ...row,
       when: sentenceOf(row.rule.definition, say.value).when,
     })),

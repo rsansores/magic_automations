@@ -86,6 +86,22 @@ describe('a condition', () => {
     expect(writeClause({ fact: 'total', op: 'gt', value: 0.5 }, () => 'double')).toBe('total > 0.5')
   })
 
+  it('keeps an integer too large for a number as it is', () => {
+    const clauses = readCondition('id == 9007199254740993 && id != -9007199254740995')!
+    expect(clauses).toEqual([
+      { fact: 'id', op: 'eq', value: 9007199254740993n },
+      { fact: 'id', op: 'ne', value: -9007199254740995n },
+    ])
+    expect(writeCondition(clauses, () => 'int')).toBe('id == 9007199254740993 && id != -9007199254740995')
+  })
+
+  it('leaves out a clause whose value is not of its fact’s type', () => {
+    expect(writeCondition([{ fact: 'orders_30d', op: 'in', values: [Number.NaN, 2] }], typeOf)).toBeNull()
+    expect(writeCondition([{ fact: 'orders_30d', op: 'gt', value: 'x' }], typeOf)).toBeNull()
+    expect(writeCondition([{ fact: 'name', op: 'eq', value: 2 }], typeOf)).toBeNull()
+    expect(writeCondition([{ fact: 'orders_30d', op: 'gt', value: 1.5 }], typeOf)).toBe('orders_30d > 1.5')
+  })
+
   it('leaves out a clause that lacks its value, and is none with no clause', () => {
     expect(
       writeCondition([

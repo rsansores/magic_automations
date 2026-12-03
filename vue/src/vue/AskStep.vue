@@ -3,18 +3,15 @@
 // conditions hold of, the facts it is told, what a yes extracts, and the
 // least confidence that fires.
 import { computed } from 'vue'
+import ProblemList from './ProblemList.vue'
 import TextField from './TextField.vue'
 import type { RuleEditor } from './useRuleEditor.js'
 
 const props = defineProps<{ editor: RuleEditor }>()
 const e = props.editor
 const ask = computed(() => e.draft.value.ask)
-
-function toggleFact(path: string, on: boolean) {
-  const facts = (ask.value?.facts ?? []).filter((f) => f !== path)
-  e.updateAsk({ facts: on ? [...facts, path] : facts })
-}
-const fields = (text: string) => text.split(/[\s,]+/).filter(Boolean)
+/** The parts drawn beside their field; the rest of the step's are listed. */
+const SHOWN = ['ask.question', 'ask.threshold']
 </script>
 
 <template>
@@ -37,7 +34,7 @@ const fields = (text: string) => text.split(/[\s,]+/).filter(Boolean)
           <input
             type="checkbox"
             :checked="ask.facts.includes(fact.path)"
-            @change="toggleFact(fact.path, ($event.target as HTMLInputElement).checked)"
+            @change="e.toggleAskFact(fact.path, ($event.target as HTMLInputElement).checked)"
           />
           {{ e.names.value.fact(e.draft.value.subject, fact.path) }}
         </label>
@@ -47,22 +44,22 @@ const fields = (text: string) => text.split(/[\s,]+/).filter(Boolean)
         <input
           type="text"
           :value="ask.fields.join(', ')"
-          @change="e.updateAsk({ fields: fields(($event.target as HTMLInputElement).value) })"
+          @change="e.setAskFields(($event.target as HTMLInputElement).value)"
         />
       </label>
-      <label class="ma-field">
+      <label class="ma-field" :data-invalid="e.problemAt('ask.threshold') ? '' : undefined">
         <span class="ma-label">{{ e.t('ask.threshold') }}</span>
         <input
           type="number"
           min="0"
           max="1"
           step="0.05"
-          :value="ask.threshold"
-          @input="e.updateAsk({ threshold: Number(($event.target as HTMLInputElement).value) })"
+          :value="Number.isNaN(ask.threshold) ? '' : ask.threshold"
+          @input="e.setThreshold(($event.target as HTMLInputElement).value)"
         />
-        <span v-if="e.problemAt('ask.threshold')" class="ma-problem" role="alert">{{
-          e.problemAt('ask.threshold')
-        }}</span>
+        <span v-if="e.problemAt('ask.threshold')" class="ma-problem" role="alert">
+          {{ e.problemAt('ask.threshold') }}
+        </span>
       </label>
       <p class="ma-hint">{{ e.t('ask.detail') }}</p>
       <button type="button" class="ma-remove" @click="e.setAsk(null)">{{ e.t('ask.remove') }}</button>
@@ -71,6 +68,7 @@ const fields = (text: string) => text.split(/[\s,]+/).filter(Boolean)
       <p class="ma-empty">{{ e.t('ask.none') }}</p>
       <button type="button" class="ma-add" @click="e.startAsk()">{{ e.t('ask.add') }}</button>
     </template>
+    <ProblemList :problems="e.problemsLeft('ask', SHOWN)" />
     <slot name="after" />
   </section>
 </template>

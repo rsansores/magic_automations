@@ -1526,6 +1526,37 @@ impl core::marker::Unpin for magic_automations::FactKind
 impl core::marker::UnsafeUnpin for magic_automations::FactKind
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::FactKind
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::FactKind
+#[non_exhaustive] pub enum magic_automations::FieldKind
+pub magic_automations::FieldKind::Boolean
+pub magic_automations::FieldKind::Date
+pub magic_automations::FieldKind::Decimal
+pub magic_automations::FieldKind::Enum
+pub magic_automations::FieldKind::Integer
+pub magic_automations::FieldKind::Json
+pub magic_automations::FieldKind::Other
+pub magic_automations::FieldKind::Text
+pub magic_automations::FieldKind::Timestamp
+pub magic_automations::FieldKind::Uuid
+impl core::clone::Clone for magic_automations::FieldKind
+pub fn magic_automations::FieldKind::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::FieldKind
+impl core::cmp::PartialEq for magic_automations::FieldKind
+pub fn magic_automations::FieldKind::eq(&self, &Self) -> bool
+impl core::convert::From<&magic_automations::FieldType> for magic_automations::FieldKind
+pub fn magic_automations::FieldKind::from(&magic_automations::FieldType) -> Self
+impl core::fmt::Debug for magic_automations::FieldKind
+pub fn magic_automations::FieldKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::FieldKind
+impl core::marker::StructuralPartialEq for magic_automations::FieldKind
+impl serde_core::ser::Serialize for magic_automations::FieldKind
+pub fn magic_automations::FieldKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for magic_automations::FieldKind
+impl core::marker::Send for magic_automations::FieldKind
+impl core::marker::Sync for magic_automations::FieldKind
+impl core::marker::Unpin for magic_automations::FieldKind
+impl core::marker::UnsafeUnpin for magic_automations::FieldKind
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::FieldKind
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::FieldKind
 #[non_exhaustive] pub enum magic_automations::FieldType
 pub magic_automations::FieldType::Boolean
 pub magic_automations::FieldType::Date
@@ -1544,6 +1575,8 @@ pub fn magic_automations::FieldType::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::FieldType
 impl core::cmp::PartialEq for magic_automations::FieldType
 pub fn magic_automations::FieldType::eq(&self, &Self) -> bool
+impl core::convert::From<&magic_automations::FieldType> for magic_automations::FieldKind
+pub fn magic_automations::FieldKind::from(&magic_automations::FieldType) -> Self
 impl core::fmt::Debug for magic_automations::FieldType
 pub fn magic_automations::FieldType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for magic_automations::FieldType
@@ -2037,7 +2070,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Field
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Field
 #[non_exhaustive] pub struct magic_automations::ListedFact
 pub magic_automations::ListedFact::description: core::option::Option<alloc::string::String>
-pub magic_automations::ListedFact::field_type: core::option::Option<alloc::string::String>
+pub magic_automations::ListedFact::field_type: core::option::Option<magic_automations::FieldKind>
 pub magic_automations::ListedFact::kind: magic_automations::FactKind
 pub magic_automations::ListedFact::name: alloc::string::String
 pub magic_automations::ListedFact::nullable: bool
@@ -2083,7 +2116,7 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::ListedRelation
 #[non_exhaustive] pub struct magic_automations::ListedSubject
 pub magic_automations::ListedSubject::description: core::option::Option<alloc::string::String>
 pub magic_automations::ListedSubject::facts: alloc::vec::Vec<magic_automations::ListedFact>
-pub magic_automations::ListedSubject::keyed: bool
+pub magic_automations::ListedSubject::key: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub magic_automations::ListedSubject::name: alloc::string::String
 pub magic_automations::ListedSubject::relations: alloc::vec::Vec<magic_automations::ListedRelation>
 impl core::clone::Clone for magic_automations::ListedSubject

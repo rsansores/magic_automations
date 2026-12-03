@@ -5,6 +5,8 @@ import {
   actionAt,
   addAction,
   changedSteps,
+  keyText,
+  sameDefinition,
   emptyDefinition,
   moveAction,
   newAction,
@@ -12,7 +14,7 @@ import {
   pathOf,
   placeholdersAt,
   placeholdersIn,
-  refuses,
+  partIn,
   removeAction,
   replaceAction,
   stepOf,
@@ -82,9 +84,10 @@ describe('a part of a rule', () => {
         'guards.cooldown',
       ].map(stepOf),
     ).toEqual(['when', 'when', 'when', 'only_if', 'ask', 'do', 'limits'])
-    expect(refuses({ part: 'actions[0].then[1].to', reason: '' }, [0, 1])).toBe(true)
-    expect(refuses({ part: 'actions[0].then[1].to', reason: '' }, [0])).toBe(false)
-    expect(refuses(null, [0])).toBe(false)
+    expect(partIn('actions[0].then[1].to', [0, 1])).toBe(true)
+    expect(partIn('actions[0].then[1]', [0, 1])).toBe(true)
+    expect(partIn('actions[0].then[1].to', [0])).toBe(false)
+    expect(partIn('condition', [0])).toBe(false)
   })
 })
 
@@ -95,6 +98,26 @@ describe('what a text may use', () => {
     expect(placeholdersAt(lapsed, [0, 0])).toEqual(['document.name', 'document.url'])
     expect(placeholdersAt(lapsed, [1, 0])).toEqual([])
     expect(placeholdersIn('{{name}} owes {{ balance }}, {{name}}')).toEqual(['name', 'balance'])
+    // As magic_channels reads them: from a `{{` to the first `}}`.
+    expect(placeholdersIn('{{{name}}}')).toEqual(['{name'])
+    expect(placeholdersIn('{{a}b}} {{open')).toEqual(['a}b'])
+    // A field named `answer` gives no `ai.answer`: that is an answer's words.
+    const answer = { ...doubtful, ask: { ...doubtful.ask!, fields: ['answer', 'why'] } }
+    expect(placeholdersAt(answer, [0])).toEqual(['ai.why'])
+  })
+})
+
+describe('two definitions', () => {
+  it('are the same when they say the same thing', () => {
+    expect(sameDefinition({ ...lapsed, ask: null }, lapsed)).toBe(true)
+    expect(
+      sameDefinition(
+        { ...lapsed, guards: { max_per_run: 500, cooldown: '7d', quiet_hours: lapsed.guards.quiet_hours } },
+        lapsed,
+      ),
+    ).toBe(true)
+    expect(sameDefinition({ ...lapsed, condition: 'vip' }, lapsed)).toBe(false)
+    expect(keyText(['a', 1, null])).toBe('a, 1, null')
   })
 })
 

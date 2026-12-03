@@ -79,9 +79,6 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
         return t(`log.${entry.kind}`)
     }
   }
-  /** A row's key, as one text: its values, by commas. */
-  const sayKey = (key: unknown[]) =>
-    key.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ')
   /** What the AI cost the run, in the currency the host bills it in. */
   const cost = computed(() =>
     run.value && run.value.cost.amount > 0
@@ -93,7 +90,7 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
       : null,
   )
 
-  return { run, cost, when, sayCause, sayGuard, sayAi, sayOutcome, sayFinished, sayEntry, sayKey, t, locale }
+  return { run, cost, when, sayCause, sayGuard, sayAi, sayOutcome, sayFinished, sayEntry, t, locale }
 }
 
 export type RunLog = ReturnType<typeof useRunLog>

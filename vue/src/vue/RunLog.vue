@@ -6,6 +6,7 @@
 import type { LogEntry } from '../core/contract/types.js'
 import type { Messages } from '../core/i18n.js'
 import { jobStateOf, type RowView } from '../core/log.js'
+import { keyText } from '../core/rule.js'
 import { useRunLog } from './useRunLog.js'
 
 const props = defineProps<{ entries: LogEntry[] | null | undefined; locale?: string; messages?: Messages }>()
@@ -32,7 +33,7 @@ defineExpose({ log })
     <ol class="ma-run-rows">
       <li v-for="row in run.rows" :key="row.id" :data-fired="row.fired ? '' : undefined">
         <h4>
-          <slot name="row" :row="row">{{ t('log.row', { key: log.sayKey(row.key) }) }}</slot>
+          <slot name="row" :row="row">{{ t('log.row', { key: keyText(row.key) }) }}</slot>
         </h4>
         <slot name="facts" :row="row">
           <dl v-if="Object.keys(row.facts).length > 0" class="ma-facts">

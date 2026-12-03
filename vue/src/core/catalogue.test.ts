@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import listing from './contract/fixtures/listing.js'
+import type { Listing } from './contract/types.js'
 import {
   channelsOf,
+  eventsName,
   eventsOf,
   factAt,
   factsOf,
@@ -65,11 +67,32 @@ describe('the catalogue', () => {
     expect(factsOf(listing, 'nothing')).toEqual([])
   })
 
-  it('never walks back to a subject already on the way', () => {
-    const paths = factsOf(listing, 'transfers', { depth: 5 }).map((f) => f.path)
-    expect(paths).toContain('origin.name')
-    expect(paths).toContain('destination.name')
-    expect(paths.length).toBe(new Set(paths).size)
+  it('walks a relation back to a subject on the way, as far as its depth', () => {
+    const tree: Listing = {
+      subjects: [
+        {
+          name: 'areas',
+          description: null,
+          key: ['id'],
+          facts: [
+            {
+              name: 'name',
+              kind: 'field',
+              value_type: 'string',
+              field_type: 'text',
+              values: [],
+              nullable: false,
+              description: null,
+            },
+          ],
+          relations: [{ name: 'parent', target: 'areas', many: false, description: null }],
+        },
+      ],
+    }
+    expect(factsOf(tree, 'areas').map((f) => f.path)).toEqual(['name', 'parent.name', 'parent.parent.name'])
+    expect(factAt(tree, 'areas', 'parent.parent.parent.name')?.owner).toBe('areas')
+    expect(eventsName(tree, 'areas')).toBe(true)
+    expect(eventsName({ subjects: [{ ...tree.subjects[0]!, key: ['a', 'b'] }] }, 'areas')).toBe(false)
   })
 
   it('resolves a path to its fact, or to none', () => {
@@ -144,6 +167,10 @@ describe('the catalogue', () => {
         default: undefined,
       },
     ])
-    expect(inputFields(undefined)).toEqual([])
+    // An input with nothing to draw is the whole input, as JSON.
+    expect(inputFields(undefined).map((f) => [f.name, f.type])).toEqual([['', 'json']])
+    expect(inputFields({ type: 'array', title: 'Lines' }).map((f) => [f.name, f.title])).toEqual([
+      ['', 'Lines'],
+    ])
   })
 })

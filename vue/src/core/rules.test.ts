@@ -27,6 +27,10 @@ describe('the list of rules', () => {
     expect(searchRules(rows, 'ORDERS ái').map((r) => r.id)).toEqual([2])
     expect(searchRules(rows, 'customers').map((r) => r.id)).toEqual([1, 3])
     expect(searchRules(rows, '  ')).toHaveLength(3)
+    expect(searchRules(rows, 'clientes')).toEqual([])
+    expect(
+      searchRules(rows, 'clientes', (s) => (s === 'customers' ? 'Clientes' : s)).map((r) => r.id),
+    ).toEqual([1, 3])
   })
 })
 

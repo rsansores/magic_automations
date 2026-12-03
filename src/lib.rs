@@ -115,7 +115,7 @@ pub use expr::{Cause, ExpressionError, Position};
 pub use facts::{DefinitionError, Facts};
 pub use formula::{Aggregation, Formula, Function};
 pub use lint::{Conventions, Finding, Report};
-pub use listing::{FactKind, ListedFact, ListedRelation, ListedSubject, Listing};
+pub use listing::{FactKind, FieldKind, ListedFact, ListedRelation, ListedSubject, Listing};
 pub use model::{Cardinality, Field, FieldType, Relation, Subject, Table, Trigger};
 pub use path::{Fact, PathError, Walk};
 pub use query::{At, Query, Row, Scope, TimeZoneError};
