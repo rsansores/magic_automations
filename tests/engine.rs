@@ -1917,7 +1917,7 @@ async fn a_batch_of_jobs_runs_on_a_small_pool(pool: PgPool) {
 
 /// Reads in a snapshot taken before it waits: a read statement that takes
 /// its time.
-struct Slow;
+struct Slow(Arc<tokio::sync::Notify>);
 
 #[async_trait]
 impl engine::Session for Slow {
@@ -1933,7 +1933,7 @@ impl engine::Session for Slow {
         ] {
             sqlx::query(statement).execute(&mut *conn).await?;
         }
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        self.0.notified().await;
         Ok(())
     }
 }
@@ -1961,12 +1961,13 @@ async fn swept(pool: &PgPool, rule: engine::RuleId) {
 #[sqlx::test]
 async fn a_sweep_does_not_forget_a_row_another_sweep_recorded_after_its_read(pool: PgPool) {
     let shop = shop(pool.clone()).await;
+    let release = Arc::new(tokio::sync::Notify::new());
     let rule = active(&shop, "Overdue", overdue()).await;
     let slow = Engine::builder(
         pool.clone(),
         Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
     )
-    .session(Slow)
+    .session(Slow(Arc::clone(&release)))
     .build();
     let later = |minutes: u64| {
         Clock(Arc::new(Mutex::new(
@@ -1984,6 +1985,7 @@ async fn a_sweep_does_not_forget_a_row_another_sweep_recorded_after_its_read(poo
         ahead.sweep(rule.id).await,
         Err(Error::Sweeping(_))
     ));
+    release.notify_one();
     behind.await.unwrap().unwrap();
     let next = shop.another(pool, later(30)).await;
     next.sweep(rule.id).await.unwrap();
@@ -2033,6 +2035,7 @@ async fn an_inactive_rule_is_not_swept_and_an_event_rule_needs_a_history(pool: P
 #[sqlx::test]
 async fn a_sweep_reads_what_the_sweep_before_it_applied(pool: PgPool) {
     let shop = shop(pool.clone()).await;
+    let release = Arc::new(tokio::sync::Notify::new());
     let rule = active(&shop, "Overdue", overdue()).await;
     shop.owes("Ann", 1).await;
     shop.engine.sweep(rule.id).await.unwrap();
@@ -2040,7 +2043,7 @@ async fn a_sweep_reads_what_the_sweep_before_it_applied(pool: PgPool) {
         pool.clone(),
         Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
     )
-    .session(Slow)
+    .session(Slow(Arc::clone(&release)))
     .build();
     let later = Clock(Arc::new(Mutex::new(
         shop.clock.now() + Duration::from_secs(15 * 60),
@@ -2056,6 +2059,7 @@ async fn a_sweep_reads_what_the_sweep_before_it_applied(pool: PgPool) {
         ahead.sweep(rule.id).await,
         Err(Error::Sweeping(_))
     ));
+    release.notify_one();
     let run = behind.await.unwrap().unwrap();
     assert_eq!(
         outcome(&shop.engine.log(run).await.unwrap()),
@@ -2250,7 +2254,7 @@ async fn the_first_answer_stored_decides_a_window(pool: PgPool) {
 }
 
 /// Waits before its first statement: a read that starts late.
-struct Late;
+struct Late(Arc<tokio::sync::Notify>);
 
 #[async_trait]
 impl engine::Session for Late {
@@ -2259,7 +2263,7 @@ impl engine::Session for Late {
         conn: &mut sqlx::PgConnection,
         _: &engine::Rule,
     ) -> Result<(), sqlx::Error> {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        self.0.notified().await;
         sqlx::query("SET LOCAL ROLE automations_reader")
             .execute(conn)
             .await
@@ -2275,17 +2279,22 @@ async fn sweeps_that_overlap_in_any_order_fire_a_stay_once(pool: PgPool) {
     let rule = active(&shop, "Overdue", overdue()).await;
     shop.owes("Ann", 1).await;
     shop.engine.sweep(rule.id).await.unwrap();
+    let (first_go, second_go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
     let engine = |session: bool| {
         let pool = pool.clone();
+        let (first_go, second_go) = (Arc::clone(&first_go), Arc::clone(&second_go));
         async move {
             let builder = Engine::builder(
                 pool.clone(),
                 Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
             );
             if session {
-                builder.session(Late).build()
+                builder.session(Late(first_go)).build()
             } else {
-                builder.session(Slow).build()
+                builder.session(Slow(second_go)).build()
             }
         }
     };
@@ -2295,14 +2304,11 @@ async fn sweeps_that_overlap_in_any_order_fire_a_stay_once(pool: PgPool) {
         async move { late.sweep(rule.id).await }
     });
     swept(&shop.pool, rule.id).await;
-    let second = tokio::spawn({
-        let slow = slow.clone();
-        async move { slow.sweep(rule.id).await }
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(matches!(slow.sweep(rule.id).await, Err(Error::Sweeping(_))));
     shop.owes("Ann", 0).await;
+    first_go.notify_one();
+    second_go.notify_one();
     first.await.unwrap().unwrap();
-    assert!(matches!(second.await.unwrap(), Err(Error::Sweeping(_))));
     let fired: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.fired")
         .fetch_one(&shop.pool)
         .await
@@ -2334,7 +2340,13 @@ async fn a_sweep_holds_its_rule_until_it_ends(pool: PgPool) {
         let engine = shop.engine.clone();
         async move { engine.sweep(rule.id).await }
     });
-    swept(&shop.pool, rule.id).await;
+    // Its read done, it asks the AI of the first row.
+    for _ in 0..500 {
+        if shop.oracle.asked() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     shop.owes("Ann", 0).await;
     assert!(matches!(
         other.sweep(rule.id).await,
