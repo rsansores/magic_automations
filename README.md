@@ -445,10 +445,10 @@ fields it extracts, a least confidence) asks the application's `Ai`, whose
 yes or no, confidence, fields and cost are logged. Then the guards: a
 cooldown per row, a most per hour and a most per run (the rows of a sweep
 they defer fire at the next one), and quiet hours, during which a message
-waits rather than goes. The sweeps of a rule read and apply what they
-found one at a time, and a row is decided under its rule's lock, so sweeps
-that overlap fire an entry once; a rule deactivated or edited while it runs
-fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
+waits rather than goes. One sweep of a rule runs at a time, start to end
+(another is refused, `Error::Sweeping`, and a due tick waits for it), and
+a row is decided under its rule's lock, so an entry fires once; a rule
+deactivated or edited while it runs fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
 every rule's: nothing fires and no job runs until it is off.
 
 ### Actions

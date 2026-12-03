@@ -28,6 +28,10 @@ CREATE TABLE magic_automations.rules (
     activated_at timestamptz,
     -- A sweep rule's next tick, claimed by one process.
     next_tick    timestamptz,
+    -- The sweep that holds the rule, and until when by the database's
+    -- clock: one sweep of a rule runs at a time, start to end.
+    sweep_run    bigint,
+    sweep_until  timestamptz,
     created_at   timestamptz NOT NULL,
     UNIQUE (owner, name)
 );

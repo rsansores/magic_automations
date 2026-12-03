@@ -309,6 +309,9 @@ pub enum RunOutcome {
     /// The engine stopped while it ran: the rows it had not decided are
     /// decided by the next run.
     Stopped,
+    /// A sweep's lease of its rule ran out — a row took longer than it —
+    /// and another sweep took the rule: nothing more fires of this one.
+    LeaseLost,
     /// It could not finish.
     Failed {
         /// Why.

@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
 /// The rows a run is about.
+#[derive(Clone)]
 pub(crate) enum Rows {
     /// These rows, all in one window: an event's, a request's.
     Keys {
@@ -49,9 +50,16 @@ impl Stop {
 /// one rule decide one after the other ("AU").
 const FIRING_LOCK: i32 = 0x4155;
 
-/// The lock class of a rule's sweeps: one reads and applies what it found
-/// at a time ("AS").
-const SWEEP_LOCK: i32 = 0x4153;
+/// How long a sweep holds its rule once it took it, or decided a row: a
+/// sweep whose process stopped frees its rule after it. By the database's
+/// clock, which every process shares.
+const SWEEP_LEASE: Duration = Duration::from_secs(10 * 60);
+
+/// What takes a rule's sweep lease for the run `$2`, `$3` seconds long.
+const LEASE: &str = "sweep_run = $2, sweep_until = clock_timestamp() + make_interval(secs => $3)";
+
+/// Whether no sweep holds the rule.
+const LEASE_FREE: &str = "(sweep_until IS NULL OR sweep_until < clock_timestamp())";
 
 /// The guard that holds a row back, if any: the rule fired for it `last`,
 /// and `in_last_hour` times for every row in the hour before `now`.
@@ -211,7 +219,8 @@ impl Engine {
                     continue;
                 }
             };
-            match self.go(&rule, cause, rows, &Stop::default()).await {
+            let run = self.new_run().await?;
+            match self.go(&rule, run, cause, rows, &Stop::default()).await {
                 Ok(run) => runs.push(run),
                 Err(e) => {
                     failed.get_or_insert(e);
@@ -249,7 +258,8 @@ impl Engine {
             keys,
             window: format!("request:{request}"),
         };
-        self.go(&rule, cause, rows, &Stop::default()).await
+        let run = self.new_run().await?;
+        self.go(&rule, run, cause, rows, &Stop::default()).await
     }
 
     /// Sweeps the active `rule` now, off its schedule: it fires for the rows
@@ -257,8 +267,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Inactive`];
-    /// and as [`Engine::handle`].
+    /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Inactive`],
+    /// [`Error::Sweeping`] while another sweep of it runs; and as
+    /// [`Engine::handle`].
     pub async fn sweep(&self, rule: RuleId) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
         if !matches!(rule.definition.trigger, Trigger::Sweep { .. }) {
@@ -267,9 +278,22 @@ impl Engine {
         if !rule.active {
             return Err(Error::Inactive(rule.id));
         }
+        let run = self.new_run().await?;
+        let leased = sqlx::query(&format!(
+            "UPDATE magic_automations.rules SET {LEASE} WHERE id = $1 AND {LEASE_FREE}"
+        ))
+        .bind(rule.id.0)
+        .bind(run.0)
+        .bind(SWEEP_LEASE.as_secs_f64())
+        .execute(self.pool())
+        .await?
+        .rows_affected();
+        if leased == 0 {
+            return Err(Error::Sweeping(rule.id));
+        }
         let tick = self.now();
         let rows = Rows::Sweep { tick };
-        self.go(&rule, Cause::Sweep { tick }, rows, &Stop::default())
+        self.go(&rule, run, Cause::Sweep { tick }, rows, &Stop::default())
             .await
     }
 
@@ -317,11 +341,16 @@ impl Engine {
             let mut conn = self.pool().acquire().await?;
             let tick = time::latest_tick(&mut conn, schedule, zone, now).await?;
             let next = time::next_tick(&mut conn, schedule, zone, now).await?;
-            let claimed = sqlx::query(
-                "UPDATE magic_automations.rules SET next_tick = $2 \
-                 WHERE id = $1 AND active AND version = $3 AND next_tick <= $4",
-            )
+            // The tick and the rule's sweep lease at once: a tick whose
+            // rule another sweep holds stays due.
+            let run = next_run(&mut conn).await?;
+            let claimed = sqlx::query(&format!(
+                "UPDATE magic_automations.rules SET next_tick = $4, {LEASE} \
+                 WHERE id = $1 AND active AND version = $5 AND next_tick <= $6 AND {LEASE_FREE}"
+            ))
             .bind(id)
+            .bind(run.0)
+            .bind(SWEEP_LEASE.as_secs_f64())
             .bind(clamped(next))
             .bind(rule.version)
             .bind(clamped(now))
@@ -333,7 +362,13 @@ impl Engine {
                 continue;
             };
             match self
-                .go(&rule, Cause::Sweep { tick }, Rows::Sweep { tick }, stop)
+                .go(
+                    &rule,
+                    run,
+                    Cause::Sweep { tick },
+                    Rows::Sweep { tick },
+                    stop,
+                )
                 .await
             {
                 Ok(run) => runs.push(run),
@@ -367,11 +402,23 @@ impl Engine {
         Ok(run)
     }
 
-    /// One run of `rule`.
-    async fn go(&self, rule: &Rule, cause: Cause, rows: Rows, stop: &Stop) -> Result<RunId, Error> {
+    /// A new run's id.
+    async fn new_run(&self) -> Result<RunId, Error> {
+        Ok(next_run(&mut *self.pool().acquire().await?).await?)
+    }
+
+    /// One run of `rule`, of id `run`: a sweep's holds its rule's sweep
+    /// lease, which it releases as it ends.
+    async fn go(
+        &self,
+        rule: &Rule,
+        run: RunId,
+        cause: Cause,
+        rows: Rows,
+        stop: &Stop,
+    ) -> Result<RunId, Error> {
         let now = self.now();
         let mut conn = self.pool().acquire().await?;
-        let run = next_run(&mut conn).await?;
         let place = Place {
             run,
             rule: rule.id,
@@ -380,24 +427,52 @@ impl Engine {
         };
         log::write(&mut conn, now, place, &Entry::Triggered { by: cause }).await?;
         drop(conn);
-        let mut decided = Decided::default();
-        let outcome = self.decide(rule, run, &rows, now, stop, &mut decided).await;
-        let (outcome, failed) = match outcome {
-            Ok(outcome) => (outcome, decided.failure.take().map(Error::Failure)),
-            Err(e) => {
+        // Decided apart, so that a run that panics still frees its rule and
+        // says how it ended.
+        let decision = tokio::spawn({
+            let (engine, rule, rows, stop) =
+                (self.clone(), rule.clone(), rows.clone(), stop.clone());
+            async move {
+                let mut decided = Decided::default();
+                let outcome = engine
+                    .decide(&rule, run, &rows, now, &stop, &mut decided)
+                    .await;
+                (outcome, decided)
+            }
+        })
+        .await;
+        let (outcome, failed, decided) = match decision {
+            Ok((Ok(outcome), mut decided)) => {
+                let failed = decided.failure.take().map(Error::Failure);
+                (outcome, failed, decided)
+            }
+            Ok((Err(e), decided)) => {
                 let reason = e.to_string();
-                (
-                    RunOutcome::Failed { reason },
-                    worth_retrying(&e).then_some(e),
-                )
+                let failed = worth_retrying(&e).then_some(e);
+                (RunOutcome::Failed { reason }, failed, decided)
+            }
+            Err(e) => {
+                tracing::error!(rule = %rule.id, %run, "automations: a run panicked: {e}");
+                let reason = format!("it panicked: {e}");
+                (RunOutcome::Failed { reason }, None, Decided::default())
             }
         };
+        let mut conn = self.pool().acquire().await?;
+        if matches!(rows, Rows::Sweep { .. }) {
+            sqlx::query(
+                "UPDATE magic_automations.rules SET sweep_run = NULL, sweep_until = NULL \
+                 WHERE id = $1 AND sweep_run = $2",
+            )
+            .bind(rule.id.0)
+            .bind(run.0)
+            .execute(&mut *conn)
+            .await?;
+        }
         let finished = Entry::Finished {
             evaluated: decided.evaluated,
             fired: decided.fired,
             outcome,
         };
-        let mut conn = self.pool().acquire().await?;
         log::write(&mut conn, self.now(), place, &finished).await?;
         failed.map_or(Ok(run), Err)
     }
@@ -442,19 +517,12 @@ impl Engine {
                 (holding, window.clone())
             }
             Rows::Sweep { tick } => {
-                // One sweep of a rule reads and applies what it found at a
-                // time, so that each reads what the one before applied.
-                let mut sweeping = self.pool().begin().await?;
-                sqlx::query("SELECT pg_advisory_xact_lock($1, ($2 % 2147483647)::int)")
-                    .bind(SWEEP_LOCK)
-                    .bind(rule.id.0)
-                    .execute(&mut *sweeping)
-                    .await?;
                 let read = self
                     .read(rule, definition, condition, &Scope::All, now)
                     .await?;
-                let entered = transitions(&mut sweeping, rule, read).await?;
-                sweeping.commit().await?;
+                let mut tx = self.pool().begin().await?;
+                let entered = transitions(&mut tx, rule, read).await?;
+                tx.commit().await?;
                 (entered, format!("sweep:{}", crate::value::rfc3339(*tick)))
             }
         };
@@ -464,6 +532,10 @@ impl Engine {
         for row in &candidates {
             if stop.requested() {
                 outcome = RunOutcome::Stopped;
+                break;
+            }
+            if sweep && !self.renew(rule.id, run).await? {
+                outcome = RunOutcome::LeaseLost;
                 break;
             }
             let subject = key_text(row.key());
@@ -545,6 +617,22 @@ impl Engine {
             }
         }
         Ok(outcome)
+    }
+
+    /// Renews `run`'s lease of its rule's sweeps: whether it still held it.
+    async fn renew(&self, rule: RuleId, run: RunId) -> Result<bool, Error> {
+        let renewed = sqlx::query(
+            "UPDATE magic_automations.rules \
+             SET sweep_until = clock_timestamp() + make_interval(secs => $3) \
+             WHERE id = $1 AND sweep_run = $2",
+        )
+        .bind(rule.0)
+        .bind(run.0)
+        .bind(SWEEP_LEASE.as_secs_f64())
+        .execute(self.pool())
+        .await?
+        .rows_affected();
+        Ok(renewed > 0)
     }
 
     /// The AI condition's decision of a row in a window: asked once, and the
@@ -838,9 +926,8 @@ fn worth_retrying(error: &Error) -> bool {
     }
 }
 
-/// What a sweep found changed, in the transaction that holds its rule's
-/// sweep lock: the rows that entered the state since the last sweep; those
-/// that left it are no longer held.
+/// What a sweep found changed: the rows that entered the state since the
+/// last sweep; those that left it are no longer held.
 async fn transitions(
     conn: &mut PgConnection,
     rule: &Rule,

@@ -225,6 +225,9 @@ pub enum Error {
     /// The rule is not active: it runs only once activated.
     #[error("rule {0} is not active")]
     Inactive(RuleId),
+    /// Another sweep of the rule runs: one sweep of a rule runs at a time.
+    #[error("a sweep of rule {0} runs already")]
+    Sweeping(RuleId),
     /// The owner has a rule of that name already.
     #[error("`{owner}` has a rule named `{name}` already")]
     NameTaken {

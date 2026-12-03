@@ -218,6 +218,7 @@ pub magic_automations::engine::Error::NameTaken::owner: alloc::string::String
 pub magic_automations::engine::Error::NoHistory
 pub magic_automations::engine::Error::Period(alloc::string::String)
 pub magic_automations::engine::Error::Schema(alloc::string::String)
+pub magic_automations::engine::Error::Sweeping(magic_automations::engine::RuleId)
 pub magic_automations::engine::Error::UnknownRule(magic_automations::engine::RuleId)
 impl core::convert::From<magic_automations::Error> for magic_automations::engine::Error
 pub fn magic_automations::engine::Error::from(magic_automations::Error) -> Self
@@ -356,6 +357,7 @@ pub magic_automations::engine::RunOutcome::Deactivated
 pub magic_automations::engine::RunOutcome::Failed
 pub magic_automations::engine::RunOutcome::Failed::reason: alloc::string::String
 pub magic_automations::engine::RunOutcome::Halted
+pub magic_automations::engine::RunOutcome::LeaseLost
 pub magic_automations::engine::RunOutcome::LimitReached
 pub magic_automations::engine::RunOutcome::Stopped
 pub magic_automations::engine::RunOutcome::Superseded
