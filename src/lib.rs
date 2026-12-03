@@ -32,6 +32,12 @@
 //! memory. CEL is for conditions alone: a calculated fact is data, not a
 //! program.
 //!
+//! The [`engine`] runs rules over the facts: versioned rules kept as data,
+//! set off by events (from NATS JetStream with the `jetstream` feature), by
+//! sweeps that fire when a condition becomes true, or on demand; an
+//! optional AI question asked only of the rows the condition holds of;
+//! guards; durable jobs for its actions; a run log; and backtests.
+//!
 //! ```no_run
 //! use magic_automations::{Catalog, Conventions, Table};
 //!
@@ -57,10 +63,25 @@
 //! # }
 //! ```
 //!
+//! # Features
+//!
+//! - `serde`: `Serialize` and `Deserialize` for formulas, aggregations,
+//!   windows and values. A rule is stored as JSON whatever the features.
+//! - `jetstream`: [`engine::jetstream`], the engine's trigger on events in
+//!   NATS JetStream.
+//!
 //! # Public dependencies
 //!
 //! - [`sqlx`] 0.8: the pool a catalogue is read through, the executor a
 //!   query runs on, and the database error ([`Error::Database`]).
+//! - [`serde_json`] 1: an event's body, a write's input and answer, and the
+//!   facts a log entry holds.
+//! - [`magic_channels`] 0.1: the channels an owner's messages go through
+//!   ([`engine::Channels`]).
+//! - [`async_trait`] 0.1: the engine's traits are `#[async_trait]`, so they
+//!   are held as `dyn`; an application implements them with it too.
+//! - [`async_nats`](https://docs.rs/async-nats) 0.50, with `jetstream`: the
+//!   JetStream context the listener reads through.
 //!
 //! A moment is a [`std::time::SystemTime`]. CEL is [cel](https://docs.rs/cel),
 //! inside the crate: no type of it is in the API.
@@ -68,6 +89,7 @@
 #![deny(missing_docs)]
 
 mod catalog;
+pub mod engine;
 mod error;
 mod expr;
 mod facts;

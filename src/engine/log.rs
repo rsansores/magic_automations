@@ -1,0 +1,417 @@
+//! The run log: what each run read, decided and did, entry by entry,
+//! appended to `magic_automations.log` and never updated.
+
+use super::{Cost, Engine, Error, JobId, RuleId, RunId};
+use crate::value::rfc3339 as moment;
+use crate::Value;
+use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+/// One entry of the log.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct LogEntry {
+    /// When.
+    pub at: SystemTime,
+    /// The run it belongs to: a job's entries belong to the run that fired it.
+    pub run: RunId,
+    /// The rule.
+    pub rule: RuleId,
+    /// The version that ran.
+    pub version: i32,
+    /// The row it is about, by its primary key; none for what is about the
+    /// whole run.
+    pub key: Option<Vec<Value>>,
+    /// What happened.
+    pub entry: Entry,
+}
+
+/// What happened, in a run or to a job of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Entry {
+    /// What set the run off: the first entry of every run.
+    Triggered {
+        /// What it was.
+        by: Cause,
+    },
+    /// The rule's condition, for a row: the facts it read and whether it
+    /// held.
+    Evaluated {
+        /// Whether it held.
+        holds: bool,
+        /// The facts read, by path: those the condition reads and those
+        /// the actions use.
+        facts: BTreeMap<String, serde_json::Value>,
+        /// Why it could not be evaluated, when it could not: it did not
+        /// hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The AI condition, for a row the condition held of.
+    Asked {
+        /// Whether it held: a yes of at least the threshold.
+        holds: bool,
+        /// The AI's yes or no.
+        answer: bool,
+        /// How sure it said it was.
+        confidence: f64,
+        /// The least confidence of a yes that fires.
+        threshold: f64,
+        /// What it extracted.
+        fields: BTreeMap<String, String>,
+        /// What it cost.
+        cost: Cost,
+    },
+    /// The AI could not be asked: the row does not fire this time.
+    AskFailed {
+        /// Why.
+        reason: String,
+    },
+    /// A guard held the row back: it does not fire.
+    Held {
+        /// Which.
+        guard: Guard,
+    },
+    /// The row fired: its actions are jobs.
+    Fired {
+        /// The firing's window, in its idempotency key.
+        window: String,
+        /// The jobs, one per action.
+        jobs: Vec<JobId>,
+    },
+    /// The row fired already in this window: nothing runs again.
+    Repeated {
+        /// The window.
+        window: String,
+    },
+    /// A message waits for the rule's quiet hours to end.
+    Quiet {
+        /// Its job.
+        job: JobId,
+        /// When it goes.
+        #[serde(with = "moment")]
+        until: SystemTime,
+    },
+    /// What became of a job.
+    Action {
+        /// The job.
+        job: JobId,
+        /// The action's place in the rule.
+        step: String,
+        /// Its kind (`send`, `notify`…).
+        action: String,
+        /// What became of it.
+        outcome: Outcome,
+    },
+    /// The run is over: the last entry of every run.
+    Finished {
+        /// How many rows its condition was evaluated for.
+        evaluated: u64,
+        /// How many fired.
+        fired: u64,
+        /// How it ended.
+        outcome: RunOutcome,
+    },
+}
+
+/// What set a run off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "trigger", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Cause {
+    /// An event.
+    Event {
+        /// Its id.
+        id: String,
+        /// Its type.
+        #[serde(rename = "type")]
+        ty: String,
+    },
+    /// A sweep, at its scheduled moment.
+    Sweep {
+        /// The moment.
+        #[serde(with = "moment")]
+        tick: SystemTime,
+    },
+    /// A request.
+    Manual {
+        /// The request's id: one request runs once.
+        request: String,
+        /// Who asked, if the application said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+}
+
+/// A guard that held a row back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Guard {
+    /// The rule fired for the row within its cooldown.
+    Cooldown {
+        /// When the row may fire again.
+        #[serde(with = "moment")]
+        until: SystemTime,
+    },
+    /// The rule fired its most in the last hour.
+    MaxPerHour {
+        /// The most.
+        most: u32,
+    },
+}
+
+/// What became of a job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Outcome {
+    /// It ran.
+    Done {
+        /// What the application answered, if anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        /// What the AI cost, for an `ask`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost: Option<Cost>,
+    },
+    /// It failed for a while: it runs again later.
+    Retrying {
+        /// Which attempt failed, from 1.
+        attempt: i32,
+        /// When it runs again.
+        #[serde(with = "moment")]
+        at: SystemTime,
+        /// Why it failed.
+        reason: String,
+    },
+    /// It failed for good, or as often as it may: it is dead, and runs
+    /// again only when retried by hand.
+    Dead {
+        /// Why.
+        reason: String,
+    },
+    /// It will not run.
+    Cancelled {
+        /// Why.
+        reason: String,
+    },
+    /// An approval was asked for, and waits for an answer.
+    Asked {
+        /// Until when.
+        #[serde(with = "moment")]
+        until: SystemTime,
+    },
+    /// The approval was given: what it approves runs.
+    Approved {
+        /// By whom, as the application names them.
+        by: String,
+    },
+    /// The approval was refused: what it approves does not run.
+    Rejected {
+        /// By whom.
+        by: String,
+    },
+    /// Nobody answered the approval in time.
+    Expired,
+    /// The follow-up's condition held again: what it runs after runs.
+    StillHolds,
+    /// The follow-up's condition no longer held: nothing more runs.
+    NoLongerHolds,
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RunOutcome {
+    /// Every row it found was decided.
+    Completed,
+    /// It fired its most per run, and stopped: the rest wait for the next.
+    LimitReached,
+    /// The rule, or every rule, is halted: nothing was read.
+    Halted,
+    /// It could not finish.
+    Failed {
+        /// Why.
+        reason: String,
+    },
+}
+
+/// A fact as the log keeps it: JSON, a moment in RFC 3339.
+pub(crate) fn json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => (*b).into(),
+        Value::Int(i) => (*i).into(),
+        Value::Double(d) => {
+            serde_json::Number::from_f64(*d).map_or(serde_json::Value::Null, Into::into)
+        }
+        Value::String(s) => s.clone().into(),
+        Value::Timestamp(t) => crate::value::rfc3339(*t).into(),
+    }
+}
+
+/// A row's primary key as stored: a JSON array of its values.
+pub(crate) fn key_text(key: &[Value]) -> String {
+    serde_json::Value::Array(key.iter().map(json).collect()).to_string()
+}
+
+/// A stored key's values: a number or a string each, read back as the key
+/// a query takes, each value cast to its column's type.
+pub(crate) fn key_of(text: &str) -> Vec<Value> {
+    let Ok(serde_json::Value::Array(values)) = serde_json::from_str(text) else {
+        return Vec::new();
+    };
+    values
+        .into_iter()
+        .map(|v| match v {
+            serde_json::Value::Bool(b) => Value::Bool(b),
+            serde_json::Value::Number(n) => n
+                .as_i64()
+                .map(Value::Int)
+                .or_else(|| n.as_f64().map(Value::Double))
+                .unwrap_or(Value::Null),
+            serde_json::Value::String(s) => Value::String(s),
+            _ => Value::Null,
+        })
+        .collect()
+}
+
+/// Where an entry goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) run: RunId,
+    pub(crate) rule: RuleId,
+    pub(crate) version: i32,
+    pub(crate) subject: Option<&'a str>,
+}
+
+/// Appends `entry`.
+pub(crate) async fn write(
+    conn: &mut PgConnection,
+    at: SystemTime,
+    place: Place<'_>,
+    entry: &Entry,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO magic_automations.log (at, run, rule_id, version, subject, entry) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(crate::value::clamped(at))
+    .bind(place.run.0)
+    .bind(place.rule.0)
+    .bind(place.version)
+    .bind(place.subject)
+    .bind(sqlx::types::Json(entry))
+    .execute(conn)
+    .await
+    .map(drop)
+}
+
+/// A row of the log as read.
+pub(crate) type Read = (
+    chrono::DateTime<chrono::Utc>,
+    i64,
+    i64,
+    i32,
+    Option<String>,
+    sqlx::types::Json<Entry>,
+);
+
+/// The columns a [`Read`] reads, in its order.
+pub(crate) const COLUMNS: &str = "at, run, rule_id, version, subject, entry";
+
+impl From<Read> for LogEntry {
+    fn from((at, run, rule, version, subject, entry): Read) -> Self {
+        LogEntry {
+            at: at.into(),
+            run: RunId(run),
+            rule: RuleId(rule),
+            version,
+            key: subject.as_deref().map(key_of),
+            entry: entry.0,
+        }
+    }
+}
+
+impl Engine {
+    /// The log of `run`, in order: what set it off, each row's facts and
+    /// decisions, what fired, what became of each job, and how it ended.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn log(&self, run: RunId) -> Result<Vec<LogEntry>, Error> {
+        let rows: Vec<Read> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM magic_automations.log WHERE run = $1 ORDER BY id"
+        ))
+        .bind(run.0)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(LogEntry::from).collect())
+    }
+
+    /// The log of `rule` before `before` — every entry, when none — the
+    /// latest first, `limit` entries at most.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn rule_log(
+        &self,
+        rule: RuleId,
+        before: Option<SystemTime>,
+        limit: u32,
+    ) -> Result<Vec<LogEntry>, Error> {
+        let rows: Vec<Read> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM magic_automations.log \
+             WHERE rule_id = $1 AND ($2::timestamptz IS NULL OR at < $2) \
+             ORDER BY at DESC, id DESC LIMIT $3"
+        ))
+        .bind(rule.0)
+        .bind(before.map(crate::value::clamped))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(LogEntry::from).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_stored_as_json_and_read_back() {
+        let key = vec![Value::Int(42), Value::String("north".into())];
+        let text = key_text(&key);
+        assert_eq!(text, r#"[42,"north"]"#);
+        assert_eq!(key_of(&text), key);
+        assert_eq!(key_of("not json"), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn an_entry_is_tagged_by_its_kind() {
+        let entry = Entry::Held {
+            guard: Guard::MaxPerHour { most: 3 },
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "held", "guard": {"name": "max_per_hour", "most": 3}})
+        );
+        assert_eq!(serde_json::from_value::<Entry>(json).unwrap(), entry);
+        let quiet = Entry::Quiet {
+            job: JobId(7),
+            until: std::time::UNIX_EPOCH,
+        };
+        let json = serde_json::to_value(&quiet).unwrap();
+        assert_eq!(json["until"], "1970-01-01T00:00:00Z");
+        assert_eq!(serde_json::from_value::<Entry>(json).unwrap(), quiet);
+    }
+}

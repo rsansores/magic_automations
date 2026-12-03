@@ -5,18 +5,28 @@ Issues and pull requests are welcome.
 ## The tests
 
 The suite needs a PostgreSQL (14 or later, with ICU) whose user may create
-databases and roles: each test of `tests/introspect.rs` and
-`tests/facts.rs` gets a database of its own from `#[sqlx::test]`, loads
+databases and roles, and a NATS server with JetStream: each test of
+`tests/` gets a database of its own from `#[sqlx::test]`, loads
 [`examples/schema.sql`](examples/schema.sql) into it, and reads it as the
 role `automations_reader`, which the first test to run creates (`NOLOGIN`)
 and every later run reuses. `tests/facts.rs` adds rows of its own, and
 checks that what the database computes of a condition holds of the rows
-memory would have it hold of.
+memory would have it hold of. `tests/engine.rs` runs the engine, the
+application played by recorders; `tests/jetstream.rs` (the `jetstream`
+feature) relays events through
+[magic_events](https://github.com/rsansores/magic_events) to streams of its
+own on the server at `NATS_URL`.
 
 ```sh
+docker run -d -p 4222:4222 nats:2.15.1 -js
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
-cargo test
+export NATS_URL=nats://localhost:4222
+cargo test --all-features
 ```
+
+Where the server has TimescaleDB, the schema test installs it in its
+database and checks that the run log is a hypertable;
+`MAGIC_AUTOMATIONS_TIMESCALEDB=1` fails that test on a server without it.
 
 The unit tests (`src/`) build catalogues by hand and need no database: the
 relation names, the fact paths, the linter's findings, the checking of
@@ -56,8 +66,9 @@ no network; it needs [lychee](https://lychee.cli.rs).
   the new versions of the actions and the crates.
 - **workflows** — zizmor over `.github/`: every action pinned to a commit,
   no token left behind by a checkout, no expression injected into a script.
-- **test** — the suite, against PostgreSQL 14 and 18.
+- **test** — the suite, against PostgreSQL 14 and 18 with a NATS server,
+  and against PostgreSQL with TimescaleDB, the run log a hypertable.
 - **public-api** — the API against `public-api/`.
-- **msrv** — the crate builds on Rust 1.86.
+- **msrv** — the crate builds on Rust 1.88.
 - **links** — every link into the repository resolves.
 - **package** — `cargo package`, the tarball built as crates.io will.

@@ -1,11 +1,12 @@
 [package]
 name = "magic_automations"
 version = "0.2.0"
-description = "The facts a PostgreSQL application can automate over, read from the database itself: the tables a role can read, their typed and described columns, the relations between them, fact paths, CEL conditions checked against them, aggregations kept as data, and one SQL query that reads them all for many rows"
-keywords = ["postgres", "automation", "cel", "introspection", "sqlx"]
+description = "Automations over a PostgreSQL application's own facts: the tables a role can read, CEL conditions and aggregations checked against them, and an engine that runs versioned rules on events, sweeps and demand, with guards, durable jobs, a run log and backtests"
+keywords = ["postgres", "automation", "cel", "rules", "sqlx"]
 categories = ["database", "development-tools"]
 edition = "2021"
-rust-version = "1.86"
+# async-nats, the JetStream client of the `jetstream` feature, needs 1.88.
+rust-version = "1.88"
 resolver = "3"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rsansores/magic_automations"
@@ -16,15 +17,26 @@ exclude = [".github/", "scripts/", "deny.toml"]
 
 [features]
 # `Serialize` and `Deserialize` for what is stored as data: formulas,
-# aggregations, windows, and the values a query reads.
-serde = ["dep:serde"]
+# aggregations, windows, and the values a query reads. A rule is always
+# stored as data, whatever the features.
+serde = []
+# The engine's trigger on events in NATS JetStream: a durable consumer of a
+# stream of its own, sourced from the events' stream.
+jetstream = ["dep:async-nats", "dep:futures-util"]
 
 [dependencies]
+async-nats = { version = "0.50", default-features = false, features = ["jetstream", "ring", "server_2_10"], optional = true }
+async-trait = "0.1"
 cel = { version = "0.16", default-features = false, features = ["chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-serde = { version = "1", features = ["derive"], optional = true }
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "chrono"] }
+futures-util = { version = "0.3", default-features = false, optional = true }
+magic_channels = { version = "0.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "chrono", "json"] }
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
 
 [dev-dependencies]
 # `#[sqlx::test]`, which builds a database of its own for each test.
@@ -32,5 +44,14 @@ sqlx = { version = "0.8", default-features = false, features = ["postgres", "run
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # A test's executor that counts the statements it runs.
 futures-core = "0.3"
-# The serde feature's round trip.
-serde_json = "1"
+# Events emitted through a real outbox and relay, for the JetStream trigger's
+# tests.
+magic_events = "0.2"
+
+[package.metadata.docs.rs]
+all-features = true
+
+# A NATS server with JetStream, at `NATS_URL`.
+[[test]]
+name = "jetstream"
+required-features = ["jetstream"]

@@ -1,0 +1,800 @@
+//! A run: a rule set off by an event, a sweep or a request, its facts read
+//! for the rows it is about, its condition and its AI question decided,
+//! its guards applied, and the actions of every row that fires made jobs —
+//! each step logged.
+
+use super::jobs::{self, Firing};
+use super::log::{self, key_text, Place};
+use super::template::{self, Bindings};
+use super::{
+    check, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey, Guard, Guards,
+    Invalid, Origin, Question, Rule, RuleId, RunId, RunOutcome, Trigger,
+};
+use crate::value::clamped;
+use crate::{At, Row, Scope, Value};
+use chrono::{DateTime, Utc};
+use sqlx::PgConnection;
+use std::collections::BTreeSet;
+use std::time::{Duration, SystemTime};
+
+/// The rows a run is about.
+pub(crate) enum Rows {
+    /// These rows, all in one window: an event's, a request's.
+    Keys {
+        keys: Vec<Vec<Value>>,
+        window: String,
+    },
+    /// Every row the condition holds of: a sweep, firing for those that
+    /// entered the state since the last one.
+    Sweep { tick: SystemTime },
+}
+
+/// The lock class of a rule's firings, so that two processes deciding for
+/// one rule decide one after the other ("AU").
+const FIRING_LOCK: i32 = 0x4155;
+
+/// The guard that holds a row back, if any: the rule fired for it `last`,
+/// and `in_last_hour` times for every row in the hour before `now`.
+pub(crate) fn held(
+    guards: &Guards,
+    last: Option<SystemTime>,
+    in_last_hour: i64,
+    now: SystemTime,
+) -> Option<Guard> {
+    if let (Some(cooldown), Some(last)) = (guards.cooldown, last) {
+        let until = last + cooldown.duration();
+        if until > now {
+            return Some(Guard::Cooldown { until });
+        }
+    }
+    match guards.max_per_hour {
+        Some(most) if in_last_hour >= i64::from(most) => Some(Guard::MaxPerHour { most }),
+        _ => None,
+    }
+}
+
+/// How a key reads, to compare one an event names with one the database
+/// read: `"42"` names the row whose key is the integer 42.
+fn same_key(a: &[Value], b: &[Value]) -> bool {
+    let text = |k: &[Value]| -> Vec<String> {
+        k.iter()
+            .map(|v| match log::json(v) {
+                serde_json::Value::String(s) => s,
+                other => other.to_string(),
+            })
+            .collect()
+    };
+    text(a) == text(b)
+}
+
+/// The rows of `rule`'s subject `event` names.
+pub(crate) fn keys_of(definition: &Definition, event: &Event) -> Result<Vec<Vec<Value>>, String> {
+    let Trigger::Event { key, .. } = &definition.trigger else {
+        return Err("the rule listens to no event".to_owned());
+    };
+    let value = match key {
+        EventKey::Subject => event
+            .subject
+            .clone()
+            .map(serde_json::Value::String)
+            .ok_or("the event has no subject, and the rule reads its row there")?,
+        EventKey::Body(pointer) => event
+            .body
+            .pointer(pointer)
+            .cloned()
+            .ok_or_else(|| format!("the event's body has nothing at `{pointer}`"))?,
+    };
+    let one = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => Ok(vec![Value::String(s.clone())]),
+        serde_json::Value::Number(n) => Ok(vec![n
+            .as_i64()
+            .map(Value::Int)
+            .unwrap_or_else(|| Value::String(n.to_string()))]),
+        other => Err(format!(
+            "the event names a row by {other}, not by a string or a number"
+        )),
+    };
+    let mut keys = match &value {
+        serde_json::Value::Array(items) => items.iter().map(one).collect::<Result<Vec<_>, _>>()?,
+        other => vec![one(other)?],
+    };
+    let mut seen = BTreeSet::new();
+    keys.retain(|k| seen.insert(key_text(k)));
+    Ok(keys)
+}
+
+impl Engine {
+    /// The facts of the rows of `scope` of `rule`'s subject at `at`, as its
+    /// session reads them: those `definition` reads, and those `condition`
+    /// reads, which every row returned holds unless it says otherwise.
+    pub(crate) async fn read(
+        &self,
+        rule: &Rule,
+        definition: &Definition,
+        condition: Option<&str>,
+        scope: &Scope,
+        at: SystemTime,
+    ) -> Result<Vec<Row>, Error> {
+        self.read_as_of(rule, definition, condition, scope, at, None)
+            .await
+    }
+
+    /// The same, the rows as they were at `at` when `past` is given: what
+    /// [`History::table_at`](super::History::table_at) reads.
+    pub(crate) async fn read_as_of(
+        &self,
+        rule: &Rule,
+        definition: &Definition,
+        condition: Option<&str>,
+        scope: &Scope,
+        at: SystemTime,
+        past: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> Result<Vec<Row>, Error> {
+        let facts = self.facts();
+        let reads = check::check(definition, &facts, self.0.executor.as_deref())?;
+        let mut query = facts
+            .query(&definition.subject)
+            .map_err(|e| Invalid::new("subject", e.to_string()))?;
+        for path in &reads.paths {
+            query = query
+                .select(path)
+                .map_err(|e| Invalid::new("actions", e.to_string()))?;
+        }
+        if let Some(condition) = condition {
+            query = query
+                .filter(condition)
+                .map_err(|e| Invalid::new("condition", e.to_string()))?;
+        }
+        if let Some(past) = past {
+            query = query.reading(past.clone());
+        }
+        let at = At::new(at)
+            .in_time_zone(&definition.time_zone)
+            .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
+        let mut tx = self.pool().begin().await?;
+        self.0.session.begin(&mut tx, rule).await?;
+        if past.is_some() {
+            sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
+                .bind(crate::value::rfc3339(at.now()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        let rows = query.fetch(&mut *tx, scope, &at).await?;
+        tx.rollback().await?;
+        Ok(rows)
+    }
+
+    /// Runs the rules that listen to `event` for the rows it names, each
+    /// rule a run of its own: a rule fires once for an event however often
+    /// it is handed, its id the window of its idempotency key.
+    ///
+    /// # Errors
+    ///
+    /// The first error of a run that could not decide every row — the
+    /// database away, the AI failing — once every rule ran: hand the event
+    /// again later, and what fired does not fire again.
+    pub async fn handle(&self, event: &Event) -> Result<Vec<RunId>, Error> {
+        let mut runs = Vec::new();
+        let mut failed = None;
+        for rule in self.listening("event", Some(&event.ty)).await? {
+            let cause = Cause::Event {
+                id: event.id.clone(),
+                ty: event.ty.clone(),
+            };
+            let rows = match keys_of(&rule.definition, event) {
+                Ok(keys) => Rows::Keys {
+                    keys,
+                    window: event.id.clone(),
+                },
+                Err(reason) => {
+                    runs.push(self.refuse(&rule, cause, reason).await?);
+                    continue;
+                }
+            };
+            match self.go(&rule, cause, rows).await {
+                Ok(run) => runs.push(run),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        failed.map_or(Ok(runs), Err)
+    }
+
+    /// Runs `rule` now for the rows of `keys`, whether it is active or not,
+    /// unless its kill switch is on: `request` is the window of its
+    /// idempotency key, so a request made twice fires once. `by` is who
+    /// asked, as the application names them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`]; and as [`Engine::handle`].
+    pub async fn run(
+        &self,
+        rule: RuleId,
+        keys: Vec<Vec<Value>>,
+        request: &str,
+        by: Option<&str>,
+    ) -> Result<RunId, Error> {
+        let rule = self.rule(rule).await?;
+        let cause = Cause::Manual {
+            request: request.to_owned(),
+            by: by.map(str::to_owned),
+        };
+        let rows = Rows::Keys {
+            keys,
+            window: format!("request:{request}"),
+        };
+        self.go(&rule, cause, rows).await
+    }
+
+    /// Sweeps `rule` now, off its schedule: it fires for the rows its
+    /// condition became true of since its last sweep.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a rule that is no sweep; and as
+    /// [`Engine::handle`].
+    pub async fn sweep(&self, rule: RuleId) -> Result<RunId, Error> {
+        let rule = self.rule(rule).await?;
+        if !matches!(rule.definition.trigger, Trigger::Sweep { .. }) {
+            return Err(Invalid::new("trigger", "only a sweep rule is swept").into());
+        }
+        let tick = self.now();
+        self.go(&rule, Cause::Sweep { tick }, Rows::Sweep { tick })
+            .await
+    }
+
+    /// Sweeps every active sweep rule whose tick is due, once each tick in
+    /// however many processes: a tick missed while nothing ran is swept
+    /// once, at the latest.
+    ///
+    /// # Errors
+    ///
+    /// The first error of a sweep, once every due rule was swept.
+    pub async fn sweep_due(&self) -> Result<Vec<RunId>, Error> {
+        let now = self.now();
+        let mut runs = Vec::new();
+        let mut failed = None;
+        for rule in self.listening("sweep", None).await? {
+            let Trigger::Sweep { schedule } = &rule.definition.trigger else {
+                continue;
+            };
+            let mut conn = self.pool().acquire().await?;
+            let Some(tick) =
+                time::latest_tick(&mut conn, schedule, &rule.definition.time_zone, now).await?
+            else {
+                continue;
+            };
+            let claimed = sqlx::query(
+                "UPDATE magic_automations.rules SET last_tick = $2 \
+                 WHERE id = $1 AND active AND COALESCE(last_tick, activated_at) < $2",
+            )
+            .bind(rule.id.0)
+            .bind(clamped(tick))
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+            drop(conn);
+            if claimed == 0 {
+                continue;
+            }
+            match self
+                .go(&rule, Cause::Sweep { tick }, Rows::Sweep { tick })
+                .await
+            {
+                Ok(run) => runs.push(run),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        failed.map_or(Ok(runs), Err)
+    }
+
+    /// A run that cannot read the rows an event names: logged, never
+    /// retried.
+    async fn refuse(&self, rule: &Rule, cause: Cause, reason: String) -> Result<RunId, Error> {
+        let mut conn = self.pool().acquire().await?;
+        let run = next_run(&mut conn).await?;
+        let place = Place {
+            run,
+            rule: rule.id,
+            version: rule.version,
+            subject: None,
+        };
+        let now = self.now();
+        log::write(&mut conn, now, place, &Entry::Triggered { by: cause }).await?;
+        let finished = Entry::Finished {
+            evaluated: 0,
+            fired: 0,
+            outcome: RunOutcome::Failed { reason },
+        };
+        log::write(&mut conn, now, place, &finished).await?;
+        Ok(run)
+    }
+
+    /// One run of `rule`.
+    async fn go(&self, rule: &Rule, cause: Cause, rows: Rows) -> Result<RunId, Error> {
+        let now = self.now();
+        let mut conn = self.pool().acquire().await?;
+        let run = next_run(&mut conn).await?;
+        let place = Place {
+            run,
+            rule: rule.id,
+            version: rule.version,
+            subject: None,
+        };
+        log::write(&mut conn, now, place, &Entry::Triggered { by: cause }).await?;
+        drop(conn);
+        let mut decided = Decided::default();
+        let outcome = self.decide(rule, run, &rows, now, &mut decided).await;
+        let (outcome, failed) = match outcome {
+            Ok(outcome) => (outcome, decided.failure.take().map(Error::Failure)),
+            Err(e) => {
+                let reason = e.to_string();
+                (
+                    RunOutcome::Failed { reason },
+                    worth_retrying(&e).then_some(e),
+                )
+            }
+        };
+        let finished = Entry::Finished {
+            evaluated: decided.evaluated,
+            fired: decided.fired,
+            outcome,
+        };
+        let mut conn = self.pool().acquire().await?;
+        log::write(&mut conn, self.now(), place, &finished).await?;
+        failed.map_or(Ok(run), Err)
+    }
+
+    /// Decides every row of a run, and says how it ended.
+    async fn decide(
+        &self,
+        rule: &Rule,
+        run: RunId,
+        rows: &Rows,
+        now: SystemTime,
+        decided: &mut Decided,
+    ) -> Result<RunOutcome, Error> {
+        if rule.halted || self.is_halted().await? {
+            return Ok(RunOutcome::Halted);
+        }
+        let definition = &rule.definition;
+        let scope = match rows {
+            Rows::Keys { keys, .. } => Scope::Keys(keys.clone()),
+            Rows::Sweep { .. } => Scope::All,
+        };
+        let read = self
+            .read(
+                rule,
+                definition,
+                definition.condition.as_deref(),
+                &scope,
+                now,
+            )
+            .await?;
+
+        let (candidates, window, left): (Vec<&Row>, String, Vec<String>) = match rows {
+            Rows::Keys { keys, window } => {
+                let mut conn = self.pool().acquire().await?;
+                let mut holding = Vec::new();
+                for key in keys {
+                    match read.iter().find(|r| same_key(r.key(), key)) {
+                        Some(row) if row.holds() => holding.push(row),
+                        found => {
+                            decided.evaluated += 1;
+                            let entry = Entry::Evaluated {
+                                holds: false,
+                                facts: found.map(facts_of).unwrap_or_default(),
+                                error: found.and_then(Row::error).map(str::to_owned),
+                            };
+                            let subject = key_text(found.map_or(key.as_slice(), Row::key));
+                            log::write(&mut conn, now, place_of(run, rule, Some(&subject)), &entry)
+                                .await?;
+                        }
+                    }
+                }
+                (holding, window.clone(), Vec::new())
+            }
+            Rows::Sweep { tick } => {
+                let before: Vec<String> = sqlx::query_scalar(
+                    "SELECT subject FROM magic_automations.holding WHERE rule_id = $1",
+                )
+                .bind(rule.id.0)
+                .fetch_all(self.pool())
+                .await?;
+                let before: BTreeSet<String> = before.into_iter().collect();
+                let holds: Vec<&Row> = read.iter().filter(|r| r.holds()).collect();
+                let now_holding: BTreeSet<String> =
+                    holds.iter().map(|r| key_text(r.key())).collect();
+                let entered = holds
+                    .into_iter()
+                    .filter(|r| !before.contains(&key_text(r.key())))
+                    .collect();
+                let left = before.difference(&now_holding).cloned().collect();
+                (
+                    entered,
+                    format!("sweep:{}", crate::value::rfc3339(*tick)),
+                    left,
+                )
+            }
+        };
+        let sweep = matches!(rows, Rows::Sweep { .. });
+        if !left.is_empty() {
+            sqlx::query(
+                "DELETE FROM magic_automations.holding WHERE rule_id = $1 AND subject = ANY ($2)",
+            )
+            .bind(rule.id.0)
+            .bind(&left)
+            .execute(self.pool())
+            .await?;
+        }
+
+        let mut outcome = RunOutcome::Completed;
+        for row in candidates {
+            let subject = key_text(row.key());
+            let mut conn = self.pool().acquire().await?;
+            decided.evaluated += 1;
+            let evaluated = Entry::Evaluated {
+                holds: true,
+                facts: facts_of(row),
+                error: None,
+            };
+            log::write(
+                &mut conn,
+                now,
+                place_of(run, rule, Some(&subject)),
+                &evaluated,
+            )
+            .await?;
+            drop(conn);
+            if definition
+                .guards
+                .max_per_run
+                .is_some_and(|most| decided.fired >= u64::from(most))
+            {
+                outcome = RunOutcome::LimitReached;
+                break;
+            }
+            let origin = Origin {
+                rule: rule.id,
+                version: rule.version,
+                owner: rule.owner.clone(),
+                subject: definition.subject.clone(),
+                key: row.key().to_vec(),
+                idempotency_key: format!("{}:{}:{subject}:{window}", rule.id, rule.version),
+            };
+            let mut bindings = Bindings::of(row.facts());
+            if let Some(ask) = &definition.ask {
+                match self.ask(ask, origin.clone(), &bindings).await {
+                    Ok((entry, fields)) => {
+                        let holds = matches!(entry, Entry::Asked { holds: true, .. });
+                        let mut conn = self.pool().acquire().await?;
+                        log::write(
+                            &mut conn,
+                            self.now(),
+                            place_of(run, rule, Some(&subject)),
+                            &entry,
+                        )
+                        .await?;
+                        if !holds {
+                            if sweep {
+                                hold(&mut conn, rule.id, &subject, now).await?;
+                            }
+                            continue;
+                        }
+                        for (name, value) in fields {
+                            bindings = bindings.with(format!("ai.{name}"), value);
+                        }
+                    }
+                    Err(failure) => {
+                        let mut conn = self.pool().acquire().await?;
+                        let entry = Entry::AskFailed {
+                            reason: failure.reason().to_owned(),
+                        };
+                        log::write(
+                            &mut conn,
+                            self.now(),
+                            place_of(run, rule, Some(&subject)),
+                            &entry,
+                        )
+                        .await?;
+                        if failure.is_transient() {
+                            decided.failure.get_or_insert(failure);
+                        }
+                        continue;
+                    }
+                }
+            }
+            let firing = Firing {
+                rule: rule.id,
+                version: rule.version,
+                subject: &subject,
+                window: &window,
+                run,
+            };
+            if self.fire(definition, firing, &bindings, now, sweep).await? {
+                decided.fired += 1;
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Asks the AI condition of a row: the entry that says what it
+    /// answered, and the fields of a yes that holds.
+    async fn ask(
+        &self,
+        ask: &super::AiCondition,
+        origin: Origin,
+        bindings: &Bindings,
+    ) -> Result<(Entry, std::collections::BTreeMap<String, String>), super::Failure> {
+        let ai = self.0.ai.as_ref().ok_or_else(|| {
+            super::Failure::permanent("the rule asks the AI, and the engine has no AI")
+        })?;
+        let question = Question {
+            origin,
+            question: template::fill(&ask.question, &bindings.variables())
+                .map_err(super::Failure::permanent)?,
+            facts: bindings.values(&ask.facts),
+            fields: ask.fields.clone(),
+        };
+        let decision = ai.decide(&question).await?;
+        let holds = decision.holds && decision.confidence >= ask.threshold;
+        let fields = if holds {
+            decision.fields.clone()
+        } else {
+            Default::default()
+        };
+        let entry = Entry::Asked {
+            holds,
+            answer: decision.holds,
+            confidence: decision.confidence,
+            threshold: ask.threshold,
+            fields: decision.fields,
+            cost: decision.cost,
+        };
+        Ok((entry, fields))
+    }
+
+    /// Fires `definition` for a row, unless a guard holds it back or it
+    /// fired in this window already: its actions become jobs. Whether it
+    /// fired.
+    async fn fire(
+        &self,
+        definition: &Definition,
+        firing: Firing<'_>,
+        bindings: &Bindings,
+        now: SystemTime,
+        sweep: bool,
+    ) -> Result<bool, Error> {
+        let place = Place {
+            run: firing.run,
+            rule: firing.rule,
+            version: firing.version,
+            subject: Some(firing.subject),
+        };
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1, ($2 % 2147483647)::int)")
+            .bind(FIRING_LOCK)
+            .bind(firing.rule.0)
+            .execute(&mut *tx)
+            .await?;
+        if sweep {
+            hold(&mut tx, firing.rule, firing.subject, now).await?;
+        }
+        let (last, in_last_hour): (Option<DateTime<Utc>>, i64) = sqlx::query_as(
+            "SELECT (SELECT max(at) FROM magic_automations.fired WHERE rule_id = $1 AND subject = $2), \
+                    (SELECT count(*) FROM magic_automations.fired WHERE rule_id = $1 AND at > $3)",
+        )
+        .bind(firing.rule.0)
+        .bind(firing.subject)
+        .bind(clamped(now - Duration::from_secs(60 * 60)))
+        .fetch_one(&mut *tx)
+        .await?;
+        if let Some(guard) = held(&definition.guards, last.map(Into::into), in_last_hour, now) {
+            log::write(&mut tx, now, place, &Entry::Held { guard }).await?;
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let new = sqlx::query(
+            "INSERT INTO magic_automations.fired (rule_id, version, subject, window_key, run, at) \
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+        )
+        .bind(firing.rule.0)
+        .bind(firing.version)
+        .bind(firing.subject)
+        .bind(firing.window)
+        .bind(firing.run.0)
+        .bind(clamped(now))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if new == 0 {
+            let entry = Entry::Repeated {
+                window: firing.window.to_owned(),
+            };
+            log::write(&mut tx, now, place, &entry).await?;
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let jobs = jobs::enqueue(
+            &mut tx,
+            definition,
+            firing,
+            &definition.actions,
+            None,
+            bindings,
+            now,
+        )
+        .await?;
+        let entry = Entry::Fired {
+            window: firing.window.to_owned(),
+            jobs,
+        };
+        log::write(&mut tx, now, place, &entry).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
+/// Whether a run that failed so may succeed if run again: not a rule that
+/// no longer checks, nor a statement the database refuses for what it says
+/// — a key not of its column's type, a grant the role lacks — which fail
+/// the same however often they run.
+fn worth_retrying(error: &Error) -> bool {
+    let refused = |e: &dyn sqlx::error::DatabaseError| {
+        e.code()
+            .is_some_and(|code| code.starts_with("22") || code.starts_with("42"))
+    };
+    match error {
+        Error::Invalid(_) => false,
+        Error::Database(sqlx::Error::Database(e))
+        | Error::Facts(crate::Error::Database(sqlx::Error::Database(e))) => !refused(e.as_ref()),
+        _ => true,
+    }
+}
+
+/// Where an entry of `run` about `subject` goes.
+fn place_of<'a>(run: RunId, rule: &Rule, subject: Option<&'a str>) -> Place<'a> {
+    Place {
+        run,
+        rule: rule.id,
+        version: rule.version,
+        subject,
+    }
+}
+
+/// What a run decided, as it goes.
+#[derive(Default)]
+struct Decided {
+    evaluated: u64,
+    fired: u64,
+    failure: Option<super::Failure>,
+}
+
+/// The facts a row read, as the log keeps them.
+fn facts_of(row: &Row) -> std::collections::BTreeMap<String, serde_json::Value> {
+    row.facts()
+        .iter()
+        .map(|(k, v)| (k.clone(), log::json(v)))
+        .collect()
+}
+
+/// Records that a sweep rule's condition holds of a row.
+async fn hold(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    subject: &str,
+    now: SystemTime,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO magic_automations.holding (rule_id, subject, since) VALUES ($1, $2, $3) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(rule.0)
+    .bind(subject)
+    .bind(clamped(now))
+    .execute(conn)
+    .await
+    .map(drop)
+}
+
+/// A new run's id.
+pub(crate) async fn next_run(conn: &mut PgConnection) -> Result<RunId, sqlx::Error> {
+    sqlx::query_scalar("SELECT nextval('magic_automations.runs')")
+        .fetch_one(conn)
+        .await
+        .map(RunId)
+}
+
+/// Whether `actions` send a message, which quiet hours hold.
+pub(crate) fn sends(actions: &[Action]) -> bool {
+    actions.iter().any(|a| matches!(a, Action::Send { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Interval;
+    use serde_json::json;
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    const DAY: u64 = 24 * 60 * 60;
+
+    #[test]
+    fn a_row_within_its_cooldown_is_held_back() {
+        let guards = Guards::default().cooldown(Interval::days(7));
+        let now = at(100 * DAY);
+        assert_eq!(
+            held(&guards, Some(at(94 * DAY)), 0, now),
+            Some(Guard::Cooldown {
+                until: at(101 * DAY)
+            })
+        );
+        assert_eq!(held(&guards, Some(at(93 * DAY)), 0, now), None);
+        assert_eq!(held(&guards, None, 0, now), None);
+    }
+
+    #[test]
+    fn a_rule_fires_its_most_per_hour() {
+        let guards = Guards::default().max_per_hour(3);
+        assert_eq!(held(&guards, None, 2, at(DAY)), None);
+        assert_eq!(
+            held(&guards, None, 3, at(DAY)),
+            Some(Guard::MaxPerHour { most: 3 })
+        );
+        assert_eq!(
+            held(&Guards::default(), Some(at(DAY)), 1_000, at(DAY)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_event_names_its_rows_by_its_subject_or_its_body() {
+        let by = |key: EventKey| {
+            Definition::new(
+                "orders",
+                Trigger::Event {
+                    types: vec!["order.placed.v1".into()],
+                    key,
+                },
+            )
+        };
+        let event = Event::new(
+            "e1",
+            "order.placed.v1",
+            json!({"id": 7, "ids": ["a", "b", "a"], "x": {}}),
+        )
+        .subject("42");
+        assert_eq!(
+            keys_of(&by(EventKey::Subject), &event),
+            Ok(vec![vec![Value::String("42".into())]])
+        );
+        assert_eq!(
+            keys_of(&by(EventKey::Body("/id".into())), &event),
+            Ok(vec![vec![Value::Int(7)]])
+        );
+        assert_eq!(
+            keys_of(&by(EventKey::Body("/ids".into())), &event),
+            Ok(vec![
+                vec![Value::String("a".into())],
+                vec![Value::String("b".into())]
+            ])
+        );
+        assert!(keys_of(&by(EventKey::Body("/x".into())), &event).is_err());
+        assert!(keys_of(&by(EventKey::Body("/missing".into())), &event).is_err());
+        let anonymous = Event::new("e2", "order.placed.v1", json!({}));
+        assert!(keys_of(&by(EventKey::Subject), &anonymous).is_err());
+    }
+
+    #[test]
+    fn a_key_named_as_text_is_the_row_of_that_key() {
+        assert!(same_key(&[Value::String("42".into())], &[Value::Int(42)]));
+        assert!(!same_key(&[Value::String("42".into())], &[Value::Int(41)]));
+    }
+}

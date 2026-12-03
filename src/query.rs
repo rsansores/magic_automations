@@ -37,7 +37,7 @@ pub struct At {
 pub struct TimeZoneError(String);
 
 /// A time zone as the statement binds it, and whether it is an offset.
-fn time_zone(zone: &str) -> Result<(String, bool), TimeZoneError> {
+pub(crate) fn time_zone(zone: &str) -> Result<(String, bool), TimeZoneError> {
     let error = || TimeZoneError(zone.to_owned());
     let digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
     if let Some(rest) = zone.strip_prefix(['+', '-']) {
@@ -111,7 +111,11 @@ pub enum Scope {
     /// Every row the role sees: a sweep.
     All,
     /// The rows of these primary keys, each its values in the key's order:
-    /// the row an event is about, or the many a sweep found before.
+    /// the row an event is about, or the many a sweep found before. A value
+    /// is cast to its column's type, and the column compared as it is, for
+    /// its index: a moment that keys a timestamp without time zone names
+    /// the row whose wall time is the moment's in UTC, whatever the zone of
+    /// the read, and one that keys a date the day of the moment in UTC.
     Keys(Vec<Vec<Value>>),
 }
 
@@ -190,6 +194,9 @@ pub struct Query<'f> {
     /// The uses a row shows: the rest are a registered fact's inputs.
     shown: Vec<bool>,
     conjuncts: Vec<Conjunct>,
+    /// The relation each subject's rows are read from instead of its table,
+    /// by subject: a backtest's rows as they were.
+    tables: BTreeMap<String, String>,
 }
 
 impl Facts {
@@ -209,6 +216,7 @@ impl Facts {
             uses: Vec::new(),
             shown: Vec::new(),
             conjuncts: Vec::new(),
+            tables: BTreeMap::new(),
         })
     }
 
@@ -350,6 +358,14 @@ impl<'f> Query<'f> {
     /// subject cannot be read by.
     pub fn statement(&self, scope: &Scope, at: &At) -> Result<Statement, Error> {
         Writer::new(self, at).statement(scope)
+    }
+
+    /// The query, reading the rows of the subjects of `tables` from the SQL
+    /// relation each maps to, which has its table's columns, rather than
+    /// from the table.
+    pub(crate) fn reading(mut self, tables: BTreeMap<String, String>) -> Self {
+        self.tables = tables;
+        self
     }
 
     /// Reads the rows of `scope` at `at`, in one statement, and evaluates
@@ -582,6 +598,7 @@ fn remap(node: &mut Node, map: &[usize]) {
 /// The many-to-one joins from one row, made as paths need them.
 struct Joins<'a> {
     catalog: &'a crate::Catalog,
+    tables: &'a BTreeMap<String, String>,
     from: String,
     prefix: String,
     made: Vec<(Vec<&'a str>, String)>,
@@ -589,9 +606,15 @@ struct Joins<'a> {
 }
 
 impl<'a> Joins<'a> {
-    fn new(catalog: &'a crate::Catalog, from: &str, prefix: &str) -> Self {
+    fn new(
+        catalog: &'a crate::Catalog,
+        tables: &'a BTreeMap<String, String>,
+        from: &str,
+        prefix: &str,
+    ) -> Self {
         Joins {
             catalog,
+            tables,
             from: from.to_owned(),
             prefix: prefix.to_owned(),
             made: Vec::new(),
@@ -616,13 +639,22 @@ impl<'a> Joins<'a> {
                 .expect("a relation leads to a subject");
             self.text.push_str(&format!(
                 " LEFT JOIN {} {alias} ON {}",
-                table(target),
+                source(self.tables, target),
                 on(&alias, relation.target_columns(), &at, relation.columns())
             ));
             self.made.push((path.clone(), alias.clone()));
             at = alias;
         }
         at
+    }
+}
+
+/// Where the rows of `subject` are read from: its table, or the relation
+/// that stands for it.
+fn source(tables: &BTreeMap<String, String>, subject: &Subject) -> String {
+    match tables.get(subject.name()) {
+        Some(sql) => format!("({sql})"),
+        None => table(subject),
     }
 }
 
@@ -722,7 +754,7 @@ impl<'q, 'f> Writer<'q, 'f> {
         let mut context = cel::Context::default();
         context.add_variable_from_value("now", self.at.cel_now());
 
-        let mut joins = Joins::new(catalog, "\"r\"", "j");
+        let mut joins = Joins::new(catalog, &query.tables, "\"r\"", "j");
         let key_types = query.key_types();
         let mut base_columns = Vec::new();
         for (i, c) in query
@@ -829,7 +861,7 @@ impl<'q, 'f> Writer<'q, 'f> {
         let mut sql = format!(
             "WITH \"base\" AS (SELECT {} FROM {} \"r\"{} WHERE {})",
             base_columns.join(", "),
-            table(query.root),
+            source(&query.tables, query.root),
             joins.text,
             and(&base_where),
         );
@@ -1009,18 +1041,18 @@ impl<'q, 'f> Writer<'q, 'f> {
             let target = catalog.subject(relation.target()).expect("a subject");
             let h = ident(&format!("a{n}h{i}"));
             if i == 0 {
-                from = format!("{} {h}", table(target));
+                from = format!("{} {h}", source(&self.query.tables, target));
             } else {
                 from.push_str(&format!(
                     " JOIN {} {h} ON {}",
-                    table(target),
+                    source(&self.query.tables, target),
                     on(&h, relation.target_columns(), &previous, relation.columns())
                 ));
             }
             previous = h;
         }
         let element = walk.subject();
-        let mut joins = Joins::new(catalog, &previous, &format!("a{n}e"));
+        let mut joins = Joins::new(catalog, &self.query.tables, &previous, &format!("a{n}e"));
         let value = match aggregation.field() {
             Some(path) => {
                 let (field, alias) = element_field(facts, element, &mut joins, path);

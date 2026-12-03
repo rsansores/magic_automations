@@ -1,0 +1,554 @@
+//! The engine: rules kept as data, run when an event comes, when a sweep
+//! finds their condition become true, or when asked; their conditions
+//! checked against the [`Facts`], the AI asked only of the rows the
+//! condition holds of, guards applied, and their actions run as durable
+//! jobs — retried, set aside when they fail for good, never run twice for
+//! one firing — every run written to a log.
+//!
+//! The engine's tables are in the schema `magic_automations`: [`install`]
+//! makes them, or a migration of the application runs [`migration`].
+//! Everything the engine cannot know comes from the application through a
+//! trait: how a rule reads ([`Session`]), the AI ([`Ai`]), its writes
+//! ([`ActionExecutor`]), its notices ([`Notifier`]), its documents
+//! ([`Documents`]), its owners' channels ([`Channels`], over
+//! [`magic_channels`]) and its past ([`History`]).
+//!
+//! ```no_run
+//! use magic_automations::engine::{self, Action, Definition, Engine, Trigger};
+//! use magic_automations::{Catalog, Facts};
+//!
+//! # async fn run(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
+//! engine::install(&pool).await?;
+//! let facts = Facts::new(Catalog::introspect(&pool, "automations_reader").await?);
+//! let engine = Engine::builder(pool, facts).build();
+//!
+//! let rule = engine
+//!     .create(
+//!         "acme",
+//!         "Big orders",
+//!         Definition::new("orders", Trigger::Event { types: vec!["order.placed.v1".into()], key: Default::default() })
+//!             .condition("total > 1000.0")
+//!             .action(Action::Notify {
+//!                 audience: "sales".into(),
+//!                 title: "A big order".into(),
+//!                 body: "Order {{id}}: {{total}}".into(),
+//!             }),
+//!         Some("ann"),
+//!     )
+//!     .await?;
+//! engine.activate(rule.id).await?;
+//!
+//! let running = engine.start().await?;
+//! // … events handed to `engine.handle`, or the `jetstream` feature's listener …
+//! running.stop().await;
+//! # Ok(())
+//! # }
+//! ```
+
+mod backtest;
+mod check;
+mod definition;
+mod hooks;
+mod interval;
+#[cfg(feature = "jetstream")]
+pub mod jetstream;
+mod jobs;
+mod log;
+mod rules;
+mod run;
+mod schema;
+mod template;
+mod time;
+
+pub use backtest::{Backtest, Firing};
+pub use check::Invalid;
+pub use definition::{
+    Action, AiCondition, Channel, Content, Definition, EventKey, Guards, QuietHours, Schedule,
+    ScheduleError, TimeOfDay, TimeOfDayError, Trigger, Variable,
+};
+pub use hooks::{
+    ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
+    Execution, Failure, History, Notice, Notifier, Origin, Question, Reply, Session,
+};
+pub use interval::{Interval, IntervalError};
+pub use jobs::{Job, JobState};
+pub use log::{Cause, Entry, Guard, LogEntry, Outcome, RunOutcome};
+pub use schema::{install, migration, SCHEMA_VERSION};
+
+use crate::Facts;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use std::fmt;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+/// A rule's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RuleId(pub i64);
+
+/// A job's id: one action of one firing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JobId(pub i64);
+
+/// A run's id: one trigger of one rule, and the log of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RunId(pub i64);
+
+impl fmt::Display for RuleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for RunId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A rule as it is now: its current version's definition, and its
+/// switches.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Rule {
+    /// Its id.
+    pub id: RuleId,
+    /// Whose it is, as the application names them: a tenant, an account.
+    /// No two rules of one owner have one name.
+    pub owner: String,
+    /// Its name.
+    pub name: String,
+    /// Its current version, from 1.
+    pub version: i32,
+    /// What the current version says.
+    pub definition: Definition,
+    /// Whether its triggers run it.
+    pub active: bool,
+    /// Whether its kill switch is on: nothing fires and none of its jobs
+    /// runs until it is off.
+    pub halted: bool,
+    /// When it was created.
+    pub created_at: SystemTime,
+}
+
+/// One version of a rule, as it was saved.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Version {
+    /// The rule.
+    pub rule: RuleId,
+    /// The version, from 1.
+    pub version: i32,
+    /// What it says.
+    pub definition: Definition,
+    /// Who saved it, if the application said.
+    pub created_by: Option<String>,
+    /// When.
+    pub created_at: SystemTime,
+}
+
+/// An event, as an [event rule](Trigger::Event) takes it: a CloudEvent's
+/// id, type, subject and time, and its body.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Event {
+    /// Its id: the same however often it is delivered, so a rule fires once
+    /// for it.
+    pub id: String,
+    /// Its type, as `order.placed.v1`.
+    pub ty: String,
+    /// Its subject, if it has one.
+    pub subject: Option<String>,
+    /// When it happened, if it says.
+    pub time: Option<SystemTime>,
+    /// Its body.
+    pub body: serde_json::Value,
+}
+
+impl Event {
+    /// The event `id` of type `ty`, saying `body`.
+    pub fn new(id: impl Into<String>, ty: impl Into<String>, body: serde_json::Value) -> Self {
+        Event {
+            id: id.into(),
+            ty: ty.into(),
+            subject: None,
+            time: None,
+            body,
+        }
+    }
+
+    /// With its subject.
+    #[must_use]
+    pub fn subject(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+
+    /// With its time.
+    #[must_use]
+    pub fn time(mut self, time: SystemTime) -> Self {
+        self.time = Some(time);
+        self
+    }
+}
+
+/// Why the engine could not do what it was asked.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The database refused, or could not be reached.
+    #[error("database: {0}")]
+    Database(#[from] sqlx::Error),
+    /// A rule's facts could not be read.
+    #[error("facts: {0}")]
+    Facts(#[from] crate::Error),
+    /// A rule is not one the engine can run.
+    #[error("invalid rule: {0}")]
+    Invalid(#[from] Invalid),
+    /// The engine's schema is missing, or not this build's.
+    #[error("{0}")]
+    Schema(String),
+    /// No rule has this id.
+    #[error("no rule has the id {0}")]
+    UnknownRule(RuleId),
+    /// The owner has a rule of that name already.
+    #[error("`{owner}` has a rule named `{name}` already")]
+    NameTaken {
+        /// The owner.
+        owner: String,
+        /// The name.
+        name: String,
+    },
+    /// No job has this id, or it is not in the state the request needs —
+    /// an approval answered already, a retry of a job that is not dead.
+    #[error("job {0} is not one that can be {1}")]
+    Job(JobId, &'static str),
+    /// Something the application does for the engine failed while a run
+    /// read: the AI, say. What a run that failed so is handed again for
+    /// does not fire twice.
+    #[error("{0}")]
+    Failure(Failure),
+    /// A backtest's period cannot be tested.
+    #[error("{0}")]
+    Period(String),
+    /// The message broker refused, or could not be reached.
+    #[error("broker: {0}")]
+    Broker(String),
+}
+
+/// The engine. Cheap to clone: every clone is the same engine.
+#[derive(Clone)]
+pub struct Engine(Arc<Inner>);
+
+impl fmt::Debug for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Engine").finish_non_exhaustive()
+    }
+}
+
+/// The clock the engine reads every moment from.
+type Clock = dyn Fn() -> SystemTime + Send + Sync;
+
+struct Inner {
+    pool: PgPool,
+    facts: RwLock<Arc<Facts>>,
+    session: Arc<dyn Session>,
+    ai: Option<Arc<dyn Ai>>,
+    executor: Option<Arc<dyn ActionExecutor>>,
+    notifier: Option<Arc<dyn Notifier>>,
+    documents: Option<Arc<dyn Documents>>,
+    channels: Arc<dyn Channels>,
+    history: Option<Arc<dyn History>>,
+    clock: Arc<Clock>,
+    settings: Settings,
+}
+
+/// How the engine runs.
+#[derive(Debug, Clone)]
+struct Settings {
+    poll: Duration,
+    batch: i64,
+    lease: Duration,
+    attempts: i32,
+    first_retry: Duration,
+    longest_retry: Duration,
+    most_moments: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            poll: Duration::from_secs(1),
+            batch: 16,
+            lease: Duration::from_secs(10 * 60),
+            attempts: 5,
+            first_retry: Duration::from_secs(30),
+            longest_retry: Duration::from_secs(60 * 60),
+            most_moments: 10_000,
+        }
+    }
+}
+
+/// No owner has a channel: every message fails for good, saying so.
+struct NoChannels;
+
+impl Channels for NoChannels {}
+
+/// What an [`Engine`] is built with: its pool and facts, and whatever of
+/// the application it needs.
+pub struct Builder {
+    pool: PgPool,
+    facts: Facts,
+    session: Option<Arc<dyn Session>>,
+    ai: Option<Arc<dyn Ai>>,
+    executor: Option<Arc<dyn ActionExecutor>>,
+    notifier: Option<Arc<dyn Notifier>>,
+    documents: Option<Arc<dyn Documents>>,
+    channels: Option<Arc<dyn Channels>>,
+    history: Option<Arc<dyn History>>,
+    clock: Option<Arc<Clock>>,
+    settings: Settings,
+}
+
+impl fmt::Debug for Builder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Builder").finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    /// An engine writing its tables through `pool` and checking rules
+    /// against `facts`. Every rule reads as the catalogue's role unless
+    /// [`Builder::session`] says otherwise; an action whose collaborator is
+    /// not given fails for good, saying so.
+    pub fn builder(pool: PgPool, facts: Facts) -> Builder {
+        Builder {
+            pool,
+            facts,
+            session: None,
+            ai: None,
+            executor: None,
+            notifier: None,
+            documents: None,
+            channels: None,
+            history: None,
+            clock: None,
+            settings: Settings::default(),
+        }
+    }
+
+    /// The facts rules are checked and read against.
+    pub fn facts(&self) -> Arc<Facts> {
+        Arc::clone(&self.0.facts.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Checks and reads rules against `facts` from now on: a calculated
+    /// fact defined, the catalogue read again. A saved rule that no longer
+    /// checks fails its runs, saying why.
+    pub fn set_facts(&self, facts: Facts) {
+        *self.0.facts.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(facts);
+    }
+
+    /// Checks `definition` as a rule is checked before it is saved: its
+    /// subject, trigger, conditions, guards, and every `{{…}}` of its
+    /// actions.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part of the rule and what is wrong.
+    pub fn check(&self, definition: &Definition) -> Result<(), Invalid> {
+        check::check(definition, &self.facts(), self.0.executor.as_deref()).map(drop)
+    }
+
+    fn now(&self) -> SystemTime {
+        (self.0.clock)()
+    }
+
+    fn pool(&self) -> &PgPool {
+        &self.0.pool
+    }
+
+    /// Sweeps what is due and runs the jobs that are, every poll, until
+    /// stopped: in as many processes as the application runs, each sweep
+    /// and each job taken by one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Schema`] when the database's schema is not this build's.
+    pub async fn start(&self) -> Result<Running, Error> {
+        schema::check(&mut *self.pool().acquire().await?).await?;
+        let (stop, stopped) = watch::channel(false);
+        let engine = self.clone();
+        let task = tokio::spawn(async move {
+            let mut stopped = stopped;
+            loop {
+                if let Err(e) = engine.sweep_due().await {
+                    tracing::warn!(
+                        "automations: a sweep failed, and runs again at its next tick: {e}"
+                    );
+                }
+                loop {
+                    match engine.work().await {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(
+                                "automations: the jobs could not be run, and are tried again: {e}"
+                            );
+                            break;
+                        }
+                    }
+                    if *stopped.borrow() {
+                        return;
+                    }
+                }
+                tokio::select! {
+                    _ = stopped.changed() => return,
+                    () = tokio::time::sleep(engine.0.settings.poll) => {}
+                }
+            }
+        });
+        Ok(Running { stop, task })
+    }
+}
+
+/// The engine's sweeps and jobs, running: [`Running::stop`] stops them.
+#[derive(Debug)]
+pub struct Running {
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+impl Running {
+    /// Stops once the job at hand, if any, is done.
+    pub async fn stop(self) {
+        let _ = self.stop.send(true);
+        let _ = self.task.await;
+    }
+}
+
+impl Builder {
+    /// Rules read through `session`.
+    #[must_use]
+    pub fn session(mut self, session: impl Session + 'static) -> Self {
+        self.session = Some(Arc::new(session));
+        self
+    }
+
+    /// The AI, for AI conditions and [`Action::Ask`].
+    #[must_use]
+    pub fn ai(mut self, ai: impl Ai + 'static) -> Self {
+        self.ai = Some(Arc::new(ai));
+        self
+    }
+
+    /// The application's writes, for [`Action::Execute`]; it also checks
+    /// them when a rule is saved.
+    #[must_use]
+    pub fn executor(mut self, executor: impl ActionExecutor + 'static) -> Self {
+        self.executor = Some(Arc::new(executor));
+        self
+    }
+
+    /// The application's notices, for [`Action::Notify`] and
+    /// [`Action::Approval`].
+    #[must_use]
+    pub fn notifier(mut self, notifier: impl Notifier + 'static) -> Self {
+        self.notifier = Some(Arc::new(notifier));
+        self
+    }
+
+    /// The application's documents, for [`Action::Document`].
+    #[must_use]
+    pub fn documents(mut self, documents: impl Documents + 'static) -> Self {
+        self.documents = Some(Arc::new(documents));
+        self
+    }
+
+    /// The owners' channels, for [`Action::Send`].
+    #[must_use]
+    pub fn channels(mut self, channels: impl Channels + 'static) -> Self {
+        self.channels = Some(Arc::new(channels));
+        self
+    }
+
+    /// The past, for [`Engine::backtest`].
+    #[must_use]
+    pub fn history(mut self, history: impl History + 'static) -> Self {
+        self.history = Some(Arc::new(history));
+        self
+    }
+
+    /// The clock every moment is read from: the system's by default.
+    #[must_use]
+    pub fn clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
+        self.clock = Some(Arc::new(clock));
+        self
+    }
+
+    /// How long the engine waits between two looks at what is due: a
+    /// second by default.
+    #[must_use]
+    pub fn poll(mut self, every: Duration) -> Self {
+        self.settings.poll = every;
+        self
+    }
+
+    /// How often a job that fails for a while runs, at most — 5 by default
+    /// — and how long it waits before each retry: `first` (30 s by
+    /// default), doubling, up to `longest` (an hour).
+    #[must_use]
+    pub fn retries(mut self, attempts: u16, first: Duration, longest: Duration) -> Self {
+        self.settings.attempts = i32::from(attempts.max(1));
+        self.settings.first_retry = first;
+        self.settings.longest_retry = longest.max(first);
+        self
+    }
+
+    /// How long a job may run: 10 minutes by default. One that runs longer
+    /// is given up as dead, its outcome unknown — and so is one whose
+    /// process stopped while it ran: an action is never run twice.
+    #[must_use]
+    pub fn lease(mut self, lease: Duration) -> Self {
+        self.settings.lease = lease;
+        self
+    }
+
+    /// The most moments a backtest evaluates: 10 000 by default.
+    #[must_use]
+    pub fn most_moments(mut self, most: usize) -> Self {
+        self.settings.most_moments = most;
+        self
+    }
+
+    /// The engine.
+    pub fn build(self) -> Engine {
+        let session = self
+            .session
+            .unwrap_or_else(|| Arc::new(AsRole(self.facts.catalog().role().to_owned())));
+        Engine(Arc::new(Inner {
+            pool: self.pool,
+            facts: RwLock::new(Arc::new(self.facts)),
+            session,
+            ai: self.ai,
+            executor: self.executor,
+            notifier: self.notifier,
+            documents: self.documents,
+            channels: self.channels.unwrap_or_else(|| Arc::new(NoChannels)),
+            history: self.history,
+            clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
+            settings: self.settings,
+        }))
+    }
+}

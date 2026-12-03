@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.3.0 — unreleased
+
+The engine, in the new module `engine`: rules kept as data, run on
+events, sweeps and demand, with guards, durable jobs, a run log and
+backtests. What the catalogue reads and what the linter finds are
+unchanged; the facts' API is unchanged but for documentation.
+
+- **Rules and versions.** A rule (`Definition`: a subject, a `Trigger`, a
+  CEL condition, an `AiCondition`, `Guards`, `Action`s, a time zone) is
+  JSON. `Engine::create` saves one of an owner, checked against the facts
+  (`Engine::check`, `Invalid` naming the part); `Engine::edit` saves the
+  next `Version`, cancelling the follow-ups and approvals of the versions
+  before that wait; `Engine::versions`, `Engine::rule`, `Engine::rules`.
+  `Engine::activate` and `Engine::deactivate` (which cancels every job not
+  run); `Engine::halt` and `Engine::resume` a rule's kill switch,
+  `Engine::halt_all` every rule's.
+- **Triggers.** `Trigger::Event` (`Engine::handle` an `Event`: its rows by
+  `EventKey`, once per event id), `Trigger::Sweep` (`Schedule`: `every
+  15m`, `daily 09:00`; `Engine::sweep_due` and `Engine::sweep` fire once
+  each time a row enters the state), `Trigger::Manual`, and `Engine::run`
+  for any rule, once per request.
+- **JetStream** (the `jetstream` feature): `engine::jetstream::Listener`
+  reads events through a stream of the engine's own, of interest retention
+  and a `max_age`, sourcing the events' stream, by a durable consumer.
+- **Evaluation.** The facts a rule uses read in one statement, as its
+  `Session` sets the transaction up (`AsRole` by default); an optional AI
+  condition asked of the rows the condition holds of alone, through the
+  `Ai` trait (`Question`, `Decision`, `Reply`, `Cost`); guards: cooldown,
+  most per hour, most per run, quiet hours (`QuietHours`, `TimeOfDay`).
+- **Jobs.** Every action of a firing is a job (`Job`, `JobState`), run by
+  `Engine::work` or `Engine::start` (`Running`, `Builder::poll`), once per
+  rule version, row, window and step. A transient `Failure` — a
+  `magic_channels::SendError` that `is_transient` — is retried with a
+  doubling wait (`Builder::retries`); any other is dead at once
+  (`Engine::jobs`, `Engine::retry`); a job whose run was interrupted, or
+  ran past its lease (`Builder::lease`), is dead, never run twice.
+  `Engine::prune` drops what fired and the finished jobs before a moment.
+- **Actions.** `Notify` (`Notifier`, `Notice`), `Send` (`Channels`, over
+  `magic_channels`: `Channel`, `Content`, `Variable`), `Execute`
+  (`ActionExecutor`, `Execution`), `Document` (`Documents`,
+  `DocumentRequest`, `Document`), `Ask`, `FollowUp` and `Approval`
+  (`Engine::approve`, `Engine::reject`), each told its `Origin` and
+  idempotency key; `{{fact}}`, `{{ai.…}}` and `{{document.…}}` in their
+  text.
+- **The log.** `Engine::log` and `Engine::rule_log` read `LogEntry`s: what
+  set a run off (`Cause`), each row's facts and verdict, the AI's answer
+  and cost, the `Guard` that held a row back, what fired, each job's
+  `Outcome`, and how the run ended (`RunOutcome`).
+- **Backtests.** `Engine::backtest` returns the rows a rule would have
+  fired for over a past period (`Backtest`, `Firing`), at its sweep's ticks
+  or the events a `History` has, rows read as they were where
+  `History::table_at` says how; it runs no action and asks no AI.
+- **The schema.** `engine::install`, `engine::migration` and
+  `engine::SCHEMA_VERSION` (1), in the schema `magic_automations`. With
+  TimescaleDB installed, the run log is a hypertable kept 12 months
+  (`add_retention_policy`) and compressed after a week; the idempotency
+  keys are a plain table with a unique key.
+- **`Scope::Keys`** says how a moment keys a timestamp without time zone,
+  and a date; **`Cause::Invalid`** that a string constant holding a NUL
+  character is one.
+- **Dependencies.** `serde` and `serde_json` are no longer optional (a rule
+  is JSON whatever the features); `magic_channels` 0.1, `async-trait`,
+  `tokio` and `tracing` are new, and `async-nats` 0.50 with `jetstream`.
+  **Rust 1.88** or later, as async-nats asks.
+
 ## 0.2.0 — 2026-12-03
 
 Conditions in CEL, checked against the facts; calculated facts kept as
@@ -29,9 +94,9 @@ What the catalogue reads and what the linter finds are unchanged.
   `ExpressionError` names its `Position` (offset, line, column, in
   characters) and its `Cause`. `now` is the moment of the read, and no
   fact may be defined by that name. A string constant holding a NUL
-  character is refused, as no text the database holds is one. No macro over a list, no map, no
-  function but `size`, `startsWith`, `endsWith`, `contains` and the
-  conversions.
+  character is refused, as no text the database holds is one. No macro
+  over a list, no map, no function but `size`, `startsWith`, `endsWith`,
+  `contains` and the conversions.
 - **Queries.** `Facts::query` reads the facts of a subject's rows
   (`Query::select`) a condition holds of (`Query::filter`), for every row
   or some keys (`Scope`), at a moment and in a time zone (`At`), in one
