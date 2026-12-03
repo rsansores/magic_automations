@@ -42,6 +42,7 @@ async fn the_subjects_are_the_tables_the_role_can_read(pool: PgPool) {
             "order_lines",
             "orders",
             "products",
+            "shipments",
             "transfers"
         ]
     );
@@ -60,6 +61,7 @@ async fn the_subjects_are_the_tables_the_role_can_read(pool: PgPool) {
             ("orders", true),
             ("payouts", false),
             ("products", true),
+            ("shipments", true),
             ("transfers", true),
         ]
     );
@@ -104,6 +106,7 @@ async fn a_field_is_a_readable_column_typed_and_described(pool: PgPool) {
     assert_eq!(ty("customers", "name"), FieldType::Text);
     assert_eq!(ty("customers", "birthday"), FieldType::Date);
     assert_eq!(ty("customers", "tags"), FieldType::Other("text[]".into()));
+    assert_eq!(ty("products", "price"), FieldType::Decimal);
     assert_eq!(ty("products", "active"), FieldType::Boolean);
     assert_eq!(ty("products", "attributes"), FieldType::Json);
     assert_eq!(ty("order_lines", "quantity"), FieldType::Integer);
@@ -127,33 +130,31 @@ async fn a_foreign_key_is_a_relation_both_ways(pool: PgPool) {
             .collect()
     };
     use Cardinality::{ManyToOne, OneToMany};
+    let r =
+        |name: &str, cardinality, target: &str| (name.to_owned(), cardinality, target.to_owned());
     assert_eq!(
         relations("orders"),
         [
-            ("customer".into(), ManyToOne, "customers".into()),
-            ("order_lines".into(), OneToMany, "order_lines".into()),
+            r("customer", ManyToOne, "customers"),
+            r("order_lines_by_order", OneToMany, "order_lines"),
         ]
     );
     // The payouts are out of sight, and so is the way to them.
     assert_eq!(
         relations("customers"),
         [
-            ("district".into(), ManyToOne, "districts".into()),
-            ("orders".into(), OneToMany, "orders".into()),
+            r("district", ManyToOne, "districts"),
+            r("orders_by_customer", OneToMany, "orders"),
         ]
     );
     assert_eq!(
         relations("districts"),
         [
-            ("customers".into(), OneToMany, "customers".into()),
-            ("districts".into(), OneToMany, "districts".into()),
-            ("parent".into(), ManyToOne, "districts".into()),
-            (
-                "transfers_by_destination".into(),
-                OneToMany,
-                "transfers".into()
-            ),
-            ("transfers_by_origin".into(), OneToMany, "transfers".into()),
+            r("customers_by_district", OneToMany, "customers"),
+            r("districts_by_parent", OneToMany, "districts"),
+            r("parent", ManyToOne, "districts"),
+            r("transfers_by_destination", OneToMany, "transfers"),
+            r("transfers_by_origin", OneToMany, "transfers"),
         ]
     );
 
@@ -172,10 +173,66 @@ async fn a_foreign_key_is_a_relation_both_ways(pool: PgPool) {
     let orders = catalog
         .subject("customers")
         .unwrap()
-        .relation("orders")
+        .relation("orders_by_customer")
         .unwrap();
     assert_eq!(orders.columns(), ["id"]);
     assert_eq!(orders.target_columns(), ["customer_id"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_composite_key_on_a_partitioned_table_keeps_its_order(pool: PgPool) {
+    shop(&pool).await;
+    let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
+    let line = catalog
+        .subject("shipments")
+        .unwrap()
+        .relation("line")
+        .unwrap();
+    assert_eq!(line.target(), "order_lines");
+    assert_eq!(line.columns(), ["product_id", "order_id"]);
+    assert_eq!(line.target_columns(), ["product_id", "order_id"]);
+    let back = catalog
+        .subject("order_lines")
+        .unwrap()
+        .relation("shipments_by_line")
+        .unwrap();
+    assert_eq!(back.columns(), ["product_id", "order_id"]);
+    assert_eq!(back.target_columns(), ["product_id", "order_id"]);
+    // The partition's copy of the key is not a key of its own.
+    let keys = catalog
+        .subjects()
+        .iter()
+        .flat_map(|s| s.relations())
+        .filter(|r| r.constraint() == "line")
+        .count();
+    assert_eq!(keys, 2);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_primary_key_is_its_columns_when_the_role_reads_them_all(pool: PgPool) {
+    shop(&pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE notes (a int, b int, body text, PRIMARY KEY (b, a));
+         GRANT SELECT (a, body) ON notes TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
+    let key = |s: &str| {
+        catalog
+            .subject(s)
+            .unwrap()
+            .primary_key()
+            .map(<[String]>::to_vec)
+    };
+    assert_eq!(key("orders"), Some(vec!["id".to_owned()]));
+    assert_eq!(
+        key("order_lines"),
+        Some(vec!["order_id".to_owned(), "product_id".to_owned()])
+    );
+    assert_eq!(key("shipments"), None);
+    assert_eq!(key("notes"), None);
 }
 
 #[sqlx::test(migrations = false)]
@@ -190,7 +247,9 @@ async fn a_fact_path_walks_the_relations_read(pool: PgPool) {
         fact.field().description(),
         Some("What the district is called.")
     );
-    let total = catalog.resolve("customers", "orders.total").unwrap();
+    let total = catalog
+        .resolve("customers", "orders_by_customer.total")
+        .unwrap();
     assert!(total.is_many());
     assert_eq!(
         catalog
@@ -227,7 +286,7 @@ async fn a_schema_counts_only_with_its_usage(pool: PgPool) {
     let back = catalog
         .subject("customers")
         .unwrap()
-        .relation("entries")
+        .relation("entries_by_customer")
         .unwrap();
     assert_eq!(back.cardinality(), Cardinality::OneToMany);
 
@@ -245,6 +304,17 @@ async fn an_unknown_role_is_refused(pool: PgPool) {
         .await
         .unwrap_err();
     assert!(matches!(err, Error::UnknownRole(ref r) if r == "no_such_role_anywhere"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_schema_that_is_not_there_is_refused(pool: PgPool) {
+    shop(&pool).await;
+    let err = Catalog::introspect_in(&pool, ROLE, &["public", "pubilc"])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::UnknownSchema(ref s) if s == "pubilc"));
+    let err = Catalog::introspect_in(&pool, ROLE, &[]).await.unwrap_err();
+    assert!(matches!(err, Error::NoSchemas));
 }
 
 /// The sample's conventions: a table is audited when a trigger runs
@@ -328,7 +398,8 @@ async fn only_an_index_that_leads_with_the_key_supports_it(pool: PgPool) {
     sqlx::raw_sql(
         "CREATE INDEX ON order_lines (quantity, product_id);
          CREATE INDEX ON order_lines (product_id) WHERE quantity > 1;
-         CREATE INDEX ON order_lines (order_id) INCLUDE (product_id);",
+         CREATE INDEX ON order_lines (order_id) INCLUDE (product_id);
+         CREATE INDEX ON order_lines USING brin (product_id);",
     )
     .execute(&pool)
     .await

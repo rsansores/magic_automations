@@ -8,11 +8,14 @@
 //! ([`Field`]s), and the foreign keys between them, walked either way
 //! ([`Relation`]s). Nothing is declared twice: a fact is a column, its
 //! description the column's comment, and what an automation may see is what
-//! its role is granted. Row-level security still decides which rows it sees.
+//! its role is granted. Row-level security still decides which rows it sees,
+//! for a role it holds (see [`Catalog::introspect_in`]).
 //!
 //! A fact path names a field from a subject, through relations
 //! (`customer.district.name` from an order); [`Catalog::resolve`] resolves
-//! it to a [`Fact`], or refuses it naming the segment that is not there.
+//! it to a [`Fact`], or refuses it naming the segment that is not there. A
+//! relation is named after its own key alone ([`Relation`]), so a path
+//! stays valid as the schema grows.
 //! [`Catalog::lint`] reports what keeps the schema from serving its
 //! automations, as a [`Report`] a test asserts clean.
 //!

@@ -97,7 +97,9 @@ pub enum PathError {
 impl Catalog {
     /// Resolves `path` — names joined by dots, every one but the last a
     /// relation, the last a field (`customer.district.name`) — from the
-    /// subject `root`.
+    /// subject `root`. The names are the catalogue's, each an identifier
+    /// ([`Finding::InvalidName`](crate::Finding::InvalidName) says which
+    /// were left out).
     ///
     /// # Errors
     ///
@@ -203,7 +205,10 @@ mod tests {
     fn a_path_through_a_one_to_many_relation_is_many() {
         let catalog = sample();
         let fact = catalog
-            .resolve("districts", "customers.orders.total")
+            .resolve(
+                "districts",
+                "customers_by_district.orders_by_customer.total",
+            )
             .unwrap();
         assert!(fact.is_many());
         assert!(fact

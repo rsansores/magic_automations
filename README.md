@@ -12,22 +12,25 @@ nothing is declared twice:
   table or on some of its columns, and `USAGE` on its schema. What the role
   is not granted is not in the catalogue, so what an automation can see is
   what the database says it can. Which rows it sees is still row-level
-  security's to decide, when a fact is read.
+  security's to decide, when a fact is read — so the role must be one it
+  holds: not a superuser, not `BYPASSRLS`, not the tables' owner unless
+  security is forced on it.
 - **A field is a column the role can read**, typed in a small closed set —
   text, integer, decimal, boolean, timestamp, date, uuid, json, an enum and
   its values, or *other* for the rest — and described by the column's
   comment. A domain is the type it is over.
 - **A relation is a foreign key, walked either way.** From the table that
   holds it, many-to-one (`orders.customer`); from the table it references,
-  one-to-many (`customers.orders`). A relation to a table the role cannot
-  read is not there.
+  one-to-many (`customers.orders_by_customer`). A relation to a table the
+  role cannot read is not there.
 - **A fact path** walks relations to a field — `customer.district.name` from
   an order — and resolves to the typed, described field, or is refused with
   the segment that is not there.
 - **A schema linter** says what keeps the schema from serving its
   automations: an audited table that emits no event, a table that emits and
   that no subject reaches, a column without a comment, a foreign key without
-  an index. It runs as a test of the application's own suite.
+  an index — and a name a fact path cannot say. It runs as a test of the
+  application's own suite.
 
 ```toml
 [dependencies]
@@ -62,7 +65,7 @@ GRANT SELECT (id, customer_id, status) ON orders TO automations_reader;
 
 The role `automations_reader` sees three subjects; of the orders, three
 fields — not the internal note — and two relations: `customer`, and from
-the customers, `orders`.
+the customers, `orders_by_customer`.
 
 ```rust,no_run
 use magic_automations::{Cardinality, Catalog, FieldType};
@@ -79,7 +82,7 @@ async fn facts(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(fact.field().description(), Some("What the district is called."));
 
     // From a district, its customers' orders: any number of them.
-    let statuses = catalog.resolve("districts", "customers.orders.status")?;
+    let statuses = catalog.resolve("districts", "customers_by_district.orders_by_customer.status")?;
     assert!(statuses.is_many());
     assert_eq!(statuses.hops()[0].cardinality(), Cardinality::OneToMany);
 
@@ -94,19 +97,35 @@ async fn facts(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `Catalog::introspect` reads the schema `public`; `Catalog::introspect_in`
-takes the schemas. A subject is named by its table, so the role may not
-read two tables of one name in two of them. Tables an extension owns and
-partitions (a partition is read through its table) are left out.
+takes the schemas, and refuses one that does not exist. A subject is named
+by its table, so the role may not read two tables of one name in two of
+them. Tables an extension owns and partitions (a partition is read through
+its table) are left out. Each subject has its primary key, when the role
+can read all of it: what names the row an event is about.
 
-### Relation names
+### Names
 
-A many-to-one relation is named after its column without `_id`
-(`customer_id` → `customer`), or after its constraint when the key is not
-one such column. A one-to-many relation is named after the table that holds
-the key (`customers.orders`), or `<that table>_by_<its relation>` when it
-holds more than one key to this table (`districts.transfers_by_origin`,
-`districts.transfers_by_destination`). A name a field or another relation
-has already is replaced by the constraint's.
+A fact path is names joined by dots, and a name is an identifier a
+condition can use: an ASCII letter or `_`, then letters, digits and `_`,
+and none of the words CEL reserves (`in`, `null`, `package`…). A table,
+column or relation named otherwise is left out of the catalogue, and the
+linter says so.
+
+A relation's name comes from its own foreign key alone, so a change
+elsewhere in the schema never renames it — fact paths stored in
+automations keep working as the schema grows:
+
+- many-to-one: its column without `_id` (`customer_id` → `customer`), or
+  its constraint's name when the key is not one such column (name a
+  composite key's constraint for the relation: `CONSTRAINT line FOREIGN KEY
+  (product_id, order_id) …`);
+- one-to-many, back: `<the table holding the key>_by_<that name>`
+  (`customers.orders_by_customer`, `districts.transfers_by_origin`,
+  `districts.transfers_by_destination`).
+
+A relation whose name a field or another relation of its subject has too
+— a column `customer` beside `customer_id` — is left out rather than
+renamed, and the linter reports it.
 
 ## The linter
 
@@ -115,8 +134,9 @@ application audits, and which emit events. The application says, by
 implementing `Conventions` — a table's triggers are on hand, for a
 convention a trigger declares. An event raised from code, such as
 [magic_events](https://github.com/rsansores/magic_events)' `emit` in the
-writing transaction, leaves nothing in the schema to read, so the
-application names those tables itself, next to its events.
+writing transaction, names its type and subject, and nothing ties it to the
+table it is about, so the application names those tables itself, next to
+its events.
 
 ```rust,no_run
 use magic_automations::{Catalog, Conventions, Table};
@@ -150,8 +170,10 @@ async fn the_schema_serves_its_automations(pool: sqlx::PgPool) {
 |---|---|---|
 | `AuditedWithoutEvent` | `audited-without-event:<schema>.<table>` | the table is audited and emits nothing: a change worth a record no automation can react to |
 | `UnreachableEmitter` | `unreachable-emitter:<schema>.<table>` | the table emits and is no subject: no condition can look at the row an event is about |
-| `UndescribedColumn` | `undescribed-column:<schema>.<table>.<column>` | a field has no comment, so its fact has no description |
-| `UnindexedForeignKey` | `unindexed-foreign-key:<schema>.<table>.<constraint>` | no valid, whole index of the table leads with the key's columns: every walk of the one-to-many relation scans the table |
+| `UndescribedColumn` | `undescribed-column:<schema>.<table>.<column>` | a field — a column the role can read — has no comment, so its fact has no description |
+| `UnindexedForeignKey` | `unindexed-foreign-key:<schema>.<table>.<constraint>` | a key between subjects that no valid, whole B-tree index of its table leads with (or hash index, for one column): every walk of the one-to-many relation scans the table |
+| `InvalidName` | `invalid-name:<schema>.<table>.<name>` | a readable table, column or relation whose name a fact path cannot say: the catalogue leaves it out |
+| `NameTaken` | `name-taken:<schema>.<table>.<name>` | two fields or relations of a subject share a name: the catalogue leaves the relations out |
 
 A finding the application lives with is accepted by its key. An accepted
 key that no longer names a finding is reported too — the thing was fixed,

@@ -6,7 +6,7 @@ pub struct Table {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) triggers: Vec<Trigger>,
-    pub(crate) readable: bool,
+    pub(crate) subject: bool,
 }
 
 impl Table {
@@ -31,9 +31,10 @@ impl Table {
         &self.triggers
     }
 
-    /// Whether the role can read it, and so it is a [`Subject`].
+    /// Whether it is a [`Subject`]: the role can read it, and its name is
+    /// one a fact path can say.
     pub fn is_subject(&self) -> bool {
-        self.readable
+        self.subject
     }
 }
 
@@ -69,6 +70,7 @@ pub struct Subject {
     pub(crate) schema: String,
     pub(crate) name: String,
     pub(crate) description: Option<String>,
+    pub(crate) primary_key: Option<Vec<String>>,
     pub(crate) fields: Vec<Field>,
     pub(crate) relations: Vec<Relation>,
 }
@@ -89,7 +91,15 @@ impl Subject {
         self.description.as_deref()
     }
 
-    /// The columns the role can read, in the table's order.
+    /// Its primary key's columns, in the key's order: what names one of its
+    /// rows. None when it has none, or the role cannot read all of them.
+    pub fn primary_key(&self) -> Option<&[String]> {
+        self.primary_key.as_deref()
+    }
+
+    /// The columns the role can read, in the table's order; a column whose
+    /// name a fact path cannot say is left out
+    /// ([`Finding::InvalidName`](crate::Finding::InvalidName)).
     pub fn fields(&self) -> &[Field] {
         &self.fields
     }
@@ -187,14 +197,15 @@ pub enum Cardinality {
 /// table that holds it ([`Cardinality::ManyToOne`]) or from the table it
 /// references ([`Cardinality::OneToMany`]).
 ///
-/// A many-to-one relation is named after its column without its `_id`
-/// (`customer_id` → `customer`), or after its constraint when its key is
-/// not one such column. A one-to-many relation is named after the subject
-/// that holds the key (`orders`), or `<that subject>_by_<its relation>`
-/// (`transfers_by_origin`) when that subject has more than one key to this
-/// one. A name a field or another relation of the subject has already is
-/// replaced by the constraint's, and that by the constraint's with `_2`,
-/// `_3`… until it is free.
+/// A relation's name comes from its own key alone, so a change elsewhere in
+/// the schema never renames it: a many-to-one relation is named after its
+/// column without `_id` (`customer_id` → `customer`), or after its
+/// constraint when the key is not one such column; the one-to-many relation
+/// back is `<the holder>_by_<that name>` (`orders_by_customer`). A relation
+/// whose name another field or relation of the subject has too, or that is
+/// no name a fact path can say, is left out, and the linter reports it
+/// ([`Finding::NameTaken`](crate::Finding::NameTaken),
+/// [`Finding::InvalidName`](crate::Finding::InvalidName)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relation {
     pub(crate) name: String,
@@ -204,7 +215,6 @@ pub struct Relation {
     pub(crate) target_columns: Vec<String>,
     pub(crate) constraint: String,
     pub(crate) description: Option<String>,
-    pub(crate) indexed: bool,
 }
 
 impl Relation {

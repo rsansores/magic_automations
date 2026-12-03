@@ -5,12 +5,20 @@ use sqlx::PgPool;
 
 /// The ordinary and partitioned tables of the schemas — partitions left
 /// out, a partition is read through its table, and an extension's tables,
-/// which are the extension's and not the application's.
+/// which are the extension's and not the application's — with their
+/// primary keys. A privilege function answers NULL for a table dropped
+/// since the transaction began: that table is no subject.
 const TABLES: &str = "
 SELECT c.oid::int8, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg_class'),
-       has_schema_privilege($1, n.oid, 'USAGE')
-       AND (has_table_privilege($1, c.oid, 'SELECT')
-            OR has_any_column_privilege($1, c.oid, 'SELECT'))
+       COALESCE(has_schema_privilege($1, n.oid, 'USAGE')
+                AND (has_table_privilege($1, c.oid, 'SELECT')
+                     OR has_any_column_privilege($1, c.oid, 'SELECT')), false),
+       ARRAY(SELECT a.attname::text
+               FROM pg_constraint pk
+              CROSS JOIN LATERAL unnest(pk.conkey) WITH ORDINALITY k(attnum, i)
+               JOIN pg_attribute a ON a.attrelid = pk.conrelid AND a.attnum = k.attnum
+              WHERE pk.conrelid = c.oid AND pk.contype = 'p'
+              ORDER BY k.i)
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p') AND NOT c.relispartition
@@ -33,7 +41,7 @@ WITH RECURSIVE columns AS (
     SELECT b.start, t.typbasetype FROM base b JOIN pg_type t ON t.oid = b.oid WHERE t.typtype = 'd'
 )
 SELECT a.attrelid::int8, a.attname::text, NOT a.attnotnull, col_description(a.attrelid, a.attnum),
-       has_column_privilege($1, a.attrelid, a.attnum, 'SELECT'),
+       COALESCE(has_column_privilege($1, a.attrelid, a.attnum, 'SELECT'), false),
        t.typname::text, t.typnamespace = 'pg_catalog'::regnamespace, t.typtype = 'e',
        ARRAY(SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder),
        format_type(a.atttypid, a.atttypmod)
@@ -42,10 +50,10 @@ SELECT a.attrelid::int8, a.attname::text, NOT a.attnotnull, col_description(a.at
   JOIN pg_type t ON t.oid = b.oid AND t.typtype <> 'd'
  ORDER BY a.attrelid, a.attnum";
 
-/// Each foreign key with its columns in the key's order, and whether an
-/// index of its table leads with exactly those columns — in any order,
-/// whole and valid — so a walk from the referenced row finds its rows
-/// without a scan.
+/// Each foreign key with its columns in the key's order, and whether a
+/// B-tree index of its table — or a hash index, for a key of one column —
+/// leads with exactly those columns, in any order, whole and valid: so a
+/// walk from the referenced row finds its rows without a scan.
 const FOREIGN_KEYS: &str = "
 SELECT con.conname::text, con.conrelid::int8, con.confrelid::int8,
        ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY k(attnum, i)
@@ -58,6 +66,8 @@ SELECT con.conname::text, con.conrelid::int8, con.confrelid::int8,
        EXISTS (
            SELECT 1
              FROM pg_index i
+             JOIN pg_class ic ON ic.oid = i.indexrelid
+             JOIN pg_am am ON am.oid = ic.relam
              CROSS JOIN LATERAL (
                  SELECT array_agg(k.attnum) AS lead
                    FROM unnest(i.indkey) WITH ORDINALITY k(attnum, o)
@@ -65,6 +75,7 @@ SELECT con.conname::text, con.conrelid::int8, con.confrelid::int8,
              ) l
             WHERE i.indrelid = con.conrelid AND i.indisvalid AND i.indpred IS NULL
               AND i.indnkeyatts >= cardinality(con.conkey)
+              AND (am.amname = 'btree' OR (am.amname = 'hash' AND cardinality(con.conkey) = 1))
               AND l.lead @> con.conkey AND l.lead <@ con.conkey
        )
   FROM pg_constraint con
@@ -82,6 +93,8 @@ SELECT t.tgrelid::int8, t.tgname::text, pn.nspname::text, p.proname::text
   JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE NOT t.tgisinternal AND n.nspname = ANY($1) AND NOT c.relispartition
  ORDER BY t.tgrelid, t.tgname";
+
+type TableRow = (i64, String, String, Option<String>, bool, Vec<String>);
 
 type ForeignKeyRow = (
     String,
@@ -146,13 +159,22 @@ impl Catalog {
     /// on its schema), each with the columns it can read and the foreign
     /// keys between them, both ways; its tables, every ordinary and
     /// partitioned table of the schemas but an extension's. Everything is
-    /// read in one snapshot.
+    /// read in one read-only transaction.
     ///
     /// The pool's own role needs only to see the system catalogues, which
     /// every role does.
     ///
+    /// Which rows of a subject an automation sees is row-level security's to
+    /// decide, and it decides nothing for a role that bypasses it: a
+    /// superuser, a role with `BYPASSRLS`, or the tables' owner where
+    /// security is not forced on it (`FORCE ROW LEVEL SECURITY`). The
+    /// catalogue is read all the same; making `role` one that row-level
+    /// security holds is the application's part.
+    ///
     /// # Errors
     ///
+    /// [`Error::NoSchemas`] when `schemas` is empty, and
+    /// [`Error::UnknownSchema`] when one of them does not exist;
     /// [`Error::UnknownRole`] when no role is named `role`;
     /// [`Error::DuplicateSubject`] when it can read two tables of one name
     /// in two of the schemas; [`Error::Database`] when a query fails.
@@ -161,6 +183,9 @@ impl Catalog {
         role: &str,
         schemas: &[&str],
     ) -> Result<Catalog, Error> {
+        if schemas.is_empty() {
+            return Err(Error::NoSchemas);
+        }
         let schemas: Vec<String> = schemas.iter().map(|s| (*s).to_owned()).collect();
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -175,8 +200,19 @@ impl Catalog {
         if !exists {
             return Err(Error::UnknownRole(role.to_owned()));
         }
+        let missing: Option<String> = sqlx::query_scalar(
+            "SELECT s FROM unnest($1::text[]) s
+              WHERE NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = s)
+              ORDER BY s LIMIT 1",
+        )
+        .bind(&schemas)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(schema) = missing {
+            return Err(Error::UnknownSchema(schema));
+        }
 
-        let tables: Vec<(i64, String, String, Option<String>, bool)> = sqlx::query_as(TABLES)
+        let tables: Vec<TableRow> = sqlx::query_as(TABLES)
             .bind(role)
             .bind(&schemas)
             .fetch_all(&mut *tx)
@@ -199,13 +235,16 @@ impl Catalog {
         let raw = Raw {
             tables: tables
                 .into_iter()
-                .map(|(id, schema, name, description, readable)| RawTable {
-                    id,
-                    schema,
-                    name,
-                    description,
-                    readable,
-                })
+                .map(
+                    |(id, schema, name, description, readable, primary_key)| RawTable {
+                        id,
+                        schema,
+                        name,
+                        description,
+                        readable,
+                        primary_key,
+                    },
+                )
                 .collect(),
             columns: columns
                 .into_iter()

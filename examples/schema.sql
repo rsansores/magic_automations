@@ -4,6 +4,7 @@
 
 CREATE TYPE order_status AS ENUM ('open', 'paid', 'shipped');
 CREATE DOMAIN amount AS numeric(12, 2) CHECK (VALUE >= 0);
+CREATE DOMAIN price AS amount;
 
 -- Records every change of the tables whose trigger runs it.
 CREATE TABLE changes (
@@ -50,7 +51,7 @@ COMMENT ON COLUMN customers.tags IS 'Labels the shop gave the customer.';
 CREATE TABLE products (
     id         uuid PRIMARY KEY,
     name       text NOT NULL,
-    price      amount NOT NULL,
+    price      price NOT NULL,
     active     boolean NOT NULL DEFAULT true,
     attributes jsonb NOT NULL DEFAULT '{}'
 );
@@ -92,6 +93,20 @@ COMMENT ON COLUMN order_lines.order_id IS 'The order.';
 COMMENT ON COLUMN order_lines.product_id IS 'The product.';
 COMMENT ON COLUMN order_lines.quantity IS 'How many units.';
 
+-- Shipped lines, by the day they left, partitioned by year.
+CREATE TABLE shipments (
+    order_id   uuid NOT NULL,
+    product_id uuid NOT NULL,
+    shipped_on date NOT NULL,
+    CONSTRAINT line FOREIGN KEY (product_id, order_id) REFERENCES order_lines (product_id, order_id)
+) PARTITION BY RANGE (shipped_on);
+CREATE TABLE shipments_2026 PARTITION OF shipments FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+CREATE INDEX ON shipments (order_id, product_id);
+COMMENT ON TABLE shipments IS 'A line of an order on its way.';
+COMMENT ON COLUMN shipments.order_id IS 'The order.';
+COMMENT ON COLUMN shipments.product_id IS 'The product.';
+COMMENT ON COLUMN shipments.shipped_on IS 'The day it left.';
+
 CREATE TABLE transfers (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     origin_id      bigint NOT NULL REFERENCES districts (id),
@@ -125,6 +140,6 @@ COMMENT ON COLUMN ledger.entries.amount IS 'How much.';
 -- What automations read: every table but the audit log and the payouts, and
 -- of the orders every column but the internal note. The ledger's table is
 -- granted, its schema is not.
-GRANT SELECT ON districts, customers, products, order_lines, transfers TO automations_reader;
+GRANT SELECT ON districts, customers, products, order_lines, shipments, transfers TO automations_reader;
 GRANT SELECT (id, customer_id, status, total, placed_at) ON orders TO automations_reader;
 GRANT SELECT ON ledger.entries TO automations_reader;

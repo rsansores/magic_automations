@@ -25,7 +25,9 @@ pub magic_automations::Error::Database(sqlx_core::error::Error)
 pub magic_automations::Error::DuplicateSubject
 pub magic_automations::Error::DuplicateSubject::name: alloc::string::String
 pub magic_automations::Error::DuplicateSubject::schemas: [alloc::string::String; 2]
+pub magic_automations::Error::NoSchemas
 pub magic_automations::Error::UnknownRole(alloc::string::String)
+pub magic_automations::Error::UnknownSchema(alloc::string::String)
 impl core::convert::From<sqlx_core::error::Error> for magic_automations::Error
 pub fn magic_automations::Error::from(sqlx_core::error::Error) -> Self
 impl core::error::Error for magic_automations::Error
@@ -73,6 +75,14 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::FieldType
 pub magic_automations::Finding::AuditedWithoutEvent
 pub magic_automations::Finding::AuditedWithoutEvent::schema: alloc::string::String
 pub magic_automations::Finding::AuditedWithoutEvent::table: alloc::string::String
+pub magic_automations::Finding::InvalidName
+pub magic_automations::Finding::InvalidName::name: alloc::string::String
+pub magic_automations::Finding::InvalidName::schema: alloc::string::String
+pub magic_automations::Finding::InvalidName::table: alloc::string::String
+pub magic_automations::Finding::NameTaken
+pub magic_automations::Finding::NameTaken::name: alloc::string::String
+pub magic_automations::Finding::NameTaken::schema: alloc::string::String
+pub magic_automations::Finding::NameTaken::table: alloc::string::String
 pub magic_automations::Finding::UndescribedColumn
 pub magic_automations::Finding::UndescribedColumn::column: alloc::string::String
 pub magic_automations::Finding::UndescribedColumn::schema: alloc::string::String
@@ -268,6 +278,7 @@ pub fn magic_automations::Subject::description(&self) -> core::option::Option<&s
 pub fn magic_automations::Subject::field(&self, &str) -> core::option::Option<&magic_automations::Field>
 pub fn magic_automations::Subject::fields(&self) -> &[magic_automations::Field]
 pub fn magic_automations::Subject::name(&self) -> &str
+pub fn magic_automations::Subject::primary_key(&self) -> core::option::Option<&[alloc::string::String]>
 pub fn magic_automations::Subject::relation(&self, &str) -> core::option::Option<&magic_automations::Relation>
 pub fn magic_automations::Subject::relations(&self) -> &[magic_automations::Relation]
 pub fn magic_automations::Subject::schema(&self) -> &str

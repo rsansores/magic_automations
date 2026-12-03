@@ -5,6 +5,12 @@ pub enum Error {
     /// The database refused a query, or could not be reached.
     #[error("database: {0}")]
     Database(#[from] sqlx::Error),
+    /// The catalogue was asked for no schema.
+    #[error("no schema to introspect")]
+    NoSchemas,
+    /// A schema the catalogue was asked for does not exist.
+    #[error("no schema is named {0}")]
+    UnknownSchema(String),
     /// No role has the name the catalogue was asked for.
     #[error("no role is named {0}")]
     UnknownRole(String),

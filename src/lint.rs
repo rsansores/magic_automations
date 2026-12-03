@@ -1,4 +1,4 @@
-use crate::model::{Cardinality, Table};
+use crate::model::Table;
 use crate::Catalog;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -9,9 +9,9 @@ use std::fmt;
 ///
 /// A table's triggers are on [`Table`], for a convention a trigger declares
 /// (an audit trigger, an outbox trigger). An event raised from code — a
-/// `magic_events` `emit` in the writing transaction — leaves no mark in the
-/// database: the application names those tables itself, as the
-/// `lint_schema` example does.
+/// `magic_events` `emit` in the writing transaction — names its type and
+/// subject, and nothing ties it to the table it is about: the application
+/// names those tables itself, as the `lint_schema` example does.
 pub trait Conventions {
     /// Whether changes to `table` are audited.
     fn is_audited(&self, table: &Table) -> bool;
@@ -34,8 +34,9 @@ pub enum Finding {
         /// The table.
         table: String,
     },
-    /// The table emits events and no subject reaches it — the role cannot
-    /// read it, so no condition can look at the row an event is about.
+    /// The table emits events and is no subject — the role cannot read it, or
+    /// its name is no name a fact path can say — so no condition can look at
+    /// the row an event is about.
     UnreachableEmitter {
         /// The table's schema.
         schema: String,
@@ -65,6 +66,29 @@ pub enum Finding {
         /// Its columns, in the key's order.
         columns: Vec<String>,
     },
+    /// A readable table, column or relation whose name a fact path cannot
+    /// say — a name is an ASCII letter or `_`, then letters, digits and `_`,
+    /// and none of the words CEL reserves (`in`, `null`, `package`…) — and
+    /// that the catalogue leaves out.
+    InvalidName {
+        /// The schema of its table.
+        schema: String,
+        /// Its table.
+        table: String,
+        /// The name.
+        name: String,
+    },
+    /// Two fields or relations of a subject share a name — a column and a
+    /// relation named after another column, or two relations — and the
+    /// catalogue leaves the relations out: no path could tell them apart.
+    NameTaken {
+        /// The subject's schema.
+        schema: String,
+        /// The subject.
+        table: String,
+        /// The name they share.
+        name: String,
+    },
 }
 
 impl Finding {
@@ -72,7 +96,9 @@ impl Finding {
     /// `audited-without-event:<schema>.<table>`,
     /// `unreachable-emitter:<schema>.<table>`,
     /// `undescribed-column:<schema>.<table>.<column>`,
-    /// `unindexed-foreign-key:<schema>.<table>.<constraint>`.
+    /// `unindexed-foreign-key:<schema>.<table>.<constraint>`,
+    /// `invalid-name:<schema>.<table>.<name>`,
+    /// `name-taken:<schema>.<table>.<name>`.
     pub fn key(&self) -> String {
         match self {
             Finding::AuditedWithoutEvent { schema, table } => {
@@ -94,6 +120,20 @@ impl Finding {
                 constraint,
                 ..
             } => format!("unindexed-foreign-key:{schema}.{table}.{constraint}"),
+            Finding::InvalidName {
+                schema,
+                table,
+                name,
+            } => {
+                format!("invalid-name:{schema}.{table}.{name}")
+            }
+            Finding::NameTaken {
+                schema,
+                table,
+                name,
+            } => {
+                format!("name-taken:{schema}.{table}.{name}")
+            }
         }
     }
 }
@@ -105,10 +145,7 @@ impl fmt::Display for Finding {
                 write!(f, "{schema}.{table} is audited and emits no event")
             }
             Finding::UnreachableEmitter { schema, table } => {
-                write!(
-                    f,
-                    "{schema}.{table} emits events and the role cannot read it"
-                )
+                write!(f, "{schema}.{table} emits events and is no subject")
             }
             Finding::UndescribedColumn {
                 schema,
@@ -126,6 +163,24 @@ impl fmt::Display for Finding {
                 f,
                 "{schema}.{table}.{constraint} ({}) has no index that leads with its columns",
                 columns.join(", ")
+            ),
+            Finding::InvalidName {
+                schema,
+                table,
+                name,
+            } => {
+                write!(
+                    f,
+                    "{schema}.{table}: `{name}` is no name a fact path can say"
+                )
+            }
+            Finding::NameTaken {
+                schema,
+                table,
+                name,
+            } => write!(
+                f,
+                "{schema}.{table}: `{name}` names more than one field or relation"
             ),
         }
     }
@@ -145,6 +200,7 @@ impl fmt::Display for Finding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     findings: Vec<Finding>,
+    accepted: Vec<Finding>,
     stale: Vec<String>,
 }
 
@@ -161,15 +217,21 @@ impl Report {
     }
 
     /// Takes off the findings whose [`key`](Finding::key) is one of `keys`;
-    /// a key that names none is [`stale`](Report::stale).
+    /// a key that names no finding of the lint, accepted or not, is
+    /// [`stale`](Report::stale).
     pub fn accept<I, S>(mut self, keys: I) -> Report
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
         let keys: BTreeSet<String> = keys.into_iter().map(|k| k.as_ref().to_owned()).collect();
-        let found: BTreeSet<String> = self.findings.iter().map(Finding::key).collect();
-        self.findings.retain(|f| !keys.contains(&f.key()));
+        let (accepted, kept) = self
+            .findings
+            .into_iter()
+            .partition(|f| keys.contains(&f.key()));
+        self.findings = kept;
+        self.accepted.extend::<Vec<Finding>>(accepted);
+        let found: BTreeSet<String> = self.accepted.iter().map(Finding::key).collect();
         self.stale
             .extend(keys.into_iter().filter(|k| !found.contains(k)));
         self.stale.sort();
@@ -211,12 +273,14 @@ impl Catalog {
     ///   subject;
     /// - [`Finding::UndescribedColumn`]: a field of a subject with no
     ///   comment;
-    /// - [`Finding::UnindexedForeignKey`]: a relation between subjects whose
-    ///   key no index of its table leads with.
+    /// - [`Finding::UnindexedForeignKey`]: a key between subjects no index
+    ///   of its table leads with;
+    /// - [`Finding::InvalidName`] and [`Finding::NameTaken`]: what the
+    ///   catalogue left out for its name.
     ///
     /// Reads nothing: what it lints is what the catalogue read.
     pub fn lint(&self, conventions: &dyn Conventions) -> Report {
-        let mut findings = Vec::new();
+        let mut findings = self.findings.clone();
         for t in &self.tables {
             let (schema, table) = (t.schema.clone(), t.name.clone());
             let emits = conventions.emits(t);
@@ -226,32 +290,14 @@ impl Catalog {
                     table: table.clone(),
                 });
             }
-            if emits && !t.readable {
+            if emits && !t.subject {
                 findings.push(Finding::UnreachableEmitter { schema, table });
-            }
-        }
-        for s in &self.subjects {
-            for f in s.fields.iter().filter(|f| f.description.is_none()) {
-                findings.push(Finding::UndescribedColumn {
-                    schema: s.schema.clone(),
-                    table: s.name.clone(),
-                    column: f.name.clone(),
-                });
-            }
-            for r in &s.relations {
-                if r.cardinality == Cardinality::ManyToOne && !r.indexed {
-                    findings.push(Finding::UnindexedForeignKey {
-                        schema: s.schema.clone(),
-                        table: s.name.clone(),
-                        constraint: r.constraint.clone(),
-                        columns: r.columns.clone(),
-                    });
-                }
             }
         }
         findings.sort();
         Report {
             findings,
+            accepted: Vec::new(),
             stale: Vec::new(),
         }
     }
@@ -312,6 +358,8 @@ mod tests {
             .accept(["audited-without-event:public.customers"]);
         assert!(accepted.is_clean());
         accepted.assert_clean();
+        let again = accepted.accept(["audited-without-event:public.customers"]);
+        assert!(again.is_clean(), "{again}");
 
         let stale = report.accept([
             "audited-without-event:public.customers",
