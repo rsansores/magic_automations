@@ -53,6 +53,7 @@ mod interval;
 #[cfg(feature = "jetstream")]
 pub mod jetstream;
 mod jobs;
+mod lease;
 mod log;
 mod rules;
 mod run;

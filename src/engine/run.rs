@@ -7,15 +7,17 @@ use super::jobs::{self, Firing};
 use super::log::{self, key_text, Place};
 use super::template::{self, Bindings};
 use super::{
-    check, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey, Guard, Guards,
-    Invalid, Origin, Question, Rule, RuleId, RunId, RunOutcome, Trigger,
+    check, lease, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey, Failure,
+    Guard, Guards, Invalid, Origin, Question, Rule, RuleId, RunId, RunOutcome, Trigger,
 };
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
 
 /// The rows a run is about.
@@ -49,17 +51,6 @@ impl Stop {
 /// The lock class of a rule's firings, so that two processes deciding for
 /// one rule decide one after the other ("AU").
 const FIRING_LOCK: i32 = 0x4155;
-
-/// How long a sweep holds its rule once it took it, or decided a row: a
-/// sweep whose process stopped frees its rule after it. By the database's
-/// clock, which every process shares.
-const SWEEP_LEASE: Duration = Duration::from_secs(10 * 60);
-
-/// What takes a rule's sweep lease for the run `$2`, `$3` seconds long.
-const LEASE: &str = "sweep_run = $2, sweep_until = clock_timestamp() + make_interval(secs => $3)";
-
-/// Whether no sweep holds the rule.
-const LEASE_FREE: &str = "(sweep_until IS NULL OR sweep_until < clock_timestamp())";
 
 /// The guard that holds a row back, if any: the rule fired for it `last`,
 /// and `in_last_hour` times for every row in the hour before `now`.
@@ -279,16 +270,7 @@ impl Engine {
             return Err(Error::Inactive(rule.id));
         }
         let run = self.new_run().await?;
-        let leased = sqlx::query(&format!(
-            "UPDATE magic_automations.rules SET {LEASE} WHERE id = $1 AND {LEASE_FREE}"
-        ))
-        .bind(rule.id.0)
-        .bind(run.0)
-        .bind(SWEEP_LEASE.as_secs_f64())
-        .execute(self.pool())
-        .await?
-        .rows_affected();
-        if leased == 0 {
+        if !lease::take(&mut *self.pool().acquire().await?, rule.id, run).await? {
             return Err(Error::Sweeping(rule.id));
         }
         let tick = self.now();
@@ -344,21 +326,17 @@ impl Engine {
             // The tick and the rule's sweep lease at once: a tick whose
             // rule another sweep holds stays due.
             let run = next_run(&mut conn).await?;
-            let claimed = sqlx::query(&format!(
-                "UPDATE magic_automations.rules SET next_tick = $4, {LEASE} \
-                 WHERE id = $1 AND active AND version = $5 AND next_tick <= $6 AND {LEASE_FREE}"
-            ))
-            .bind(id)
-            .bind(run.0)
-            .bind(SWEEP_LEASE.as_secs_f64())
-            .bind(clamped(next))
-            .bind(rule.version)
-            .bind(clamped(now))
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
+            let claimed = lease::take_tick(
+                &mut conn,
+                rule.id,
+                run,
+                rule.version,
+                clamped(next),
+                clamped(now),
+            )
+            .await?;
             drop(conn);
-            let Some(tick) = tick.filter(|_| claimed > 0) else {
+            let Some(tick) = tick.filter(|_| claimed) else {
                 continue;
             };
             match self
@@ -408,7 +386,9 @@ impl Engine {
     }
 
     /// One run of `rule`, of id `run`: a sweep's holds its rule's sweep
-    /// lease, which it releases as it ends.
+    /// lease. The run is a task of its own from its first entry to its last
+    /// and its lease's release, so that a caller that stops waiting for it
+    /// does not cut it short.
     async fn go(
         &self,
         rule: &Rule,
@@ -417,63 +397,87 @@ impl Engine {
         rows: Rows,
         stop: &Stop,
     ) -> Result<RunId, Error> {
+        let (engine, rule, stop) = (self.clone(), rule.clone(), stop.clone());
+        tokio::spawn(async move { engine.whole_run(&rule, run, cause, rows, &stop).await })
+            .await
+            .unwrap_or_else(|e| Err(Error::Failure(Failure::transient(format!("the run {e}")))))
+    }
+
+    /// The run `go` spawns: logged from what set it off to how it ended,
+    /// its lease released, on every path.
+    async fn whole_run(
+        &self,
+        rule: &Rule,
+        run: RunId,
+        cause: Cause,
+        rows: Rows,
+        stop: &Stop,
+    ) -> Result<RunId, Error> {
         let now = self.now();
-        let mut conn = self.pool().acquire().await?;
-        let place = Place {
-            run,
-            rule: rule.id,
-            version: rule.version,
-            subject: None,
-        };
-        log::write(&mut conn, now, place, &Entry::Triggered { by: cause }).await?;
-        drop(conn);
+        let place = place_of(run, rule, None);
+        let decided = Arc::new(Decided::default());
+        let triggered = async {
+            let mut conn = self.pool().acquire().await?;
+            log::write(&mut conn, now, place, &Entry::Triggered { by: cause }).await
+        }
+        .await;
         // Decided apart, so that a run that panics still frees its rule and
         // says how it ended.
-        let decision = tokio::spawn({
-            let (engine, rule, rows, stop) =
-                (self.clone(), rule.clone(), rows.clone(), stop.clone());
-            async move {
-                let mut decided = Decided::default();
-                let outcome = engine
-                    .decide(&rule, run, &rows, now, &stop, &mut decided)
-                    .await;
-                (outcome, decided)
+        let decision = match triggered {
+            Ok(()) => {
+                let (engine, rule, rows, stop, decided) = (
+                    self.clone(),
+                    rule.clone(),
+                    rows.clone(),
+                    stop.clone(),
+                    Arc::clone(&decided),
+                );
+                tokio::spawn(
+                    async move { engine.decide(&rule, run, &rows, now, &stop, &decided).await },
+                )
+                .await
             }
-        })
-        .await;
-        let (outcome, failed, decided) = match decision {
-            Ok((Ok(outcome), mut decided)) => {
-                let failed = decided.failure.take().map(Error::Failure);
-                (outcome, failed, decided)
-            }
-            Ok((Err(e), decided)) => {
+            Err(e) => Ok(Err(e.into())),
+        };
+        let (outcome, mut failed) = match decision {
+            Ok(Ok(outcome)) => (outcome, decided.failure().map(Error::Failure)),
+            Ok(Err(e)) => {
                 let reason = e.to_string();
-                let failed = worth_retrying(&e).then_some(e);
-                (RunOutcome::Failed { reason }, failed, decided)
+                (
+                    RunOutcome::Failed { reason },
+                    worth_retrying(&e).then_some(e),
+                )
             }
             Err(e) => {
-                tracing::error!(rule = %rule.id, %run, "automations: a run panicked: {e}");
-                let reason = format!("it panicked: {e}");
-                (RunOutcome::Failed { reason }, None, Decided::default())
+                let reason = if e.is_panic() {
+                    tracing::error!(rule = %rule.id, %run, "automations: a run panicked: {e}");
+                    "it panicked".to_owned()
+                } else {
+                    "it was cancelled".to_owned()
+                };
+                // What fired does not fire again: the run is worth handing
+                // again for what it had not decided.
+                let failure = Failure::transient(format!("the run {reason}"));
+                (RunOutcome::Failed { reason }, Some(Error::Failure(failure)))
             }
         };
-        let mut conn = self.pool().acquire().await?;
-        if matches!(rows, Rows::Sweep { .. }) {
-            sqlx::query(
-                "UPDATE magic_automations.rules SET sweep_run = NULL, sweep_until = NULL \
-                 WHERE id = $1 AND sweep_run = $2",
-            )
-            .bind(rule.id.0)
-            .bind(run.0)
-            .execute(&mut *conn)
-            .await?;
+        let ended = async {
+            let mut conn = self.pool().acquire().await?;
+            if matches!(rows, Rows::Sweep { .. }) {
+                lease::release(&mut conn, rule.id, run).await?;
+            }
+            let finished = Entry::Finished {
+                evaluated: decided.evaluated.load(Ordering::Relaxed),
+                fired: decided.fired.load(Ordering::Relaxed),
+                outcome,
+            };
+            log::write(&mut conn, self.now(), place, &finished).await
         }
-        let finished = Entry::Finished {
-            evaluated: decided.evaluated,
-            fired: decided.fired,
-            outcome,
-        };
-        log::write(&mut conn, self.now(), place, &finished).await?;
+        .await;
+        if let Err(e) = ended {
+            tracing::warn!(rule = %rule.id, %run, "automations: a run's end could not be recorded — its lease runs out by itself: {e}");
+            failed.get_or_insert(e.into());
+        }
         failed.map_or(Ok(run), Err)
     }
 
@@ -485,7 +489,7 @@ impl Engine {
         rows: &Rows,
         now: SystemTime,
         stop: &Stop,
-        decided: &mut Decided,
+        decided: &Decided,
     ) -> Result<RunOutcome, Error> {
         if rule.halted || self.is_halted().await? {
             return Ok(RunOutcome::Halted);
@@ -502,7 +506,7 @@ impl Engine {
                     match read.iter().find(|r| same_key(r.key(), key)) {
                         Some(row) if row.holds() => holding.push(row.clone()),
                         found => {
-                            decided.evaluated += 1;
+                            decided.evaluated.fetch_add(1, Ordering::Relaxed);
                             let entry = Entry::Evaluated {
                                 holds: false,
                                 facts: found.map(facts_of).unwrap_or_default(),
@@ -521,6 +525,10 @@ impl Engine {
                     .read(rule, definition, condition, &Scope::All, now)
                     .await?;
                 let mut tx = self.pool().begin().await?;
+                // Applied only while the rule is still this sweep's.
+                if !lease::fence(&mut tx, rule.id, run).await? {
+                    return Ok(RunOutcome::LeaseLost);
+                }
                 let entered = transitions(&mut tx, rule, read).await?;
                 tx.commit().await?;
                 (entered, format!("sweep:{}", crate::value::rfc3339(*tick)))
@@ -529,17 +537,21 @@ impl Engine {
         let sweep = matches!(rows, Rows::Sweep { .. });
 
         let mut outcome = RunOutcome::Completed;
+        let mut renewed = Instant::now();
         for row in &candidates {
             if stop.requested() {
                 outcome = RunOutcome::Stopped;
                 break;
             }
-            if sweep && !self.renew(rule.id, run).await? {
-                outcome = RunOutcome::LeaseLost;
-                break;
+            if sweep && renewed.elapsed() > lease::LEASE / 4 {
+                if !lease::renew(&mut *self.pool().acquire().await?, rule.id, run).await? {
+                    outcome = RunOutcome::LeaseLost;
+                    break;
+                }
+                renewed = Instant::now();
             }
             let subject = key_text(row.key());
-            decided.evaluated += 1;
+            decided.evaluated.fetch_add(1, Ordering::Relaxed);
             let evaluated = Entry::Evaluated {
                 holds: true,
                 facts: facts_of(row),
@@ -556,7 +568,7 @@ impl Engine {
             if definition
                 .guards
                 .max_per_run
-                .is_some_and(|most| decided.fired >= u64::from(most))
+                .is_some_and(|most| decided.fired.load(Ordering::Relaxed) >= u64::from(most))
             {
                 outcome = RunOutcome::LimitReached;
                 break;
@@ -601,14 +613,16 @@ impl Engine {
                     }
                     Err(failure) => {
                         if failure.is_transient() {
-                            decided.failure.get_or_insert(failure);
+                            decided.fail(failure);
                         }
                         continue;
                     }
                 }
             }
             match self.fire(definition, firing, &bindings, sweep).await? {
-                Fate::Fired => decided.fired += 1,
+                Fate::Fired => {
+                    decided.fired.fetch_add(1, Ordering::Relaxed);
+                }
                 Fate::Passed => {}
                 Fate::Stopped(stopped) => {
                     outcome = stopped;
@@ -617,22 +631,6 @@ impl Engine {
             }
         }
         Ok(outcome)
-    }
-
-    /// Renews `run`'s lease of its rule's sweeps: whether it still held it.
-    async fn renew(&self, rule: RuleId, run: RunId) -> Result<bool, Error> {
-        let renewed = sqlx::query(
-            "UPDATE magic_automations.rules \
-             SET sweep_until = clock_timestamp() + make_interval(secs => $3) \
-             WHERE id = $1 AND sweep_run = $2",
-        )
-        .bind(rule.0)
-        .bind(run.0)
-        .bind(SWEEP_LEASE.as_secs_f64())
-        .execute(self.pool())
-        .await?
-        .rows_affected();
-        Ok(renewed > 0)
     }
 
     /// The AI condition's decision of a row in a window: asked once, and the
@@ -765,9 +763,10 @@ impl Engine {
             .execute(&mut *tx)
             .await?;
         let now = self.now();
-        let state: Option<(bool, bool, i32, bool)> = sqlx::query_as(
+        type State = (bool, bool, i32, bool, Option<i64>);
+        let state: Option<State> = sqlx::query_as(
             "SELECT active, halted, version, \
-                    (SELECT halted FROM magic_automations.engine WHERE id = 1) \
+                    (SELECT halted FROM magic_automations.engine WHERE id = 1), sweep_run \
              FROM magic_automations.rules WHERE id = $1 FOR SHARE",
         )
         .bind(firing.rule.0)
@@ -775,9 +774,13 @@ impl Engine {
         .await?;
         let stopped = match state {
             None => Some(RunOutcome::Deactivated),
-            Some((_, halted, _, all)) if halted || all => Some(RunOutcome::Halted),
+            Some((_, halted, _, all, _)) if halted || all => Some(RunOutcome::Halted),
             Some((false, ..)) => Some(RunOutcome::Deactivated),
-            Some((_, _, version, _)) if version != firing.version => Some(RunOutcome::Superseded),
+            Some((_, _, version, ..)) if version != firing.version => Some(RunOutcome::Superseded),
+            // A sweep fires only while the rule is still its own.
+            Some((.., holder)) if sweep && holder != Some(firing.run.0) => {
+                Some(RunOutcome::LeaseLost)
+            }
             Some(_) => None,
         };
         if let Some(stopped) = stopped {
@@ -967,12 +970,31 @@ fn place_of<'a>(run: RunId, rule: &Rule, subject: Option<&'a str>) -> Place<'a> 
     }
 }
 
-/// What a run decided, as it goes.
+/// What a run decided, as it goes: kept apart from the task that decides,
+/// so that a run that panics still says what it did.
 #[derive(Default)]
 struct Decided {
-    evaluated: u64,
-    fired: u64,
-    failure: Option<super::Failure>,
+    evaluated: AtomicU64,
+    fired: AtomicU64,
+    failure: Mutex<Option<Failure>>,
+}
+
+impl Decided {
+    /// Records the first failure worth handing the run again for.
+    fn fail(&self, failure: Failure) {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(failure);
+    }
+
+    /// The failure recorded, if any.
+    fn failure(&self) -> Option<Failure> {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// The facts a row read, as the log keeps them.

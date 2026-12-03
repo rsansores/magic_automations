@@ -32,6 +32,7 @@ CREATE TABLE magic_automations.rules (
     -- clock: one sweep of a rule runs at a time, start to end.
     sweep_run    bigint,
     sweep_until  timestamptz,
+    CHECK ((sweep_run IS NULL) = (sweep_until IS NULL)),
     created_at   timestamptz NOT NULL,
     UNIQUE (owner, name)
 );

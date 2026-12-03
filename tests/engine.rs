@@ -2418,3 +2418,95 @@ async fn an_engine_runs_on_a_pool_of_one(pool: PgPool) {
     while engine.work().await.unwrap() > 0 {}
     assert_eq!(shop.notices.sorted(), ["Ann is overdue", "Bob paid"]);
 }
+
+/// A sweep whose lease ran out while it read applies nothing of its read:
+/// the sweep that took the rule meanwhile decides.
+#[sqlx::test]
+async fn a_sweep_that_lost_its_lease_applies_nothing(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let slow = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .session(Slow(Arc::clone(&release)))
+    .build();
+    let behind = tokio::spawn({
+        let slow = slow.clone();
+        async move { slow.sweep(rule.id).await }
+    });
+    swept(&shop.pool, rule.id).await;
+    shop.owes("Ann", 1).await;
+    // Its lease runs out; another sweep takes the rule and fires Ann.
+    sqlx::query(
+        "UPDATE magic_automations.rules SET sweep_until = clock_timestamp() - interval '1 second'",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(outcome(&shop.engine.log(run).await.unwrap()).1, 1);
+    release.notify_one();
+    let stale = behind.await.unwrap().unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(stale).await.unwrap()),
+        (0, 0, RunOutcome::LeaseLost)
+    );
+    shop.clock.advance(Duration::from_secs(60));
+    shop.engine.sweep(rule.id).await.unwrap();
+    let fired: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.fired")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(fired, 1, "Ann's one stay fires once");
+}
+
+/// A sweep whose rule another sweep took while it asked the AI fires no
+/// more.
+#[sqlx::test]
+async fn a_sweep_fires_only_while_it_holds_its_rule(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5)),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    *shop.oracle.meanwhile.lock().unwrap() = Some((
+        pool,
+        "UPDATE magic_automations.rules SET sweep_run = 0".to_owned(),
+    ));
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (1, 0, RunOutcome::LeaseLost)
+    );
+}
+
+/// A run that panics is handed back as worth running again, says what it
+/// decided, and frees what it held.
+#[sqlx::test]
+async fn a_run_that_panics_is_worth_handing_again(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(&shop, "Paid", paid()).await;
+    let panicking = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .session(Panics(Arc::new(std::sync::atomic::AtomicBool::new(true))))
+    .build();
+    let event = Event::new("a", "customer.paid.v1", json!({"id": 1}));
+    match panicking.handle(&event).await {
+        Err(Error::Failure(failure)) => assert!(failure.is_transient()),
+        other => panic!("{other:?}"),
+    }
+    let log = shop.engine.rule_log(rule.id, None, 10).await.unwrap();
+    assert!(matches!(
+        outcome(&log).2,
+        RunOutcome::Failed { reason } if reason == "it panicked"
+    ));
+    let run = panicking.handle(&event).await.unwrap()[0];
+    assert_eq!(outcome(&shop.engine.log(run).await.unwrap()).1, 1);
+}
