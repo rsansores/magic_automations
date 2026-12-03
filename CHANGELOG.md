@@ -6,7 +6,7 @@ The first release: the catalogue, fact paths and the schema linter.
 
 - **The catalogue.** `Catalog::introspect` (the schema `public`) and
   `Catalog::introspect_in` (the schemas given) read, for a role, in one
-  snapshot: every ordinary and partitioned table (`Table`, with its
+  read-only transaction: every ordinary and partitioned table (`Table`, with its
   comment and its triggers), partitions and an extension's tables left
   out; the subjects among them, the tables the role can read (`Subject`,
   with its primary key);

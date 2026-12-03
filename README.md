@@ -112,8 +112,7 @@ column or relation named otherwise is left out of the catalogue, and the
 linter says so.
 
 A relation's name comes from its own foreign key alone, so a change
-elsewhere in the schema never renames it — fact paths stored in
-automations keep working as the schema grows:
+elsewhere in the schema never renames it:
 
 - many-to-one: its column without `_id` (`customer_id` → `customer`), or
   its constraint's name when the key is not one such column (name a
@@ -125,7 +124,9 @@ automations keep working as the schema grows:
 
 A relation whose name a field or another relation of its subject has too
 — a column `customer` beside `customer_id` — is left out rather than
-renamed, and the linter reports it.
+renamed, and the linter reports it. So a column added, or granted, under a
+relation's name takes the relation away from the paths that walk it, and
+the lint of the schema says so before they break.
 
 ## The linter
 

@@ -14,8 +14,8 @@
 //! A fact path names a field from a subject, through relations
 //! (`customer.district.name` from an order); [`Catalog::resolve`] resolves
 //! it to a [`Fact`], or refuses it naming the segment that is not there. A
-//! relation is named after its own key alone ([`Relation`]), so a path
-//! stays valid as the schema grows.
+//! relation is named after its own key alone ([`Relation`]), so no change
+//! elsewhere in the schema renames it.
 //! [`Catalog::lint`] reports what keeps the schema from serving its
 //! automations, as a [`Report`] a test asserts clean.
 //!

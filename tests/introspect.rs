@@ -213,7 +213,9 @@ async fn a_primary_key_is_its_columns_when_the_role_reads_them_all(pool: PgPool)
     shop(&pool).await;
     sqlx::raw_sql(
         "CREATE TABLE notes (a int, b int, body text, PRIMARY KEY (b, a));
-         GRANT SELECT (a, body) ON notes TO automations_reader;",
+         GRANT SELECT (a, body) ON notes TO automations_reader;
+         CREATE TABLE pairs (a int, b int, PRIMARY KEY (b, a));
+         GRANT SELECT ON pairs TO automations_reader;",
     )
     .execute(&pool)
     .await
@@ -233,6 +235,7 @@ async fn a_primary_key_is_its_columns_when_the_role_reads_them_all(pool: PgPool)
     );
     assert_eq!(key("shipments"), None);
     assert_eq!(key("notes"), None);
+    assert_eq!(key("pairs"), Some(vec!["b".to_owned(), "a".to_owned()]));
 }
 
 #[sqlx::test(migrations = false)]
@@ -404,14 +407,16 @@ async fn only_an_index_that_leads_with_the_key_supports_it(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    let unindexed = "unindexed-foreign-key:public.order_lines.order_lines_product_id_fkey";
     let report = Catalog::introspect(&pool, ROLE).await.unwrap().lint(&Shop);
-    assert!(
-        report
-            .findings()
-            .iter()
-            .any(|f| f.key()
-                == "unindexed-foreign-key:public.order_lines.order_lines_product_id_fkey")
-    );
+    assert!(report.findings().iter().any(|f| f.key() == unindexed));
+
+    sqlx::query("CREATE INDEX ON order_lines USING hash (product_id)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let report = Catalog::introspect(&pool, ROLE).await.unwrap().lint(&Shop);
+    assert!(report.findings().iter().all(|f| f.key() != unindexed));
 }
 
 #[sqlx::test(migrations = false)]
