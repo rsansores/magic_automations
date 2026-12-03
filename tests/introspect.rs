@@ -1,7 +1,9 @@
 //! The catalogue of `examples/schema.sql`, read from a database of its own
 //! that `#[sqlx::test]` makes from `DATABASE_URL`.
 
-use magic_automations::{Cardinality, Catalog, Conventions, Error, FieldType, Finding, Table};
+use magic_automations::{
+    Cardinality, Catalog, Conventions, Error, FieldType, Finding, RlsBypass, Table,
+};
 use sqlx::PgPool;
 
 const ROLE: &str = "automations_reader";
@@ -307,6 +309,65 @@ async fn an_unknown_role_is_refused(pool: PgPool) {
         .await
         .unwrap_err();
     assert!(matches!(err, Error::UnknownRole(ref r) if r == "no_such_role_anywhere"));
+}
+
+/// A role of the whole server with `attributes`, made once.
+async fn role(pool: &PgPool, name: &str, attributes: &str) {
+    sqlx::raw_sql(&format!(
+        "DO $$ BEGIN
+             CREATE ROLE {name} NOLOGIN {attributes};
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+         END $$"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_role_that_bypasses_row_level_security_is_refused(pool: PgPool) {
+    shop(&pool).await;
+    role(&pool, "automations_superuser", "SUPERUSER").await;
+    role(&pool, "automations_bypass", "BYPASSRLS").await;
+    role(&pool, "automations_both", "SUPERUSER BYPASSRLS").await;
+    for (name, why) in [
+        ("automations_superuser", RlsBypass::Superuser),
+        ("automations_bypass", RlsBypass::BypassRls),
+        ("automations_both", RlsBypass::Superuser),
+    ] {
+        let err = Catalog::introspect(&pool, name).await.unwrap_err();
+        assert!(
+            matches!(err, Error::BypassesRowSecurity { ref role, reason } if role == name && reason == why),
+            "{name}: {err}"
+        );
+        let err = Catalog::introspect_in(&pool, name, &["public"])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::BypassesRowSecurity { .. }), "{err}");
+    }
+    assert_eq!(
+        Catalog::introspect(&pool, "automations_bypass")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "`automations_bypass` bypasses row-level security (BYPASSRLS), \
+         and automations read only as a role it holds"
+    );
+}
+
+/// Whatever the pool's own role, the role the catalogue is for is what is
+/// checked.
+#[sqlx::test(migrations = false)]
+async fn an_ordinary_role_is_accepted(pool: PgPool) {
+    shop(&pool).await;
+    let (superuser, bypassrls): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1")
+            .bind(ROLE)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!superuser && !bypassrls);
+    assert_eq!(Catalog::introspect(&pool, ROLE).await.unwrap().role(), ROLE);
 }
 
 #[sqlx::test(migrations = false)]

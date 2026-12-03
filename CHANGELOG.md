@@ -5,7 +5,18 @@
 The engine, in the new module `engine`: rules kept as data, run on
 events, sweeps and demand, with guards, durable jobs, a run log and
 backtests. What the catalogue reads and what the linter finds are
-unchanged; the facts' API is unchanged but for documentation.
+unchanged; the facts' API is unchanged but for documentation and the
+refusal below.
+
+- **Breaking: no read past row-level security.** `Catalog::introspect` and
+  `Catalog::introspect_in` refuse a role that is a superuser or has
+  `BYPASSRLS` — `Error::BypassesRowSecurity`, naming the role and the
+  reason (`RlsBypass`) — where 0.2 read its catalogue and documented the
+  risk. The engine refuses to read a rule's facts when its `Session` leaves
+  the transaction as such a role (`current_user`), for events, sweeps,
+  runs, follow-ups and backtests alike; such a run fails and is not worth
+  retrying. A table's owner, which bypasses row-level security on a table
+  that does not force it, is not checked.
 
 - **Rules and versions.** A rule (`Definition`: a subject, a `Trigger`, a
   CEL condition, an `AiCondition`, `Guards`, `Action`s, a time zone) is

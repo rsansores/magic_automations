@@ -172,6 +172,12 @@ impl Engine {
             .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
         let mut tx = self.pool().begin().await?;
         self.0.session.begin(&mut tx, rule).await?;
+        let (role, superuser, bypassrls): (String, bool, bool) = sqlx::query_as(
+            "SELECT rolname::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        crate::error::holds_row_security(&role, superuser, bypassrls)?;
         if past.is_some() {
             sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
                 .bind(crate::value::rfc3339(at.now()))
@@ -964,7 +970,7 @@ fn worth_retrying(error: &Error) -> bool {
             .is_some_and(|code| code.starts_with("22") || code.starts_with("42"))
     };
     match error {
-        Error::Invalid(_) => false,
+        Error::Invalid(_) | Error::Facts(crate::Error::BypassesRowSecurity { .. }) => false,
         Error::Database(sqlx::Error::Database(e))
         | Error::Facts(crate::Error::Database(sqlx::Error::Database(e))) => !refused(e.as_ref()),
         _ => true,

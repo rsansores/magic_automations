@@ -88,6 +88,13 @@ pub struct Origin {
 /// with before the read — the role it reads as, so that the grants and
 /// row-level security of that role decide what it sees, and whatever the
 /// role's policies read (`set_config`).
+///
+/// The role it leaves the transaction in (`current_user`, which row-level
+/// security applies to) must be one that security holds: a read as a
+/// superuser or a role with `BYPASSRLS` is refused,
+/// [`Error::Facts`](super::Error::Facts) of
+/// [`crate::Error::BypassesRowSecurity`], and the run fails without
+/// reading. A session that sets no role reads as the pool's own.
 #[async_trait]
 pub trait Session: Send + Sync {
     /// Sets up `conn`, in a transaction, to read `rule`'s facts.

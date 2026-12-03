@@ -1,4 +1,5 @@
 use crate::catalog::{build, Raw, RawColumn, RawForeignKey, RawTable, RawTrigger};
+use crate::error::holds_row_security;
 use crate::model::FieldType;
 use crate::{Catalog, Error};
 use sqlx::PgPool;
@@ -174,17 +175,19 @@ impl Catalog {
     /// every role does.
     ///
     /// Which rows of a subject an automation sees is row-level security's to
-    /// decide, and it decides nothing for a role that bypasses it: a
-    /// superuser, a role with `BYPASSRLS`, or the tables' owner where
-    /// security is not forced on it (`FORCE ROW LEVEL SECURITY`). The
-    /// catalogue is read all the same; making `role` one that row-level
-    /// security holds is the application's part.
+    /// decide — the boundary between tenants — so `role` must be one it
+    /// holds: a superuser or a role with `BYPASSRLS` is refused. The
+    /// tables' owner bypasses it too, where security is not forced on them
+    /// (`FORCE ROW LEVEL SECURITY`); that is not checked, and keeping
+    /// `role` from owning what it reads is the application's part.
     ///
     /// # Errors
     ///
     /// [`Error::NoSchemas`] when `schemas` is empty, and
     /// [`Error::UnknownSchema`] when one of them does not exist;
     /// [`Error::UnknownRole`] when no role is named `role`;
+    /// [`Error::BypassesRowSecurity`] when it is a superuser or has
+    /// `BYPASSRLS`;
     /// [`Error::DuplicateSubject`] when it can read two tables of one name
     /// in two of the schemas; [`Error::Database`] when a query fails.
     pub async fn introspect_in(
@@ -201,14 +204,14 @@ impl Catalog {
             .execute(&mut *tx)
             .await?;
 
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
+        let attributes: Option<(bool, bool)> =
+            sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1")
                 .bind(role)
-                .fetch_one(&mut *tx)
+                .fetch_optional(&mut *tx)
                 .await?;
-        if !exists {
-            return Err(Error::UnknownRole(role.to_owned()));
-        }
+        let (superuser, bypassrls) =
+            attributes.ok_or_else(|| Error::UnknownRole(role.to_owned()))?;
+        holds_row_security(role, superuser, bypassrls)?;
         let missing: Option<String> = sqlx::query_scalar(
             "SELECT s FROM unnest($1::text[]) s
               WHERE NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = s)
