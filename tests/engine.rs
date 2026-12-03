@@ -1723,6 +1723,13 @@ async fn the_ai_is_asked_once_of_a_row_in_a_window(pool: PgPool) {
     shop.engine.handle(&other).await.unwrap();
     shop.engine.handle(&other).await.unwrap();
     assert_eq!(shop.oracle.asked(), 2);
+
+    // Pruned — two decisions and a firing; its notice has not run — a
+    // decision is forgotten.
+    shop.clock.advance(Duration::from_secs(60));
+    assert_eq!(shop.engine.prune(shop.clock.now()).await.unwrap(), 3);
+    shop.engine.handle(&event).await.unwrap();
+    assert_eq!(shop.oracle.asked(), 3);
 }
 
 /// A run that is deciding when its rule is deactivated, or edited, fires
