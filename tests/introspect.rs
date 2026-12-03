@@ -12,15 +12,7 @@ const ROLE: &str = "automations_reader";
 /// every test's database shares it: made once, by whichever test gets there
 /// first.
 async fn shop(pool: &PgPool) {
-    sqlx::raw_sql(
-        "DO $$ BEGIN
-             CREATE ROLE automations_reader NOLOGIN;
-         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
-         END $$",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    role(pool, ROLE, "").await;
     sqlx::raw_sql(include_str!("../examples/schema.sql"))
         .execute(pool)
         .await
@@ -355,18 +347,23 @@ async fn a_role_that_bypasses_row_level_security_is_refused(pool: PgPool) {
     );
 }
 
-/// Whatever the pool's own role, the role the catalogue is for is what is
-/// checked.
+/// The role the catalogue is for is what is checked, not the pool's own: a
+/// superuser's pool builds the catalogue of a role row-level security holds.
 #[sqlx::test(migrations = false)]
-async fn an_ordinary_role_is_accepted(pool: PgPool) {
+async fn an_ordinary_role_is_accepted_through_a_superusers_pool(pool: PgPool) {
     shop(&pool).await;
-    let (superuser, bypassrls): (bool, bool) =
-        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1")
-            .bind(ROLE)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(!superuser && !bypassrls);
+    let attributes = |name: Option<&'static str>| {
+        sqlx::query_as::<_, (bool, bool)>(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = COALESCE($1, current_user)",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+    };
+    assert!(
+        attributes(None).await.unwrap().0,
+        "the suite's user is a superuser"
+    );
+    assert_eq!(attributes(Some(ROLE)).await.unwrap(), (false, false));
     assert_eq!(Catalog::introspect(&pool, ROLE).await.unwrap().role(), ROLE);
 }
 

@@ -100,6 +100,7 @@ mod lint;
 mod model;
 mod path;
 mod query;
+mod role;
 mod sql;
 mod value;
 mod window;

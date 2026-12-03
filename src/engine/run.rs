@@ -172,12 +172,7 @@ impl Engine {
             .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
         let mut tx = self.pool().begin().await?;
         self.0.session.begin(&mut tx, rule).await?;
-        let (role, superuser, bypassrls): (String, bool, bool) = sqlx::query_as(
-            "SELECT rolname::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        crate::error::holds_row_security(&role, superuser, bypassrls)?;
+        crate::role::holds_row_security(&mut tx, None).await?;
         if past.is_some() {
             sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
                 .bind(crate::value::rfc3339(at.now()))
@@ -962,8 +957,9 @@ async fn gate(
 
 /// Whether a run that failed so may succeed if run again: not a rule that
 /// no longer checks, nor a statement the database refuses for what it says
-/// — a key not of its column's type, a grant the role lacks — which fail
-/// the same however often they run.
+/// — a key not of its column's type, a grant the role lacks — nor a read
+/// refused for a role that bypasses row-level security, which fail the
+/// same however often they run.
 fn worth_retrying(error: &Error) -> bool {
     let refused = |e: &dyn sqlx::error::DatabaseError| {
         e.code()

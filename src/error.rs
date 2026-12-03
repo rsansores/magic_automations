@@ -70,22 +70,3 @@ impl std::fmt::Display for RlsBypass {
         })
     }
 }
-
-/// Refuses `role` when it is a superuser or has `BYPASSRLS`.
-pub(crate) fn holds_row_security(
-    role: &str,
-    superuser: bool,
-    bypassrls: bool,
-) -> Result<(), Error> {
-    let reason = if superuser {
-        RlsBypass::Superuser
-    } else if bypassrls {
-        RlsBypass::BypassRls
-    } else {
-        return Ok(());
-    };
-    Err(Error::BypassesRowSecurity {
-        role: role.to_owned(),
-        reason,
-    })
-}

@@ -12,9 +12,9 @@ role `automations_reader`, which the first test to run creates (`NOLOGIN`,
 neither superuser nor `BYPASSRLS`, owner of nothing it reads) and every
 later run reuses. The tests of the refusal of a role that bypasses
 row-level security make `automations_superuser`, `automations_bypass` and
-`automations_both` alike, which only a superuser may. `tests/facts.rs` adds rows of its own, and
-checks that what the database computes of a condition holds of the rows
-memory would have it hold of. `tests/engine.rs` runs the engine, the
+`automations_both` alike, which only a superuser may. `tests/facts.rs`
+adds rows of its own, and checks that what the database computes of a
+condition holds of the rows memory would have it hold of. `tests/engine.rs` runs the engine, the
 application played by recorders; `tests/jetstream.rs` (the `jetstream`
 feature) relays events through
 [magic_events](https://github.com/rsansores/magic_events) to streams of its

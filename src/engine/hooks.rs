@@ -347,6 +347,11 @@ pub trait History: Send + Sync {
     /// of it, and its table is read as it is now
     /// ([`Backtest::as_of`](super::Backtest::as_of) says so). A backtest
     /// reads every subject so, joins and aggregations too.
+    ///
+    /// It runs as the session's role, which the engine checks; what it
+    /// reads is not. A history table needs the policies of its live table,
+    /// and a view over one `security_invoker`, or a backtest reads rows
+    /// the role's policies hide.
     fn table_at(&self, subject: &Subject) -> Option<String>;
 
     /// The events of `types` from `from` up to `to`, in order, each with its

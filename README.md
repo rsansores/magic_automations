@@ -486,17 +486,22 @@ With `History::table_at`, rows are read as they were at each moment.
 ## Security
 
 Row-level security is the boundary between one tenant's rows and
-another's, and automations never read past it:
+another's. The crate refuses to read as a role that bypasses it — a
+superuser or a role with `BYPASSRLS` — wherever it sets up the read; what
+it does not set up, the application keeps behind that boundary:
 
-- `Catalog::introspect` refuses a role that bypasses it —
-  `Error::BypassesRowSecurity`, naming the role and why
-  (`RlsBypass::Superuser`, `RlsBypass::BypassRls`). The pool it reads
-  through only reads the system catalogues, and may be any role.
+- `Catalog::introspect` refuses such a role — `Error::BypassesRowSecurity`,
+  naming the role and why (`RlsBypass::Superuser`, `RlsBypass::BypassRls`).
+  The pool it reads through only reads the system catalogues, and may be
+  any role.
 - The engine reads a rule's facts as its `Session` leaves the transaction —
   the role row-level security applies to is `current_user`, whatever the
   connection logged in as — and refuses the read, before it runs, when that
-  role is a superuser or has `BYPASSRLS`. Every read of the engine is one of
-  those: events, sweeps, runs on demand, follow-ups and backtests.
+  role is such a role. Every read of the engine is one of those: events,
+  sweeps, runs on demand, follow-ups and backtests.
+- The engine checks the role, not what a `History::table_at` reads: a
+  history table needs the policies of its live table, and a view over one
+  `security_invoker`.
 - A table's owner bypasses row-level security on it too, unless the table
   says `FORCE ROW LEVEL SECURITY`. That is not checked: make the
   automations' role own nothing it reads, or force security on what it

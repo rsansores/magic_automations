@@ -1,6 +1,6 @@
 use crate::catalog::{build, Raw, RawColumn, RawForeignKey, RawTable, RawTrigger};
-use crate::error::holds_row_security;
 use crate::model::FieldType;
+use crate::role::holds_row_security;
 use crate::{Catalog, Error};
 use sqlx::PgPool;
 
@@ -204,14 +204,7 @@ impl Catalog {
             .execute(&mut *tx)
             .await?;
 
-        let attributes: Option<(bool, bool)> =
-            sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1")
-                .bind(role)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let (superuser, bypassrls) =
-            attributes.ok_or_else(|| Error::UnknownRole(role.to_owned()))?;
-        holds_row_security(role, superuser, bypassrls)?;
+        holds_row_security(&mut tx, Some(role)).await?;
         let missing: Option<String> = sqlx::query_scalar(
             "SELECT s FROM unnest($1::text[]) s
               WHERE NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = s)
