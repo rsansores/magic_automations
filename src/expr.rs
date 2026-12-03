@@ -112,7 +112,8 @@ pub enum Cause {
     #[error("a condition is a bool, and this is {0}")]
     NotACondition(String),
     /// A part that holds no fact cannot be evaluated: `duration('3x')`,
-    /// `1 / 0`.
+    /// `1 / 0` — or is a string constant holding a NUL character, which no
+    /// text the database holds is.
     #[error("{0}")]
     Invalid(String),
     /// `now` is the moment of the read, and the subject the condition is

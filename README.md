@@ -5,8 +5,9 @@ database itself.
 
 An automation is a trigger, a condition and an action: when an event says a
 row changed, if a condition over facts holds, do something. This crate is
-the facts. It reads them from the schema the application already has —
-nothing is declared twice:
+the facts, and the engine that runs automations over them. It reads the
+facts from the schema the application already has — nothing is declared
+twice:
 
 - **A subject is a table the automations' role can read.** `SELECT` on the
   table or on some of its columns, and `USAGE` on its schema. What the role
@@ -31,10 +32,18 @@ nothing is declared twice:
   that no subject reaches, a column without a comment, a foreign key without
   an index — and a name a fact path cannot say. It runs as a test of the
   application's own suite.
+- **The engine** runs rules kept as data, each edit a version: on events
+  (NATS JetStream, with the `jetstream` feature), on sweeps that fire when a
+  condition becomes true of a row, and on demand; it asks the AI only about
+  the rows the condition holds of, applies guards, runs each action as a
+  durable job that never runs twice, logs every run, and tests a rule
+  against the past. The AI, the application's writes, its notices and its
+  documents come through traits; messages through
+  [magic_channels](https://github.com/rsansores/magic_channels).
 
 ```toml
 [dependencies]
-magic_automations = "0.1"
+magic_automations = "0.3"
 ```
 
 ## The catalogue
@@ -349,6 +358,131 @@ aggregation runs over, is row-level security's to decide: run it in a
 transaction as the automations' role. A role that bypasses it reads every
 row.
 
+## The engine
+
+The engine runs rules over the facts. Its tables are in the schema
+`magic_automations`: `engine::install` makes them, or a migration of the
+application runs `engine::migration(n)` for each step. Where TimescaleDB is
+installed, the run log is a hypertable kept 12 months and compressed; the
+crate never needs it.
+
+A rule is a `Definition`, kept as JSON: a subject, a trigger, a condition,
+an optional question to the AI, guards, actions and a time zone. Saving one
+checks it against the facts — the condition, every `{{fact}}` its actions
+use, the operations it writes — and editing one saves a version: each run
+logs the version that ran.
+
+```rust,no_run
+use magic_automations::engine::{
+    self, Action, Channel, Content, Definition, Engine, Guards, Interval, QuietHours, Trigger,
+};
+use magic_automations::{Catalog, Facts};
+
+async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    engine::install(&pool).await?;
+    let facts = Facts::new(Catalog::introspect(&pool, "automations_reader").await?);
+    let engine = Engine::builder(pool, facts).build();
+
+    let overdue = Definition::new("customers", Trigger::Sweep { schedule: "daily 09:00".parse()? })
+        .condition("days_overdue > 0")
+        .guards(
+            Guards::default()
+                .cooldown(Interval::days(7))
+                .max_per_run(500)
+                .quiet_hours(QuietHours { from: "21:00".parse()?, to: "08:00".parse()? }),
+        )
+        .action(Action::Send {
+            channel: Channel::WhatsApp,
+            to: "{{phone}}".into(),
+            content: Content::Text { subject: None, text: "{{name}}, your account is overdue.".into() },
+        })
+        .action(Action::FollowUp {
+            after: Interval::days(3),
+            recheck: None,
+            then: vec![Action::Notify {
+                audience: "collections".into(),
+                title: "{{name}} still owes".into(),
+                body: "{{days_overdue}} days overdue".into(),
+            }],
+        })
+        .time_zone("America/Mexico_City");
+    let rule = engine.create("acme", "Overdue accounts", overdue, Some("ann")).await?;
+    engine.activate(rule.id).await?;
+
+    let running = engine.start().await?;
+    // …
+    running.stop().await;
+    Ok(())
+}
+```
+
+### Triggers
+
+| Trigger | Runs | Fires for |
+|---|---|---|
+| `Event { types, key }` | each event of those types, handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
+| `Sweep { schedule }` | at each tick: `every 15m`, `daily 09:00 18:30`, in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it |
+| `Manual` | only when asked | — |
+
+Any active rule runs when asked, too: `Engine::run(rule, keys, request,
+by)`, once per request id.
+
+With the `jetstream` feature, `engine::jetstream::Listener` hands the
+engine the events of a stream — the CloudEvents a
+[magic_events](https://github.com/rsansores/magic_events) relay publishes —
+through a stream of its own that sources it: interest retention, so a
+message stays until the engine has handled it, and a `max_age`. An event the
+engine failed on comes again; what fired for it does not fire again.
+
+### Evaluation
+
+For each row a trigger names, the engine reads the facts the rule uses in
+one statement, as its `Session` sets the transaction up — the role, and
+whatever its row-level security reads — so a rule sees what its identity
+may. The condition decides; for the rows it holds of, and only those, the
+AI condition (`AiCondition`: a question, the facts the AI is told, the
+fields it extracts, a least confidence) asks the application's `Ai`, whose
+yes or no, confidence, fields and cost are logged. Then the guards: a
+cooldown per row, a most per hour and a most per run (the rows of a sweep
+they defer fire at the next one), and quiet hours, during which a message
+waits rather than goes. One sweep of a rule runs at a time, start to end
+(another is refused, `Error::Sweeping`, and a due tick waits for it), and
+a row is decided under its rule's lock, so an entry fires once; a rule
+deactivated or edited while it runs fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
+every rule's: nothing fires and no job runs until it is off.
+
+### Actions
+
+| Action | Does | What runs after it has |
+|---|---|---|
+| `Notify` | a notice, by the application's `Notifier` | — |
+| `Send` | a message through `magic_channels`, by the owner's `Channels` | — |
+| `Execute` | a write of the application, by its `ActionExecutor` | — |
+| `Document` | a document, by its `Documents` | `{{document.name}}`, `{{document.url}}` |
+| `Ask` | a question to the `Ai` | `{{ai.answer}}` |
+| `FollowUp` | waits, then reads the row again | runs only if the condition still holds |
+| `Approval` | asks people (`Engine::approve`, `Engine::reject`) | runs once approved; expires unanswered |
+
+Each action of a firing is a job, its idempotency key the rule's version,
+the row, the window (the event, the sweep's tick, the request) and its
+place in the rule: it runs once. A job that fails for a while
+(`Failure::transient`, a provider's 5xx or 429) runs again after a growing
+wait, as often as allowed; one that fails for good — a refusal, a timeout,
+which may have sent — is dead at once, and runs again only by
+`Engine::retry`. A job whose process stopped while it ran is dead, never
+run twice. A new version cancels the follow-ups and approvals that wait;
+deactivating a rule cancels every job it has not run.
+
+### The log and the backtest
+
+`Engine::log(run)` reads what a run did, entry by entry: what set it off,
+the facts read and whether the condition held, the AI's answer and cost,
+the guard that held a row back, what fired, and what became of each job.
+`Engine::backtest(rule, from, to)` runs a rule over a past period as its
+trigger would have — each tick of a sweep, each event the application's
+`History` has — and returns the rows it would have fired for, doing nothing.
+With `History::table_at`, rows are read as they were at each moment.
+
 ## Examples
 
 - [`examples/facts.rs`](examples/facts.rs): prints the catalogue a role
@@ -370,9 +504,9 @@ DATABASE_URL=postgres:///shop cargo run --example sweep -- "spent_30d > 100.0"
 
 ## Requirements
 
-PostgreSQL 14 or later, [sqlx](https://docs.rs/sqlx) 0.8, and Rust 1.86 or
-later. Introspection reads only the system catalogues, which every role
-can.
+PostgreSQL 14 or later, [sqlx](https://docs.rs/sqlx) 0.8, and Rust 1.88 or
+later; NATS 2.10 or later with JetStream for the `jetstream` feature.
+Introspection reads only the system catalogues, which every role can.
 
 ## License
 

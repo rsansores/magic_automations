@@ -1,0 +1,1043 @@
+//! The jobs of a rule's actions: durable, retried with a growing wait when
+//! they fail for a while, dead when they fail for good, and never run twice
+//! — a job whose run was interrupted is given up rather than run again.
+
+use super::log::{self, key_of, Place};
+use super::run::sends;
+use super::template::{self, Bindings};
+use super::{
+    time, Action, Channel, Content, Definition, Document, DocumentRequest, Engine, Entry, Error,
+    Execution, Failure, JobId, Notice, Origin, Outcome, Question, RuleId, RunId,
+};
+use crate::value::clamped;
+use crate::Value;
+use chrono::{DateTime, Utc};
+use magic_channels::{Body, Message, Template};
+use sqlx::types::Json;
+use sqlx::PgConnection;
+use std::time::{Duration, SystemTime};
+
+/// Where a job is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JobState {
+    /// It runs once its time comes.
+    Pending,
+    /// It is running.
+    Running,
+    /// It asked for an approval, and waits for the answer.
+    Waiting,
+    /// It ran, or its approval was answered or expired.
+    Done,
+    /// It failed for good, or as often as it may: it runs again only when
+    /// retried by hand ([`Engine::retry`]).
+    Dead,
+    /// It will not run: its rule was deactivated, or a new version came.
+    Cancelled,
+}
+
+impl JobState {
+    fn as_str(self) -> &'static str {
+        match self {
+            JobState::Pending => "pending",
+            JobState::Running => "running",
+            JobState::Waiting => "waiting",
+            JobState::Done => "done",
+            JobState::Dead => "dead",
+            JobState::Cancelled => "cancelled",
+        }
+    }
+
+    fn of(text: &str) -> Option<JobState> {
+        Some(match text {
+            "pending" => JobState::Pending,
+            "running" => JobState::Running,
+            "waiting" => JobState::Waiting,
+            "done" => JobState::Done,
+            "dead" => JobState::Dead,
+            "cancelled" => JobState::Cancelled,
+            _ => return None,
+        })
+    }
+}
+
+/// One action of one firing.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Job {
+    /// Its id.
+    pub id: JobId,
+    /// The rule.
+    pub rule: RuleId,
+    /// The version that fired it.
+    pub version: i32,
+    /// The run that fired it.
+    pub run: RunId,
+    /// The row, by its primary key.
+    pub key: Vec<Value>,
+    /// The firing's window: with the rule, the version, the row and the
+    /// step, what makes it run once.
+    pub window: String,
+    /// Its place in the rule: `0`, and `0.1` for the second action of what
+    /// the first runs after.
+    pub step: String,
+    /// The action.
+    pub action: Action,
+    /// Where it is in its life.
+    pub state: JobState,
+    /// How many times it ran.
+    pub attempts: i32,
+    /// When it runs, or when its approval expires.
+    pub run_at: SystemTime,
+    /// Why it failed last, if it did.
+    pub error: Option<String>,
+}
+
+/// One firing, whose actions become jobs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Firing<'a> {
+    pub(crate) rule: RuleId,
+    pub(crate) version: i32,
+    pub(crate) subject: &'a str,
+    pub(crate) window: &'a str,
+    pub(crate) run: RunId,
+}
+
+/// Which jobs of a rule a cancellation takes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Cancel {
+    /// The follow-ups and approvals that wait.
+    Waiting,
+    /// Every job that has not run.
+    All,
+}
+
+/// Where the jobs of some actions go: their firing, the action they run
+/// after if any, what their text is filled with, and whether they are made
+/// cancelled, and why.
+#[derive(Clone, Copy)]
+pub(crate) struct Enqueue<'a> {
+    pub(crate) definition: &'a Definition,
+    pub(crate) firing: Firing<'a>,
+    pub(crate) parent: Option<&'a str>,
+    pub(crate) bindings: &'a Bindings,
+    pub(crate) now: SystemTime,
+    pub(crate) cancelled: Option<&'a str>,
+}
+
+/// Makes `actions` jobs, each once: a follow-up runs when its wait is over
+/// and a message when the rule's quiet hours are; a job made cancelled is
+/// logged so. The jobs made, in order; none for an action that was a job
+/// already.
+pub(crate) async fn enqueue(
+    conn: &mut PgConnection,
+    to: Enqueue<'_>,
+    actions: &[Action],
+) -> Result<Vec<JobId>, sqlx::Error> {
+    let Enqueue {
+        definition,
+        firing,
+        parent,
+        bindings,
+        now,
+        cancelled,
+    } = to;
+    let quiet = match &definition.guards.quiet_hours {
+        Some(quiet) if cancelled.is_none() && sends(actions) => {
+            time::quiet_until(conn, quiet, &definition.time_zone, now).await?
+        }
+        _ => None,
+    };
+    let place = Place {
+        run: firing.run,
+        rule: firing.rule,
+        version: firing.version,
+        subject: Some(firing.subject),
+    };
+    let mut jobs = Vec::new();
+    for (i, action) in actions.iter().enumerate() {
+        let step = parent.map_or_else(|| i.to_string(), |p| format!("{p}.{i}"));
+        let run_at = match action {
+            Action::FollowUp { after, .. } => now + after.duration(),
+            Action::Send { .. } => quiet.unwrap_or(now),
+            _ => now,
+        };
+        let id: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO magic_automations.jobs \
+                 (rule_id, version, subject, window_key, step, run, kind, action, variables, \
+                  state, run_at, created_at, finished_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
+                     CASE WHEN $12 THEN 'cancelled' ELSE 'pending' END, $10, $11, \
+                     CASE WHEN $12 THEN $11 END) \
+             ON CONFLICT DO NOTHING RETURNING id",
+        )
+        .bind(firing.rule.0)
+        .bind(firing.version)
+        .bind(firing.subject)
+        .bind(firing.window)
+        .bind(&step)
+        .bind(firing.run.0)
+        .bind(action.kind())
+        .bind(Json(action))
+        .bind(Json(bindings))
+        .bind(clamped(run_at))
+        .bind(clamped(now))
+        .bind(cancelled.is_some())
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(id) = id.map(JobId) else { continue };
+        if let Some(reason) = cancelled {
+            let entry = Entry::Action {
+                job: id,
+                step,
+                action: action.kind().to_owned(),
+                outcome: Outcome::Cancelled {
+                    reason: reason.to_owned(),
+                },
+            };
+            log::write(conn, now, place, &entry).await?;
+        } else if let (Action::Send { .. }, Some(until)) = (action, quiet) {
+            log::write(conn, now, place, &Entry::Quiet { job: id, until }).await?;
+        }
+        jobs.push(id);
+    }
+    Ok(jobs)
+}
+
+/// Makes what runs after `job` jobs: cancelled when the rule was
+/// deactivated meanwhile, as every job of it that had not run was.
+async fn then_runs(
+    conn: &mut PgConnection,
+    definition: &Definition,
+    job: &Claimed,
+    then: &[Action],
+    bindings: &Bindings,
+    now: SystemTime,
+) -> Result<(), sqlx::Error> {
+    let active: bool =
+        sqlx::query_scalar("SELECT active FROM magic_automations.rules WHERE id = $1 FOR SHARE")
+            .bind(job.rule.0)
+            .fetch_one(&mut *conn)
+            .await?;
+    let to = Enqueue {
+        definition,
+        firing: job.firing(),
+        parent: Some(&job.step),
+        bindings,
+        now,
+        cancelled: (!active).then_some("the rule was deactivated"),
+    };
+    enqueue(conn, to, then).await.map(drop)
+}
+
+/// The columns of a job as [`Claimed`] reads them, of `j`, its rule `r` and
+/// its version `v`.
+const CLAIMED: &str = "j.id, j.rule_id, j.version, j.run, j.subject, j.window_key, j.step, \
+     j.action, j.variables, j.attempts, r.owner, v.definition";
+
+type ClaimedRow = (
+    i64,
+    i64,
+    i32,
+    i64,
+    String,
+    String,
+    String,
+    Json<Action>,
+    Json<Bindings>,
+    i32,
+    String,
+    Json<Definition>,
+);
+
+/// A job, taken to run.
+#[derive(Debug, Clone)]
+struct Claimed {
+    id: JobId,
+    rule: RuleId,
+    version: i32,
+    run: RunId,
+    subject: String,
+    window: String,
+    step: String,
+    action: Action,
+    bindings: Bindings,
+    attempts: i32,
+    owner: String,
+    /// The version that fired it.
+    definition: Definition,
+}
+
+impl From<ClaimedRow> for Claimed {
+    fn from(row: ClaimedRow) -> Self {
+        let (
+            id,
+            rule,
+            version,
+            run,
+            subject,
+            window,
+            step,
+            action,
+            bindings,
+            attempts,
+            owner,
+            definition,
+        ) = row;
+        Claimed {
+            id: JobId(id),
+            rule: RuleId(rule),
+            version,
+            run: RunId(run),
+            subject,
+            window,
+            step,
+            action: action.0,
+            bindings: bindings.0,
+            attempts,
+            owner,
+            definition: definition.0,
+        }
+    }
+}
+
+impl Claimed {
+    fn place(&self) -> Place<'_> {
+        Place {
+            run: self.run,
+            rule: self.rule,
+            version: self.version,
+            subject: Some(&self.subject),
+        }
+    }
+
+    fn firing(&self) -> Firing<'_> {
+        Firing {
+            rule: self.rule,
+            version: self.version,
+            subject: &self.subject,
+            window: &self.window,
+            run: self.run,
+        }
+    }
+
+    fn origin(&self, subject: &str) -> Origin {
+        Origin {
+            rule: self.rule,
+            version: self.version,
+            owner: self.owner.clone(),
+            subject: subject.to_owned(),
+            key: key_of(&self.subject),
+            idempotency_key: format!(
+                "{}:{}:{}:{}:{}",
+                self.rule, self.version, self.subject, self.window, self.step
+            ),
+        }
+    }
+
+    fn entry(&self, outcome: Outcome) -> Entry {
+        Entry::Action {
+            job: self.id,
+            step: self.step.clone(),
+            action: self.action.kind().to_owned(),
+            outcome,
+        }
+    }
+}
+
+/// A job as its id, rule, version, run, subject, step and kind name it.
+type Named = (i64, i64, i32, i64, String, String, String);
+
+/// What a job that ran did.
+struct Ran {
+    outcome: Outcome,
+    /// What runs after it, and with what.
+    then: Option<(Vec<Action>, Bindings)>,
+    /// When it waits until, for an answer.
+    waits: Option<SystemTime>,
+}
+
+impl Ran {
+    fn done(result: Option<serde_json::Value>) -> Self {
+        Ran {
+            outcome: Outcome::Done { result, cost: None },
+            then: None,
+            waits: None,
+        }
+    }
+}
+
+/// Cancels the jobs of `rule` that `which` takes, logging each.
+pub(crate) async fn cancel(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    which: Cancel,
+    reason: &str,
+    now: SystemTime,
+) -> Result<(), sqlx::Error> {
+    let kinds = match which {
+        Cancel::Waiting => "AND kind IN ('follow_up', 'approval')",
+        Cancel::All => "",
+    };
+    let cancelled: Vec<(i64, i64, i32, String, String, String)> = sqlx::query_as(&format!(
+        "UPDATE magic_automations.jobs SET state = 'cancelled', finished_at = $2 \
+         WHERE rule_id = $1 AND state IN ('pending', 'waiting') {kinds} \
+         RETURNING id, run, version, subject, step, kind"
+    ))
+    .bind(rule.0)
+    .bind(clamped(now))
+    .fetch_all(&mut *conn)
+    .await?;
+    for (id, run, version, subject, step, kind) in cancelled {
+        let place = Place {
+            run: RunId(run),
+            rule,
+            version,
+            subject: Some(&subject),
+        };
+        let entry = Entry::Action {
+            job: JobId(id),
+            step,
+            action: kind,
+            outcome: Outcome::Cancelled {
+                reason: reason.to_owned(),
+            },
+        };
+        log::write(conn, now, place, &entry).await?;
+    }
+    Ok(())
+}
+
+impl Engine {
+    /// Runs the jobs that are due, a batch of them at once, and gives up the
+    /// approvals nobody answered in time and the jobs whose run was
+    /// interrupted. How many jobs it ran.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn work(&self) -> Result<usize, Error> {
+        let now = self.now();
+        self.give_up(now).await?;
+        let claimed: Vec<ClaimedRow> = sqlx::query_as(&format!(
+            "WITH due AS ( \
+                 SELECT j.id FROM magic_automations.jobs j \
+                 JOIN magic_automations.rules r ON r.id = j.rule_id \
+                 WHERE j.state = 'pending' AND j.run_at <= $1 AND NOT r.halted \
+                   AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
+                 ORDER BY j.run_at, j.id LIMIT $2 \
+                 FOR UPDATE OF j SKIP LOCKED) \
+             UPDATE magic_automations.jobs j \
+             SET state = 'running', attempts = j.attempts + 1, locked_until = $3 \
+             FROM due, magic_automations.rules r, magic_automations.versions v \
+             WHERE j.id = due.id AND r.id = j.rule_id \
+               AND v.rule_id = j.rule_id AND v.version = j.version \
+             RETURNING {CLAIMED}"
+        ))
+        .bind(clamped(now))
+        .bind(self.0.settings.batch)
+        // A minute past the lease, so that a job given up by its own
+        // timeout is not also given up as interrupted.
+        .bind(clamped(
+            now + self.0.settings.lease + Duration::from_secs(60),
+        ))
+        .fetch_all(self.pool())
+        .await?;
+        let count = claimed.len();
+        let mut running = tokio::task::JoinSet::new();
+        for job in claimed {
+            let engine = self.clone();
+            running.spawn(async move { engine.run_job(Claimed::from(job)).await });
+        }
+        let mut failed = None;
+        while let Some(done) = running.join_next().await {
+            match done {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    failed.get_or_insert(e);
+                }
+                Err(e) => tracing::error!("automations: a job's task failed: {e}"),
+            }
+        }
+        failed.map_or(Ok(count), Err)
+    }
+
+    /// Gives up the approvals that expired and the jobs whose lease ran out
+    /// while they ran: their process stopped, and whether they took effect
+    /// is not known.
+    async fn give_up(&self, now: SystemTime) -> Result<(), Error> {
+        let mut tx = self.pool().begin().await?;
+        let interrupted: Vec<Named> = sqlx::query_as(
+            "UPDATE magic_automations.jobs SET state = 'dead', finished_at = $1, \
+                 error = 'its run was interrupted: whether it took effect is not known' \
+             WHERE state = 'running' AND locked_until < $1 \
+             RETURNING id, rule_id, version, run, subject, step, kind",
+        )
+        .bind(clamped(now))
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, rule, version, run, subject, step, kind) in interrupted {
+            let outcome = Outcome::Dead {
+                reason: "its run was interrupted: whether it took effect is not known".to_owned(),
+            };
+            write_outcome(
+                &mut tx,
+                now,
+                (id, rule, version, run, subject, step, kind),
+                outcome,
+            )
+            .await?;
+        }
+        let expired: Vec<Named> = sqlx::query_as(
+            "UPDATE magic_automations.jobs SET state = 'done', finished_at = $1 \
+             WHERE state = 'waiting' AND run_at <= $1 \
+             RETURNING id, rule_id, version, run, subject, step, kind",
+        )
+        .bind(clamped(now))
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, rule, version, run, subject, step, kind) in expired {
+            write_outcome(
+                &mut tx,
+                now,
+                (id, rule, version, run, subject, step, kind),
+                Outcome::Expired,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Runs one job, and records what became of it.
+    async fn run_job(&self, job: Claimed) -> Result<(), Error> {
+        let definition = &job.definition;
+        let ran = match tokio::time::timeout(self.0.settings.lease, self.execute(&job, definition))
+            .await
+        {
+            Ok(ran) => ran,
+            Err(_) => Err(Failure::permanent(
+                "it ran longer than its lease: whether it took effect is not known",
+            )),
+        };
+        let now = self.now();
+        let mut tx = self.pool().begin().await?;
+        let (updated, outcome) = match ran {
+            Ok(ran) => {
+                let (state, run_at) = match ran.waits {
+                    Some(until) => ("waiting", until),
+                    None => ("done", now),
+                };
+                let updated = sqlx::query(
+                    "UPDATE magic_automations.jobs SET state = $2, run_at = $3, error = NULL, \
+                         finished_at = CASE WHEN $2 = 'done' THEN $4 END \
+                     WHERE id = $1 AND state = 'running'",
+                )
+                .bind(job.id.0)
+                .bind(state)
+                .bind(clamped(run_at))
+                .bind(clamped(now))
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                if updated > 0 {
+                    if let Some((then, bindings)) = &ran.then {
+                        then_runs(&mut tx, definition, &job, then, bindings, now).await?;
+                    }
+                }
+                (updated, ran.outcome)
+            }
+            Err(failure) if failure.is_transient() && job.attempts < self.0.settings.attempts => {
+                let mut at = now + self.backoff(job.attempts);
+                if let (Action::Send { .. }, Some(quiet)) =
+                    (&job.action, &definition.guards.quiet_hours)
+                {
+                    at = time::quiet_until(&mut tx, quiet, &definition.time_zone, at)
+                        .await?
+                        .unwrap_or(at);
+                }
+                let updated = sqlx::query(
+                    "UPDATE magic_automations.jobs SET state = 'pending', run_at = $2, error = $3 \
+                     WHERE id = $1 AND state = 'running'",
+                )
+                .bind(job.id.0)
+                .bind(clamped(at))
+                .bind(failure.reason())
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                let outcome = Outcome::Retrying {
+                    attempt: job.attempts,
+                    at,
+                    reason: failure.reason().to_owned(),
+                };
+                (updated, outcome)
+            }
+            Err(failure) => {
+                let updated = sqlx::query(
+                    "UPDATE magic_automations.jobs SET state = 'dead', error = $2, finished_at = $3 \
+                     WHERE id = $1 AND state = 'running'",
+                )
+                .bind(job.id.0)
+                .bind(failure.reason())
+                .bind(clamped(now))
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                let outcome = Outcome::Dead {
+                    reason: failure.reason().to_owned(),
+                };
+                (updated, outcome)
+            }
+        };
+        if updated == 0 {
+            // Given up meanwhile, as interrupted: that is what the log says.
+            tracing::warn!(job = %job.id, "automations: a job ended after it was given up: {outcome:?}");
+            return Ok(());
+        }
+        log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The wait before the retry after attempt `attempts`: the first retry's,
+    /// doubling, up to the longest.
+    fn backoff(&self, attempts: i32) -> Duration {
+        let settings = &self.0.settings;
+        let doublings = u32::try_from(attempts.saturating_sub(1))
+            .unwrap_or(0)
+            .min(20);
+        settings
+            .first_retry
+            .saturating_mul(1 << doublings)
+            .min(settings.longest_retry)
+    }
+
+    /// Does what `job` says.
+    async fn execute(&self, job: &Claimed, definition: &Definition) -> Result<Ran, Failure> {
+        let variables = job.bindings.variables();
+        let fill = |text: &str| template::fill(text, &variables).map_err(Failure::permanent);
+        let origin = job.origin(&definition.subject);
+        let missing = |what: &str| Failure::permanent(format!("the engine has no {what}"));
+        match &job.action {
+            Action::Notify {
+                audience,
+                title,
+                body,
+            } => {
+                let notifier = self
+                    .0
+                    .notifier
+                    .as_ref()
+                    .ok_or_else(|| missing("notifier"))?;
+                let notice = Notice {
+                    origin,
+                    audience: fill(audience)?,
+                    title: fill(title)?,
+                    body: fill(body)?,
+                    approval: None,
+                };
+                notifier.notify(&notice).await?;
+                Ok(Ran::done(None))
+            }
+            Action::Send {
+                channel,
+                to,
+                content,
+            } => {
+                let message = match content {
+                    Content::Template {
+                        name,
+                        language,
+                        variables,
+                    } => {
+                        let mut template =
+                            Template::new(name).uses(variables.iter().map(|v| v.name.clone()));
+                        if let Some(language) = language {
+                            template = template.language(language);
+                        }
+                        let mut message = Message::new(fill(to)?, template);
+                        for v in variables {
+                            message = message.with(v.name.clone(), fill(&v.value)?);
+                        }
+                        message
+                    }
+                    Content::Text { subject, text } => {
+                        let mut body = Body::text(fill(text)?);
+                        if let Some(subject) = subject {
+                            body = body.subject(fill(subject)?);
+                        }
+                        Message::new(fill(to)?, body)
+                    }
+                };
+                let channels = &self.0.channels;
+                match channel {
+                    Channel::Email => channels.mailer(&job.owner).await?.send(&message).await?,
+                    Channel::WhatsApp => {
+                        channels.whatsapp(&job.owner).await?.send(&message).await?
+                    }
+                    Channel::Chat => channels.chat(&job.owner).await?.post(&message).await?,
+                }
+                Ok(Ran::done(None))
+            }
+            Action::Execute { operation, input } => {
+                let executor = self
+                    .0
+                    .executor
+                    .as_ref()
+                    .ok_or_else(|| missing("action executor"))?;
+                let execution = Execution {
+                    origin,
+                    operation: operation.clone(),
+                    input: template::fill_json(input, &variables).map_err(Failure::permanent)?,
+                };
+                let result = executor.execute(&execution).await?;
+                Ok(Ran::done(Some(result)))
+            }
+            Action::Document { kind, then } => {
+                let documents = self
+                    .0
+                    .documents
+                    .as_ref()
+                    .ok_or_else(|| missing("documents"))?;
+                let request = DocumentRequest {
+                    origin,
+                    kind: kind.clone(),
+                };
+                let Document { name, url } = documents.generate(&request).await?;
+                let bindings = job
+                    .bindings
+                    .clone()
+                    .with("document.name", name.clone())
+                    .with("document.url", url.clone());
+                Ok(Ran {
+                    outcome: Outcome::Done {
+                        result: Some(serde_json::json!({"name": name, "url": url})),
+                        cost: None,
+                    },
+                    then: Some((then.clone(), bindings)),
+                    waits: None,
+                })
+            }
+            Action::Ask {
+                question,
+                facts,
+                then,
+            } => {
+                let ai = self.0.ai.as_ref().ok_or_else(|| missing("AI"))?;
+                let question = Question {
+                    origin,
+                    question: fill(question)?,
+                    facts: job.bindings.values(facts),
+                    fields: Vec::new(),
+                };
+                let reply = ai.answer(&question).await?;
+                let bindings = job.bindings.clone().with("ai.answer", reply.text.clone());
+                Ok(Ran {
+                    outcome: Outcome::Done {
+                        result: Some(serde_json::Value::String(reply.text)),
+                        cost: Some(reply.cost),
+                    },
+                    then: Some((then.clone(), bindings)),
+                    waits: None,
+                })
+            }
+            Action::FollowUp { recheck, then, .. } => {
+                let rule = self
+                    .rule(job.rule)
+                    .await
+                    .map_err(|e| Failure::transient(e.to_string()))?;
+                let condition = recheck.as_deref().or(definition.condition.as_deref());
+                let key = key_of(&job.subject);
+                let rows = self
+                    .read(
+                        &rule,
+                        definition,
+                        condition,
+                        &crate::Scope::Keys(vec![key]),
+                        self.now(),
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        Error::Invalid(invalid) => Failure::permanent(invalid.to_string()),
+                        other => Failure::transient(other.to_string()),
+                    })?;
+                match rows.first().filter(|r| r.holds()) {
+                    Some(row) => {
+                        let mut bindings = Bindings::of(row.facts());
+                        bindings.context.clone_from(&job.bindings.context);
+                        Ok(Ran {
+                            outcome: Outcome::StillHolds,
+                            then: Some((then.clone(), bindings)),
+                            waits: None,
+                        })
+                    }
+                    None => Ok(Ran {
+                        outcome: Outcome::NoLongerHolds,
+                        then: None,
+                        waits: None,
+                    }),
+                }
+            }
+            Action::Approval {
+                audience,
+                title,
+                message,
+                expires,
+                ..
+            } => {
+                let notifier = self
+                    .0
+                    .notifier
+                    .as_ref()
+                    .ok_or_else(|| missing("notifier"))?;
+                let notice = Notice {
+                    origin,
+                    audience: fill(audience)?,
+                    title: fill(title)?,
+                    body: fill(message)?,
+                    approval: Some(job.id),
+                };
+                notifier.notify(&notice).await?;
+                let until = self.now() + expires.duration();
+                Ok(Ran {
+                    outcome: Outcome::Asked { until },
+                    then: None,
+                    waits: Some(until),
+                })
+            }
+        }
+    }
+
+    /// Approves the approval `job` waits for: what it approves runs. `by`
+    /// is who approved, as the application names them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Job`] when the job is no approval that waits.
+    pub async fn approve(&self, job: JobId, by: &str) -> Result<(), Error> {
+        self.answer(job, by, true).await
+    }
+
+    /// Refuses the approval `job` waits for: what it approves does not run.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Job`] when the job is no approval that waits.
+    pub async fn reject(&self, job: JobId, by: &str) -> Result<(), Error> {
+        self.answer(job, by, false).await
+    }
+
+    async fn answer(&self, job: JobId, by: &str, approved: bool) -> Result<(), Error> {
+        let now = self.now();
+        let mut tx = self.pool().begin().await?;
+        let row: Option<ClaimedRow> = sqlx::query_as(&format!(
+            "UPDATE magic_automations.jobs j SET state = 'done', finished_at = $2 \
+             FROM magic_automations.rules r, magic_automations.versions v \
+             WHERE j.id = $1 AND j.state = 'waiting' AND j.kind = 'approval' AND r.id = j.rule_id \
+               AND v.rule_id = j.rule_id AND v.version = j.version \
+             RETURNING {CLAIMED}"
+        ))
+        .bind(job.0)
+        .bind(clamped(now))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let job = Claimed::from(row.ok_or(Error::Job(job, "answered"))?);
+        let by = by.to_owned();
+        let outcome = if approved {
+            Outcome::Approved { by }
+        } else {
+            Outcome::Rejected { by }
+        };
+        log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
+        if approved {
+            then_runs(
+                &mut tx,
+                &job.definition,
+                &job,
+                job.action.then(),
+                &job.bindings,
+                now,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Runs a dead job again, now: by hand, once its cause is fixed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Job`] when the job is not dead.
+    pub async fn retry(&self, job: JobId) -> Result<(), Error> {
+        let now = self.now();
+        let mut tx = self.pool().begin().await?;
+        let dead: Option<(Json<Action>, Json<Definition>)> = sqlx::query_as(
+            "SELECT j.action, v.definition FROM magic_automations.jobs j \
+             JOIN magic_automations.versions v ON v.rule_id = j.rule_id AND v.version = j.version \
+             WHERE j.id = $1 AND j.state = 'dead' FOR UPDATE OF j",
+        )
+        .bind(job.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (action, definition) = dead.ok_or(Error::Job(job, "retried"))?;
+        let at = match (action.0, &definition.0.guards.quiet_hours) {
+            (Action::Send { .. }, Some(quiet)) => {
+                time::quiet_until(&mut tx, quiet, &definition.0.time_zone, now)
+                    .await?
+                    .unwrap_or(now)
+            }
+            _ => now,
+        };
+        let row: Named = sqlx::query_as(
+            "UPDATE magic_automations.jobs SET state = 'pending', run_at = $2, error = NULL, \
+                 finished_at = NULL, attempts = 0 \
+             WHERE id = $1 \
+             RETURNING id, rule_id, version, run, subject, step, kind",
+        )
+        .bind(job.0)
+        .bind(clamped(at))
+        .fetch_one(&mut *tx)
+        .await?;
+        let outcome = Outcome::Retrying {
+            attempt: 0,
+            at,
+            reason: "retried by hand".to_owned(),
+        };
+        write_outcome(&mut tx, now, row, outcome).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Deletes what the engine keeps of the firings before `before` — and
+    /// of the AI's decisions — and the jobs that ran or were cancelled
+    /// before it, not the dead, nor the log: how many rows. A firing kept
+    /// is what stops a repetition from running its actions again, and what
+    /// the cooldown and the most per hour count, so `before` is further
+    /// back than the longest cooldown and than an event is kept to be
+    /// delivered again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn prune(&self, before: SystemTime) -> Result<u64, Error> {
+        let mut tx = self.pool().begin().await?;
+        let jobs = sqlx::query(
+            "DELETE FROM magic_automations.jobs \
+             WHERE state IN ('done', 'cancelled') AND finished_at < $1",
+        )
+        .bind(clamped(before))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let fired = sqlx::query("DELETE FROM magic_automations.fired WHERE at < $1")
+            .bind(clamped(before))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let decisions = sqlx::query("DELETE FROM magic_automations.decisions WHERE at < $1")
+            .bind(clamped(before))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(jobs + fired + decisions)
+    }
+
+    /// The jobs of `rule` in `state` — every state when none — the latest
+    /// first, `limit` of them at most: with [`JobState::Dead`], the dead
+    /// letters.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn jobs(
+        &self,
+        rule: RuleId,
+        state: Option<JobState>,
+        limit: u32,
+    ) -> Result<Vec<Job>, Error> {
+        type Row = (
+            i64,
+            i32,
+            i64,
+            String,
+            String,
+            String,
+            Json<Action>,
+            String,
+            i32,
+            DateTime<Utc>,
+            Option<String>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT id, version, run, subject, window_key, step, action, state, attempts, run_at, \
+                    error \
+             FROM magic_automations.jobs \
+             WHERE rule_id = $1 AND ($2::text IS NULL OR state = $2) \
+             ORDER BY id DESC LIMIT $3",
+        )
+        .bind(rule.0)
+        .bind(state.map(JobState::as_str))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let (
+                    id,
+                    version,
+                    run,
+                    subject,
+                    window,
+                    step,
+                    action,
+                    state,
+                    attempts,
+                    run_at,
+                    error,
+                ) = row;
+                let state = JobState::of(&state).ok_or_else(|| {
+                    Error::Schema(format!("job {id} is in a state no build knows: `{state}`"))
+                })?;
+                Ok(Job {
+                    id: JobId(id),
+                    rule,
+                    version,
+                    run: RunId(run),
+                    key: key_of(&subject),
+                    window,
+                    step,
+                    action: action.0,
+                    state,
+                    attempts,
+                    run_at: run_at.into(),
+                    error,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Logs what became of a job named by its row.
+async fn write_outcome(
+    conn: &mut PgConnection,
+    now: SystemTime,
+    (id, rule, version, run, subject, step, kind): Named,
+    outcome: Outcome,
+) -> Result<(), sqlx::Error> {
+    let place = Place {
+        run: RunId(run),
+        rule: RuleId(rule),
+        version,
+        subject: Some(&subject),
+    };
+    let entry = Entry::Action {
+        job: JobId(id),
+        step,
+        action: kind,
+        outcome,
+    };
+    log::write(conn, now, place, &entry).await
+}

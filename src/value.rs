@@ -230,17 +230,17 @@ pub(crate) fn clamped(time: SystemTime) -> DateTime<Utc> {
     })
 }
 
-#[cfg(feature = "serde")]
-mod rfc3339 {
+/// A moment stored as the function `rfc3339` writes it: `#[serde(with = …)]`.
+pub(crate) mod rfc3339 {
     use chrono::{DateTime, Utc};
     use serde::{Deserialize, Deserializer, Serializer};
     use std::time::SystemTime;
 
-    pub(super) fn serialize<S: Serializer>(time: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(time: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&super::rfc3339(*time))
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
         let text = String::deserialize(d)?;
         match text.as_str() {
             "infinity" => return Ok(super::from_micros(i64::MAX)),
