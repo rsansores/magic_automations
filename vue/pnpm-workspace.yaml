@@ -1,0 +1,7 @@
+# pnpm 11 settings for this package.
+#
+# A release too recent for pnpm's minimum-release-age supply-chain gate is
+# listed here under `minimumReleaseAgeExclude`, reviewed when it is added,
+# and dropped once it is old enough to pass on its own.
+# Don't re-run `pnpm install` before every `pnpm run` / `pnpm exec`.
+verifyDepsBeforeRun: false

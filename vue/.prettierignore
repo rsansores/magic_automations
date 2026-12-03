@@ -1,0 +1,7 @@
+# Build output and generated data — never format.
+dist
+coverage
+node_modules
+pnpm-lock.yaml
+# Written by the crate's tests (src/engine/contract_tests.rs).
+src/core/contract

@@ -1,0 +1,806 @@
+// Generated from magic_automations by its test `the_packages_types_are_generated_from_these`: UPDATE_CONTRACT=1 rewrites it.
+
+/**
+ * A rule, as data: what it is about, what sets it off, the conditions a
+ * subject must meet, the limits on how often it acts, and what it does.
+ * Stored as JSON, one version per edit.
+ *
+ * ```
+ * use magic_automations::engine::{Action, Definition, Guards, Interval, Schedule, Trigger};
+ *
+ * let rule = Definition::new("customers", Trigger::Sweep { schedule: "daily 09:00".parse().unwrap() })
+ *     .condition("days_overdue > 0")
+ *     .guards(Guards::default().cooldown(Interval::days(7)).max_per_run(500))
+ *     .action(Action::Notify {
+ *         audience: "collections".into(),
+ *         title: "{{name}} is overdue".into(),
+ *         body: "{{name}} owes {{balance}}.".into(),
+ *     })
+ *     .time_zone("America/Mexico_City");
+ * let json = serde_json::to_string(&rule).unwrap();
+ * assert_eq!(serde_json::from_str::<Definition>(&json).unwrap(), rule);
+ * ```
+ */
+export type Definition = { 
+/**
+ * The subject the rule is about: a table of the catalogue, with a
+ * primary key. Each run is about rows of it.
+ */
+subject: string, 
+/**
+ * What sets it off.
+ */
+trigger: Trigger, 
+/**
+ * The deterministic filter: a CEL condition about a row of the
+ * subject ([`Facts::check`](crate::Facts::check)). None holds of
+ * every row.
+ */
+condition?: string | null, 
+/**
+ * A question to the AI, asked only of the rows the condition holds of.
+ */
+ask?: AiCondition | null, 
+/**
+ * How often it may act.
+ */
+guards: Guards, 
+/**
+ * What it does for each row it fires for, each action a job of its own.
+ */
+actions: Array<Action>, 
+/**
+ * The time zone of its schedule, its quiet hours and the days its
+ * facts' windows count: a zone name or an ISO 8601 offset, as
+ * [`At::in_time_zone`](crate::At::in_time_zone) takes. UTC by default.
+ */
+time_zone: string, };
+
+/**
+ * What sets a rule off. Any rule also runs when it is asked to
+ * (`Engine::run`).
+ */
+export type Trigger = { "on": "event", 
+/**
+ * The event types it listens to.
+ */
+types: Array<string>, 
+/**
+ * Where the event names the rows it is about.
+ */
+key: EventKey, } | { "on": "sweep", 
+/**
+ * When it sweeps.
+ */
+schedule: Schedule, } | { "on": "manual" };
+
+/**
+ * Where an event names the rows of the subject it is about: a value of the
+ * subject's primary key, which has one column, or a list of them.
+ */
+export type EventKey = "subject" | { "body": string };
+
+/**
+ * When a sweep runs.
+ */
+export type Schedule = string;
+
+/**
+ * A time of day, to the minute: `09:00`, `21:30`.
+ */
+export type TimeOfDay = string;
+
+/**
+ * A length of time a rule states: a cooldown, a follow-up's wait, an
+ * approval's expiry. Written as a whole number and a unit — `90s`, `15m`,
+ * `24h`, `7d` — and stored that way; a day is 24 hours.
+ */
+export type Interval = string;
+
+/**
+ * How often a rule may act. None limits it by default.
+ */
+export type Guards = { 
+/**
+ * How long after it fired for a row it does not fire for that row
+ * again, whatever sets it off.
+ */
+cooldown?: Interval | null, 
+/**
+ * How many times it fires in the last hour, at most, for every row.
+ */
+max_per_hour?: number | null, 
+/**
+ * How many rows one run fires for, at most: a sweep that finds more
+ * stops there, and the rest fire at the next one.
+ */
+max_per_run?: number | null, 
+/**
+ * When a message ([`Action::Send`]) waits, rather than goes: it goes
+ * once they are over.
+ */
+quiet_hours?: QuietHours | null, };
+
+/**
+ * The hours from `from` to `to` of each day, in the rule's time zone:
+ * across midnight when `to` is earlier (`21:00` to `08:00`).
+ */
+export type QuietHours = { 
+/**
+ * When they start.
+ */
+from: TimeOfDay, 
+/**
+ * When they end.
+ */
+to: TimeOfDay, };
+
+/**
+ * A yes-or-no question to the AI about a row the condition holds of, and
+ * the answer's least confidence for the rule to fire.
+ */
+export type AiCondition = { 
+/**
+ * The question, in plain words; `{{path}}` puts a fact in it.
+ */
+question: string, 
+/**
+ * The facts the AI is told, by path: only these leave the database.
+ */
+facts: Array<string>, 
+/**
+ * What the AI extracts when it answers yes (`date`, `amount`): each
+ * `{{ai.<name>}}` in the actions.
+ */
+fields: Array<string>, 
+/**
+ * The least confidence, from 0 to 1, of a yes that fires.
+ */
+threshold: number, };
+
+/**
+ * What a rule does for a row it fires for. Each is a durable job: retried
+ * when it fails for a while, set aside when it fails for good, and never
+ * run twice for one firing. Text may hold `{{path}}`, a fact of the row
+ * (read when it fired); `{{ai.<field>}}`, what the AI condition
+ * extracted; and in what an action runs after, its result.
+ */
+export type Action = { "do": "notify", 
+/**
+ * Who: a name the notifier knows (a role, a group, a user).
+ */
+audience: string, 
+/**
+ * Its title.
+ */
+title: string, 
+/**
+ * Its text.
+ */
+body: string, } | { "do": "send", 
+/**
+ * Email, WhatsApp or chat.
+ */
+channel: Channel, 
+/**
+ * The recipient: an address, a phone number in E.164, a chat
+ * channel.
+ */
+to: string, 
+/**
+ * What it says.
+ */
+content: Content, } | { "do": "execute", 
+/**
+ * The operation, by the name the executor knows it.
+ */
+operation: string, 
+/**
+ * Its input: every string in it may hold `{{…}}`.
+ */
+input: unknown, } | { "do": "document", 
+/**
+ * Which document, by the name the application knows it.
+ */
+kind: string, 
+/**
+ * What runs once it is generated.
+ */
+then: Array<Action>, } | { "do": "ask", 
+/**
+ * The question.
+ */
+question: string, 
+/**
+ * The facts the AI is told, by path.
+ */
+facts: Array<string>, 
+/**
+ * What runs with the answer.
+ */
+then: Array<Action>, } | { "do": "follow_up", 
+/**
+ * How long it waits.
+ */
+after: Interval, 
+/**
+ * The condition checked again; the rule's when none.
+ */
+recheck?: string | null, 
+/**
+ * What runs if it holds.
+ */
+then: Array<Action>, } | { "do": "approval", 
+/**
+ * Who may approve.
+ */
+audience: string, 
+/**
+ * The request's title.
+ */
+title: string, 
+/**
+ * What they are asked.
+ */
+message: string, 
+/**
+ * How long it waits for an answer.
+ */
+expires: Interval, 
+/**
+ * What runs once approved.
+ */
+then: Array<Action>, };
+
+/**
+ * The channel a message goes by.
+ */
+export type Channel = "email" | "whatsapp" | "chat";
+
+/**
+ * What a message says.
+ */
+export type Content = { "template": { 
+/**
+ * Its name.
+ */
+name: string, 
+/**
+ * Its language, when the provider asks.
+ */
+language?: string | null, 
+/**
+ * Each variable it uses and its value.
+ */
+variables: Array<Variable>, } } | { "text": { 
+/**
+ * The subject, for an email.
+ */
+subject?: string | null, 
+/**
+ * The text.
+ */
+text: string, } };
+
+/**
+ * A template's variable and its value.
+ */
+export type Variable = { 
+/**
+ * The variable, as the template names it (`1`, `name`).
+ */
+name: string, 
+/**
+ * Its value.
+ */
+value: string, };
+
+/**
+ * A rule's id.
+ */
+export type RuleId = number;
+
+/**
+ * A job's id: one action of one firing.
+ */
+export type JobId = number;
+
+/**
+ * A run's id: one trigger of one rule, and the log of it.
+ */
+export type RunId = number;
+
+/**
+ * A rule as it is now: its current version's definition, and its
+ * switches. Serialized for a front end, its moment in RFC 3339.
+ */
+export type Rule = { 
+/**
+ * Its id.
+ */
+id: RuleId, 
+/**
+ * Whose it is, as the application names them: a tenant, an account.
+ * No two rules of one owner have one name.
+ */
+owner: string, 
+/**
+ * Its name.
+ */
+name: string, 
+/**
+ * Its current version, from 1.
+ */
+version: number, 
+/**
+ * What the current version says.
+ */
+definition: Definition, 
+/**
+ * Whether its triggers run it.
+ */
+active: boolean, 
+/**
+ * Whether its kill switch is on: nothing fires and none of its jobs
+ * runs until it is off.
+ */
+halted: boolean, 
+/**
+ * When it was created.
+ */
+created_at: string, };
+
+/**
+ * One version of a rule, as it was saved. Serialized for a front end, its
+ * moment in RFC 3339.
+ */
+export type Version = { 
+/**
+ * The rule.
+ */
+rule: RuleId, 
+/**
+ * The version, from 1.
+ */
+version: number, 
+/**
+ * What it says.
+ */
+definition: Definition, 
+/**
+ * Who saved it, if the application said.
+ */
+created_by: string | null, 
+/**
+ * When.
+ */
+created_at: string, };
+
+/**
+ * Why a rule cannot be saved: the part of it, and what is wrong there.
+ * Serialized for a front end as `{"part": …, "reason": …}`, which an
+ * editor shows beside the part.
+ */
+export type Invalid = { part: string, reason: string, };
+
+/**
+ * One entry of the log. Serialized for a front end, its moment in RFC
+ * 3339 and the row's key as the JSON of its values.
+ */
+export type LogEntry = { 
+/**
+ * Its id: a run's entries are in the order of their ids.
+ */
+id: number, 
+/**
+ * When.
+ */
+at: string, 
+/**
+ * The run it belongs to: a job's entries belong to the run that fired it.
+ */
+run: RunId, 
+/**
+ * The rule.
+ */
+rule: RuleId, 
+/**
+ * The version that ran.
+ */
+version: number, 
+/**
+ * The row it is about, by its primary key; none for what is about the
+ * whole run.
+ */
+key: Array<unknown> | null, 
+/**
+ * What happened.
+ */
+entry: Entry, };
+
+/**
+ * What happened, in a run or to a job of it.
+ */
+export type Entry = { "kind": "triggered", 
+/**
+ * What it was.
+ */
+by: Cause, } | { "kind": "evaluated", 
+/**
+ * Whether it held.
+ */
+holds: boolean, 
+/**
+ * The facts read, by path: those the condition reads and those
+ * the actions use.
+ */
+facts: Record<string, unknown>, 
+/**
+ * Why it could not be evaluated, when it could not: it did not
+ * hold.
+ */
+error?: string | null, } | { "kind": "asked", 
+/**
+ * Whether it held: a yes of at least the threshold.
+ */
+holds: boolean, 
+/**
+ * The AI's yes or no.
+ */
+answer: boolean, 
+/**
+ * How sure it said it was.
+ */
+confidence: number, 
+/**
+ * The least confidence of a yes that fires.
+ */
+threshold: number, 
+/**
+ * What it extracted.
+ */
+fields: { [key in string]: string }, 
+/**
+ * What it cost.
+ */
+cost: Cost, } | { "kind": "asked_before", 
+/**
+ * Whether it held.
+ */
+holds: boolean, } | { "kind": "ask_failed", 
+/**
+ * Why.
+ */
+reason: string, } | { "kind": "held", 
+/**
+ * Which.
+ */
+guard: Guard, } | { "kind": "fired", 
+/**
+ * The firing's window, in its idempotency key.
+ */
+window: string, 
+/**
+ * The jobs, one per action.
+ */
+jobs: Array<JobId>, } | { "kind": "entered" } | { "kind": "repeated", 
+/**
+ * The window.
+ */
+window: string, } | { "kind": "quiet", 
+/**
+ * Its job.
+ */
+job: JobId, 
+/**
+ * When it goes.
+ */
+until: string, } | { "kind": "action", 
+/**
+ * The job.
+ */
+job: JobId, 
+/**
+ * The action's place in the rule.
+ */
+step: string, 
+/**
+ * Its kind (`send`, `notify`…).
+ */
+action: string, 
+/**
+ * What became of it.
+ */
+outcome: Outcome, } | { "kind": "finished", 
+/**
+ * How many rows its condition was evaluated for.
+ */
+evaluated: number, 
+/**
+ * How many fired.
+ */
+fired: number, 
+/**
+ * How it ended.
+ */
+outcome: RunOutcome, };
+
+/**
+ * What set a run off.
+ */
+export type Cause = { "trigger": "event", 
+/**
+ * Its id.
+ */
+id: string, 
+/**
+ * Its type.
+ */
+type: string, } | { "trigger": "sweep", 
+/**
+ * The moment.
+ */
+tick: string, } | { "trigger": "manual", 
+/**
+ * The request's id: one request runs once.
+ */
+request: string, 
+/**
+ * Who asked, if the application said.
+ */
+by?: string | null, };
+
+/**
+ * A guard that held a row back.
+ */
+export type Guard = { "name": "cooldown", 
+/**
+ * When the row may fire again.
+ */
+until: string, } | { "name": "max_per_hour", 
+/**
+ * The most.
+ */
+most: number, };
+
+/**
+ * What became of a job.
+ */
+export type Outcome = { "outcome": "done", 
+/**
+ * What the application answered, if anything.
+ */
+result?: unknown, 
+/**
+ * What the AI cost, for an `ask`.
+ */
+cost?: Cost | null, } | { "outcome": "retrying", 
+/**
+ * Which attempt failed, from 1.
+ */
+attempt: number, 
+/**
+ * When it runs again.
+ */
+at: string, 
+/**
+ * Why it failed.
+ */
+reason: string, } | { "outcome": "dead", 
+/**
+ * Why.
+ */
+reason: string, } | { "outcome": "cancelled", 
+/**
+ * Why.
+ */
+reason: string, } | { "outcome": "asked", 
+/**
+ * Until when.
+ */
+until: string, } | { "outcome": "approved", 
+/**
+ * By whom, as the application names them.
+ */
+by: string, } | { "outcome": "rejected", 
+/**
+ * By whom.
+ */
+by: string, } | { "outcome": "expired" } | { "outcome": "still_holds" } | { "outcome": "no_longer_holds" };
+
+/**
+ * How a run ended.
+ */
+export type RunOutcome = { "outcome": "completed" } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
+/**
+ * Why.
+ */
+reason: string, };
+
+/**
+ * What it cost to ask the AI: the tokens, and what they cost, in the
+ * currency the implementation bills in. Recorded, never limited.
+ */
+export type Cost = { 
+/**
+ * The tokens of the question.
+ */
+input_tokens: number, 
+/**
+ * The tokens of the answer.
+ */
+output_tokens: number, 
+/**
+ * What they cost.
+ */
+amount: number, };
+
+/**
+ * What a rule would have done over a period. Serialized for a front end,
+ * each moment in RFC 3339 and each row's key and facts as the JSON of
+ * their values.
+ */
+export type Backtest = { 
+/**
+ * The rule.
+ */
+rule: RuleId, 
+/**
+ * The version tested: the current one.
+ */
+version: number, 
+/**
+ * How many moments it was evaluated at: the ticks of a sweep, the
+ * events of an event rule.
+ */
+moments: number, 
+/**
+ * Every time it would have fired, in order.
+ */
+firings: Array<Firing>, 
+/**
+ * Whether the rule asks the AI, which a backtest never does: each
+ * firing is a row the AI would have been asked about, and fired only
+ * on its yes.
+ */
+asks_ai: boolean, 
+/**
+ * Whether the rule's subject was read as it was at each moment
+ * ([`History::table_at`](super::History::table_at)); otherwise as it
+ * is now, aggregations alone by their time. A related subject the
+ * history has no past of is read as it is now either way.
+ */
+as_of: boolean, };
+
+/**
+ * A row a rule would have fired for.
+ */
+export type Firing = { 
+/**
+ * When.
+ */
+at: string, 
+/**
+ * The row, by its primary key.
+ */
+key: Array<unknown>, 
+/**
+ * The facts the rule read of it then.
+ */
+facts: Record<string, unknown>, };
+
+/**
+ * What `Facts::listing` answers: every subject of the catalogue, in the
+ * catalogue's order.
+ */
+export type Listing = { 
+/**
+ * The subjects.
+ */
+subjects: Array<ListedSubject>, };
+
+/**
+ * A subject, as a front end lists it.
+ */
+export type ListedSubject = { 
+/**
+ * Its name: what a rule's `subject` says.
+ */
+name: string, 
+/**
+ * Its table's comment, if any.
+ */
+description: string | null, 
+/**
+ * Its primary key's columns, in the key's order: what names one of
+ * its rows. None when it has none the role can read all of, and no
+ * rule can be about it; an event rule's subject has a key of one
+ * column, which an event names.
+ */
+key: Array<string> | null, 
+/**
+ * Its fields, in the table's order, then the facts defined on it, by
+ * name.
+ */
+facts: Array<ListedFact>, 
+/**
+ * Its relations, by name.
+ */
+relations: Array<ListedRelation>, };
+
+/**
+ * A fact of a subject: a field, or one defined on it.
+ */
+export type ListedFact = { 
+/**
+ * Its name, the last segment of a path that reaches it.
+ */
+name: string, 
+/**
+ * What it is.
+ */
+kind: FactKind, 
+/**
+ * The CEL type of its values; none for a field no condition can use
+ * (JSON, an array, another type).
+ */
+value_type: ValueType | null, 
+/**
+ * A field's type, as the catalogue reads it; none for a defined fact.
+ */
+field_type: FieldKind | null, 
+/**
+ * An enum field's values, in the type's order; empty for any other.
+ */
+values: Array<string>, 
+/**
+ * Whether it may be null: a field's column, or any defined fact.
+ */
+nullable: boolean, 
+/**
+ * The column's comment, if any.
+ */
+description: string | null, };
+
+/**
+ * What a fact is.
+ */
+export type FactKind = "field" | "calculated" | "registered";
+
+/**
+ * A field's type, as the catalogue reads it (`FieldType`,
+ * without an enum's values or another type's name).
+ */
+export type FieldKind = "text" | "integer" | "decimal" | "boolean" | "timestamp" | "date" | "uuid" | "json" | "enum" | "other";
+
+/**
+ * A relation of a subject, as a path walks it.
+ */
+export type ListedRelation = { 
+/**
+ * Its name: a segment of a path.
+ */
+name: string, 
+/**
+ * The subject it leads to.
+ */
+target: string, 
+/**
+ * Whether it leads to many rows: a list, which only an aggregation
+ * reads, and no condition walks.
+ */
+many: boolean, 
+/**
+ * The constraint's comment, if any.
+ */
+description: string | null, };
+
+/**
+ * What a fact is, in a condition: the CEL type its values have.
+ *
+ * A field's comes from its `FieldType`: text, an enum and a uuid are
+ * strings, an integer is an `int`, a decimal a `double`, a timestamp and a
+ * date (at midnight UTC) a `timestamp`. A JSON field and one of another
+ * type are no fact a condition can use.
+ */
+export type ValueType = "bool" | "int" | "double" | "string" | "timestamp";

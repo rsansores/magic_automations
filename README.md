@@ -39,6 +39,10 @@ twice:
   against the past. The AI, the application's writes, its notices and its
   documents come through traits; messages through
   [magic_channels](https://github.com/rsansores/magic_channels).
+- **An editor for Vue 3**, [`magic_automations_vue`](vue/README.md), on
+  npm: the list of rules, a rule edited step by step — when, only if, ask
+  the AI, do this, limits — the sentence it reads as, its backtest, a run's
+  log and the facts, over what the engine serializes.
 
 ```toml
 [dependencies]
@@ -482,6 +486,17 @@ the guard that held a row back, what fired, and what became of each job.
 trigger would have — each tick of a sweep, each event the application's
 `History` has — and returns the rows it would have fired for, doing nothing.
 With `History::table_at`, rows are read as they were at each moment.
+
+### A front end
+
+What a front end reads is serialized as JSON: `Rule`, `Version`,
+`LogEntry`, `Backtest` and `Invalid` (`{"part", "reason"}`, the part as a
+path into the rule's JSON), each moment in RFC 3339 and each row's key as
+the JSON of its values; a `Definition` is read and written as it is
+stored. `Facts::listing` lists every subject, the facts a path reaches on
+it and its relations, for an editor's pickers.
+[`magic_automations_vue`](vue/README.md) is the editor over them, released
+with the crate at its version; its types are generated from these.
 
 ## Security
 

@@ -14,5 +14,5 @@ lychee --offline --include-fragments --no-progress \
   --remap "^https://raw\.githubusercontent\.com/rsansores/magic_automations/main/(.*)$ file://$root/\$1" \
   --remap "^$repo/?$ file://$root/" \
   --exclude '^https?://' \
-  README.md CHANGELOG.md CONTRIBUTING.md RELEASING.md \
+  README.md CHANGELOG.md CONTRIBUTING.md RELEASING.md vue/README.md \
   'src/**/*.rs' 'examples/**/*.rs'

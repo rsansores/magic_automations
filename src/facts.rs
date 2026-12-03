@@ -1,5 +1,6 @@
 use crate::catalog::is_name;
 use crate::expr::{self, Cause, Checked, ExpressionError, Scope};
+use crate::listing::FactKind;
 use crate::model::{Cardinality, Field, FieldType, Relation, Subject};
 use crate::{Aggregation, Catalog, Formula, Function, PathError, Value, ValueType, WindowError};
 use std::collections::HashMap;
@@ -197,6 +198,22 @@ impl Facts {
             Defined::Calculated(c) => Some(c.ty),
             Defined::Registered(r) => Some(r.ty),
         }
+    }
+
+    /// The facts defined on `subject`, by name: each one's name, kind and
+    /// type.
+    pub(crate) fn defined_on(&self, subject: &str) -> Vec<(String, FactKind, ValueType)> {
+        let mut defined: Vec<_> = self
+            .defined
+            .iter()
+            .filter(|((s, _), _)| s == subject)
+            .map(|((_, name), defined)| match defined {
+                Defined::Calculated(c) => (name.clone(), FactKind::Calculated, c.ty),
+                Defined::Registered(r) => (name.clone(), FactKind::Registered, r.ty),
+            })
+            .collect();
+        defined.sort_by(|a, b| a.0.cmp(&b.0));
+        defined
     }
 
     fn subject(&self, name: &str) -> Result<&Subject, DefinitionError> {

@@ -39,6 +39,25 @@ and the statements a query writes are tested there.
 The README's Rust blocks are doctests (`ReadmeDoctests` in `src/lib.rs`),
 so an example that no longer compiles fails the suite.
 
+## The Vue package
+
+`vue/` is `magic_automations_vue`, built with [pnpm](https://pnpm.io):
+
+```sh
+cd vue
+pnpm install
+pnpm format:check && pnpm lint && pnpm type-check && pnpm knip && pnpm test
+pnpm check:pack
+```
+
+Its types (`vue/src/core/contract/types.ts`) are generated from the
+crate's, and its fixtures (`vue/src/core/contract/fixtures/`) are what the
+crate serializes of known values, by the unit tests of
+`src/engine/contract_tests.rs`, which fail when either is not what the
+crate makes; `UPDATE_CONTRACT=1 cargo test --lib contract` writes them
+anew. Read the difference before committing it: the package's type-check
+holds every fixture to its type, and its tests read them.
+
 ## The public API
 
 What a caller can name is listed in `public-api/all-features.txt`, and CI
@@ -75,4 +94,8 @@ no network; it needs [lychee](https://lychee.cli.rs).
 - **public-api** — the API against `public-api/`.
 - **msrv** — the crate builds on Rust 1.88.
 - **links** — every link into the repository resolves.
-- **package** — `cargo package`, the tarball built as crates.io will.
+- **vue** — the Vue package formatted, linted, type-checked against the
+  crate's fixtures, every export used (knip), tested, and its tarball
+  checked as npm and TypeScript read it.
+- **package** — `cargo package`, the tarball built as crates.io will; and
+  one version, Cargo.toml's and `vue/package.json`'s.

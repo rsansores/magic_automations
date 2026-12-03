@@ -6,6 +6,7 @@ use std::time::Duration;
 /// approval's expiry. Written as a whole number and a unit — `90s`, `15m`,
 /// `24h`, `7d` — and stored that way; a day is 24 hours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub struct Interval(u32, Unit);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
