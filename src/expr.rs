@@ -115,6 +115,10 @@ pub enum Cause {
     /// `1 / 0`.
     #[error("{0}")]
     Invalid(String),
+    /// `now` is the moment of the read, and the subject the condition is
+    /// about has a fact of that name, which the condition cannot say.
+    #[error("`now` is the moment of the read, and `{0}` has a field, relation or fact named `now` too: rename it")]
+    NowTaken(String),
     /// An aggregation's filter is computed in the database, and this part
     /// of it cannot be.
     #[error("an aggregation's filter is computed in the database, and this cannot be")]
@@ -417,12 +421,24 @@ fn split<'e>(
     if let Expr::Call(call) = &e.expr {
         if call.func_name == "_&&_" && call.target.is_none() && call.args.len() == 2 {
             split(&call.args[0], info, out, ands);
-            ands.push(info.offset_for(e.id).map_or(0, |(s, _)| s as usize));
+            ands.push(
+                info.offset_for(e.id)
+                    .map_or(0, |(s, _)| chars(&info.source, s as usize)),
+            );
             split(&call.args[1], info, out, ands);
             return;
         }
     }
     out.push(e);
+}
+
+/// The characters before byte `offset` of `source`: cel's offsets are of
+/// bytes.
+fn chars(source: &str, offset: usize) -> usize {
+    source
+        .char_indices()
+        .take_while(|(i, _)| *i < offset)
+        .count()
 }
 
 /// The text between two `&&`, trimmed, without the parentheses of a group
@@ -475,10 +491,14 @@ impl Checker<'_> {
         ExpressionError::new(self.source, offset, cause)
     }
 
+    /// Where node `id` starts and ends, in characters.
     fn span(&self, id: u64) -> (usize, usize) {
-        self.info
-            .offset_for(id)
-            .map_or((0, 0), |(s, e)| (s as usize, e as usize))
+        self.info.offset_for(id).map_or((0, 0), |(s, e)| {
+            (
+                chars(self.source, s as usize),
+                chars(self.source, e as usize),
+            )
+        })
     }
 
     fn check(&mut self, e: &IdedExpr) -> Result<Node, ExpressionError> {
@@ -488,6 +508,9 @@ impl Checker<'_> {
                 Err(self.error(start, Cause::Unsupported("bytes")))
             }
             Expr::Literal(_) => self.constant(e, start, end),
+            Expr::Ident(name) if name == "now" && self.facts.names(self.root, "now") => {
+                Err(self.error(start, Cause::NowTaken(self.root.name().to_owned())))
+            }
             Expr::Ident(name) if name == "now" => Ok(Node {
                 kind: Kind::Now,
                 ty: Ty::Timestamp,
@@ -742,12 +765,21 @@ impl Checker<'_> {
         if matches!(op, Op::Eq | Op::Ne | Op::In) {
             self.enum_values(&args)?;
         }
+        // `==`, `!=` and `in` hold of a null, where an operation that has an
+        // error for it is a null in the database too: their operands are
+        // facts and values, never such an operation.
+        let total = |n: &Node| !n.facts || matches!(n.kind, Kind::Fact(_));
         let sql = match (op, args.as_slice()) {
-            (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge, [a, b]) => {
+            (Op::Eq | Op::Ne, [a, b]) => {
+                a.sql && b.sql && scalar(&a.ty) && scalar(&b.ty) && total(a) && total(b)
+            }
+            (Op::Lt | Op::Le | Op::Gt | Op::Ge, [a, b]) => {
                 a.sql && b.sql && scalar(&a.ty) && scalar(&b.ty)
             }
             (Op::And | Op::Or | Op::Not, args) => args.iter().all(|a| a.sql),
-            (Op::In, [a, b]) => a.sql && scalar(&a.ty) && b.sql && matches!(b.kind, Kind::Const(_)),
+            (Op::In, [a, b]) => {
+                a.sql && scalar(&a.ty) && total(a) && b.sql && matches!(b.kind, Kind::Const(_))
+            }
             (Op::StartsWith | Op::EndsWith | Op::Contains | Op::Size, args) => {
                 args.iter().all(|a| a.sql)
             }
@@ -1031,6 +1063,20 @@ mod tests {
                 "(status == 'paid' || total < 0.5)"
             ]
         );
+    }
+
+    #[test]
+    fn a_position_counts_characters() {
+        let (line, column, _) =
+            refused("orders", "customer.name == 'ñññ' && customer.colour == 'x'");
+        assert_eq!((line, column), (1, 36));
+        let facts = Facts::new(sample());
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .filter("name == 'ñññññ' && vip")
+            .unwrap();
+        assert_eq!(query.in_database(), ["name == 'ñññññ'", "vip"]);
     }
 
     #[test]

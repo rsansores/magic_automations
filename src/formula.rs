@@ -1,5 +1,5 @@
 use crate::Window;
-use std::ops;
+use std::{fmt, ops};
 
 /// What an [`Aggregation`] makes of the rows of its list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,10 +24,24 @@ pub enum Function {
     Last,
 }
 
+impl fmt::Display for Function {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Function::Count => "count",
+            Function::Sum => "sum",
+            Function::Avg => "avg",
+            Function::Min => "min",
+            Function::Max => "max",
+            Function::Last => "last",
+        })
+    }
+}
+
 /// An aggregation over a related list, stored as data: a [`Function`] of
 /// the rows a list path reaches from its subject (`orders_by_customer`),
-/// of a field of theirs, the rows a filter keeps, within a window of a time
-/// field of theirs.
+/// of a field of theirs, the rows a filter keeps, within a window of their
+/// time — the one field that dates a row, which a window and `last` go by
+/// ([`Aggregation::by`]).
 ///
 /// ```
 /// use magic_automations::{Aggregation, Window};
@@ -35,11 +49,13 @@ pub enum Function {
 /// // A customer's paid orders in the last 30 days, and what they came to.
 /// let paid = Aggregation::count("orders_by_customer")
 ///     .filter("status == 'paid'")
-///     .within(Window::Days(30), "placed_at");
+///     .within(Window::Days(30))
+///     .by("placed_at");
 /// let spent = Aggregation::sum("orders_by_customer", "total")
-///     .within(Window::Days(30), "placed_at");
+///     .within(Window::Days(30))
+///     .by("placed_at");
 /// // The total of the latest one.
-/// let latest = Aggregation::last("orders_by_customer", "total", "placed_at");
+/// let latest = Aggregation::last("orders_by_customer", "total").by("placed_at");
 /// # let _ = (paid, spent, latest);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -106,12 +122,10 @@ impl Aggregation {
         Self::new(Function::Max, list, Some(field))
     }
 
-    /// The `field` of the latest row `list` reaches, by `time`.
-    pub fn last(list: &str, field: &str, time: &str) -> Self {
-        Aggregation {
-            time: Some(time.to_owned()),
-            ..Self::new(Function::Last, list, Some(field))
-        }
+    /// The `field` of the latest row `list` reaches, by its time
+    /// ([`Aggregation::by`]).
+    pub fn last(list: &str, field: &str) -> Self {
+        Self::new(Function::Last, list, Some(field))
     }
 
     /// Keeps only the rows `condition` holds of: a CEL condition about a
@@ -122,9 +136,16 @@ impl Aggregation {
         self
     }
 
-    /// Keeps only the rows whose `time` field is within `window`.
-    pub fn within(mut self, window: Window, time: &str) -> Self {
+    /// Keeps only the rows whose time ([`Aggregation::by`]) is within
+    /// `window`.
+    pub fn within(mut self, window: Window) -> Self {
         self.window = Some(window);
+        self
+    }
+
+    /// Dates a row of the list by `time`, a fact path from it to a
+    /// timestamp or date field: what the window and `last` go by.
+    pub fn by(mut self, time: &str) -> Self {
         self.time = Some(time.to_owned());
         self
     }
@@ -169,8 +190,8 @@ impl Aggregation {
 /// ```
 /// use magic_automations::{Aggregation, Formula, Window};
 ///
-/// let month = Aggregation::sum("orders_by_customer", "total").within(Window::Days(30), "placed_at");
-/// let weekday = Aggregation::sum("orders_by_customer", "total").within(Window::SameWeekday(4), "placed_at");
+/// let spent = |window| Aggregation::sum("orders_by_customer", "total").within(window).by("placed_at");
+/// let (month, weekday) = (spent(Window::Days(30)), spent(Window::SameWeekday(4)));
 /// // This month's spend against the average of the same weekday in the last four weeks.
 /// let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
 /// # let _ = ratio;
@@ -262,9 +283,10 @@ mod tests {
 
     #[test]
     fn an_aggregation_is_its_parts() {
-        let a = Aggregation::last("orders_by_customer", "total", "placed_at")
+        let a = Aggregation::last("orders_by_customer", "total")
             .filter("status == 'paid'")
-            .within(Window::Hours(24), "placed_at");
+            .within(Window::Hours(24))
+            .by("placed_at");
         assert_eq!(a.function(), Function::Last);
         assert_eq!(a.list(), "orders_by_customer");
         assert_eq!(a.field(), Some("total"));
@@ -272,6 +294,7 @@ mod tests {
         assert_eq!(a.window(), Some(Window::Hours(24)));
         assert_eq!(a.time(), Some("placed_at"));
         assert_eq!(Aggregation::count("x").field(), None);
+        assert_eq!(Function::Avg.to_string(), "avg");
     }
 
     #[cfg(feature = "serde")]
@@ -280,7 +303,8 @@ mod tests {
         let f = Formula::from(
             Aggregation::count("orders_by_customer")
                 .filter("status == 'paid'")
-                .within(Window::Days(30), "placed_at"),
+                .within(Window::Days(30))
+                .by("placed_at"),
         ) / 4.0;
         let json = serde_json::to_value(&f).unwrap();
         assert_eq!(

@@ -31,6 +31,7 @@ pub magic_automations::Cause::NotAValue::path: alloc::string::String
 pub magic_automations::Cause::NotAValue::value: alloc::string::String
 pub magic_automations::Cause::NotAValue::values: alloc::vec::Vec<alloc::string::String>
 pub magic_automations::Cause::NotInDatabase
+pub magic_automations::Cause::NowTaken(alloc::string::String)
 pub magic_automations::Cause::Path(magic_automations::PathError)
 pub magic_automations::Cause::Syntax(alloc::string::String)
 pub magic_automations::Cause::Types
@@ -273,6 +274,8 @@ impl core::cmp::PartialEq for magic_automations::Function
 pub fn magic_automations::Function::eq(&self, &Self) -> bool
 impl core::fmt::Debug for magic_automations::Function
 pub fn magic_automations::Function::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::Function
+pub fn magic_automations::Function::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for magic_automations::Function
 pub fn magic_automations::Function::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for magic_automations::Function
@@ -454,19 +457,20 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::Window
 pub struct magic_automations::Aggregation
 impl magic_automations::Aggregation
 pub fn magic_automations::Aggregation::avg(&str, &str) -> Self
+pub fn magic_automations::Aggregation::by(self, &str) -> Self
 pub fn magic_automations::Aggregation::condition(&self) -> core::option::Option<&str>
 pub fn magic_automations::Aggregation::count(&str) -> Self
 pub fn magic_automations::Aggregation::field(&self) -> core::option::Option<&str>
 pub fn magic_automations::Aggregation::filter(self, &str) -> Self
 pub fn magic_automations::Aggregation::function(&self) -> magic_automations::Function
-pub fn magic_automations::Aggregation::last(&str, &str, &str) -> Self
+pub fn magic_automations::Aggregation::last(&str, &str) -> Self
 pub fn magic_automations::Aggregation::list(&self) -> &str
 pub fn magic_automations::Aggregation::max(&str, &str) -> Self
 pub fn magic_automations::Aggregation::min(&str, &str) -> Self
 pub fn magic_automations::Aggregation::sum(&str, &str) -> Self
 pub fn magic_automations::Aggregation::time(&self) -> core::option::Option<&str>
 pub fn magic_automations::Aggregation::window(&self) -> core::option::Option<magic_automations::Window>
-pub fn magic_automations::Aggregation::within(self, magic_automations::Window, &str) -> Self
+pub fn magic_automations::Aggregation::within(self, magic_automations::Window) -> Self
 impl core::clone::Clone for magic_automations::Aggregation
 pub fn magic_automations::Aggregation::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::Aggregation

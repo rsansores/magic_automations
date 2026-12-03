@@ -78,8 +78,9 @@ pub enum DefinitionError {
     /// The subject is none of the catalogue's.
     #[error("no subject is named `{0}`")]
     UnknownSubject(String),
-    /// The name is no name a fact path can say.
-    #[error("`{0}` is no name: an ASCII letter or _, then letters, digits and _")]
+    /// The name is no name a fact path can say, or `now`, which a
+    /// condition says for the moment of the read.
+    #[error("`{0}` is no name: an ASCII letter or _, then letters, digits and _, and not now")]
     InvalidName(String),
     /// The subject has a field, a relation or a fact of that name already.
     #[error("`{subject}` has a field, relation or fact named `{name}` already")]
@@ -104,7 +105,7 @@ pub enum DefinitionError {
     )]
     NotAList(String),
     /// The aggregation needs a field, and has none.
-    #[error("`{function:?}` over `{list}` needs a field")]
+    #[error("{function} over `{list}` needs a field")]
     MissingField {
         /// The function.
         function: Function,
@@ -126,7 +127,7 @@ pub enum DefinitionError {
     },
     /// The function does not take values of the field's type: a sum or an
     /// average takes numbers.
-    #[error("`{function:?}` does not take `{field}`, a {ty}")]
+    #[error("{function} does not take `{field}`, a {ty}")]
     FieldType {
         /// The function.
         function: Function,
@@ -135,8 +136,9 @@ pub enum DefinitionError {
         /// Its type.
         ty: ValueType,
     },
-    /// A window, or `last`, needs a time field, and there is none.
-    #[error("a window, or last, over `{0}` needs a time field")]
+    /// A window, or `last`, needs a time ([`Aggregation::by`]), and there is
+    /// none.
+    #[error("a window, or last, over `{0}` needs the time of a row: by(...)")]
     MissingTime(String),
     /// The window is of no hours or weeks, or longer than the longest.
     #[error(transparent)]
@@ -153,7 +155,7 @@ pub enum DefinitionError {
         error: Box<ExpressionError>,
     },
     /// Arithmetic over an aggregation whose value is no number.
-    #[error("arithmetic takes numbers, and the {function:?} over `{list}` is a {ty}")]
+    #[error("arithmetic takes numbers, and the {function} over `{list}` is a {ty}")]
     NotANumber {
         /// The aggregation's function.
         function: Function,
@@ -203,15 +205,20 @@ impl Facts {
             .ok_or_else(|| DefinitionError::UnknownSubject(name.to_owned()))
     }
 
+    /// Whether `subject` has a field, a relation or a defined fact `name`.
+    pub(crate) fn names(&self, subject: &Subject, name: &str) -> bool {
+        subject.field(name).is_some()
+            || subject.relation(name).is_some()
+            || self
+                .defined
+                .contains_key(&(subject.name().to_owned(), name.to_owned()))
+    }
+
     fn free(&self, subject: &Subject, name: &str) -> Result<(), DefinitionError> {
-        if !is_name(name) {
+        if !is_name(name) || name == "now" {
             return Err(DefinitionError::InvalidName(name.to_owned()));
         }
-        let key = (subject.name().to_owned(), name.to_owned());
-        if subject.field(name).is_some()
-            || subject.relation(name).is_some()
-            || self.defined.contains_key(&key)
-        {
+        if self.names(subject, name) {
             return Err(DefinitionError::NameTaken {
                 subject: subject.name().to_owned(),
                 name: name.to_owned(),
@@ -567,7 +574,7 @@ mod tests {
     fn a_calculated_fact_is_typed_by_its_formula() {
         let mut facts = Facts::new(sample());
         let orders = "orders_by_customer";
-        let month = |a: Aggregation| a.within(Window::Days(30), "placed_at");
+        let month = |a: Aggregation| a.within(Window::Days(30)).by("placed_at");
         for (name, formula, ty) in [
             (
                 "paid",
@@ -596,7 +603,7 @@ mod tests {
             ),
             (
                 "latest",
-                Aggregation::last(orders, "total", "placed_at").into(),
+                Aggregation::last(orders, "total").by("placed_at").into(),
                 ValueType::Double,
             ),
             (
@@ -676,17 +683,24 @@ mod tests {
             Err(DefinitionError::Fact { cause, .. }) if matches!(*cause, Cause::Unusable { .. })
         ));
         assert_eq!(
-            define(Aggregation::count("orders_by_customer").within(Window::Hours(24), "total")),
+            define(
+                Aggregation::count("orders_by_customer")
+                    .within(Window::Hours(24))
+                    .by("total")
+            ),
             Err(DefinitionError::TimeType("total".into()))
         );
         assert!(define(
-            Aggregation::count("orders_by_customer").within(Window::Days(7), "customer.birthday")
+            Aggregation::count("orders_by_customer")
+                .within(Window::Days(7))
+                .by("customer.birthday")
         )
         .is_ok());
         assert!(matches!(
             define(
                 Aggregation::count("orders_by_customer")
-                    .within(Window::SameWeekday(0), "placed_at")
+                    .within(Window::SameWeekday(0))
+                    .by("placed_at")
             ),
             Err(DefinitionError::Window(_))
         ));
@@ -715,7 +729,7 @@ mod tests {
 
     #[test]
     fn arithmetic_takes_numbers() {
-        let latest = Aggregation::last("orders_by_customer", "status", "placed_at");
+        let latest = Aggregation::last("orders_by_customer", "status").by("placed_at");
         assert_eq!(
             define(Formula::from(latest) + 1.0),
             Err(DefinitionError::NotANumber {
@@ -731,12 +745,35 @@ mod tests {
     }
 
     #[test]
+    fn a_window_and_last_need_the_time_of_a_row() {
+        let orders = "orders_by_customer";
+        assert_eq!(
+            define(Aggregation::count(orders).within(Window::Days(1))),
+            Err(DefinitionError::MissingTime(orders.into()))
+        );
+        assert_eq!(
+            define(Aggregation::last(orders, "total")),
+            Err(DefinitionError::MissingTime(orders.into()))
+        );
+        assert_eq!(
+            define(Aggregation::sum(orders, "status"))
+                .unwrap_err()
+                .to_string(),
+            "sum does not take `status`, a string"
+        );
+    }
+
+    #[test]
     fn a_name_is_a_name_and_free() {
         let mut facts = Facts::new(sample());
         let count = || Formula::from(Aggregation::count("orders_by_customer"));
         assert_eq!(
             facts.define("customers", "orders count", count()),
             Err(DefinitionError::InvalidName("orders count".into()))
+        );
+        assert_eq!(
+            facts.define("customers", "now", count()),
+            Err(DefinitionError::InvalidName("now".into()))
         );
         for taken in ["name", "district", "orders_by_customer"] {
             assert!(matches!(

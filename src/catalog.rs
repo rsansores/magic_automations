@@ -73,6 +73,8 @@ pub(crate) struct RawColumn {
     pub(crate) description: Option<String>,
     pub(crate) readable: bool,
     pub(crate) ty: FieldType,
+    pub(crate) naive: bool,
+    pub(crate) plain: bool,
 }
 
 #[derive(Debug)]
@@ -193,6 +195,8 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
             ty: c.ty,
             nullable: c.nullable,
             description,
+            naive: c.naive,
+            plain: c.plain,
         });
     }
 
@@ -342,6 +346,8 @@ pub(crate) mod tests {
             nullable: false,
             description: Some(format!("The {name}.")),
             readable: true,
+            naive: false,
+            plain: matches!(ty, FieldType::Integer | FieldType::Boolean),
             ty,
         }
     }

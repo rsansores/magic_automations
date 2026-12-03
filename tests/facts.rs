@@ -6,11 +6,12 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use magic_automations::{
-    Aggregation, At, Catalog, Facts, Formula, Query, Row, Scope, Value, ValueType, Window,
+    Aggregation, At, Catalog, Cause, Facts, Formula, Query, Row, Scope, Value, ValueType, Window,
 };
 use sqlx::postgres::{PgQueryResult, PgRow, PgStatement, PgTypeInfo};
 use sqlx::{Describe, Either, Execute, Executor, PgConnection, PgPool, Postgres};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 const ROLE: &str = "automations_reader";
 
@@ -90,7 +91,7 @@ async fn each_function_over_a_customers_orders(pool: PgPool) {
     order(&pool, 1, 100.0, "paid", days(3)).await;
     order(&pool, 1, 50.0, "paid", days(1)).await;
     let mut facts = facts(&pool).await;
-    let month = |a: Aggregation| Formula::from(a.within(Window::Days(30), "placed_at"));
+    let month = |a: Aggregation| Formula::from(a.within(Window::Days(30)).by("placed_at"));
     for (name, formula) in [
         ("count", month(Aggregation::count(ORDERS))),
         ("sum", month(Aggregation::sum(ORDERS, "total"))),
@@ -99,7 +100,7 @@ async fn each_function_over_a_customers_orders(pool: PgPool) {
         ("max", month(Aggregation::max(ORDERS, "total"))),
         (
             "last",
-            Aggregation::last(ORDERS, "total", "placed_at").into(),
+            Aggregation::last(ORDERS, "total").by("placed_at").into(),
         ),
         ("first_status", Aggregation::min(ORDERS, "status").into()),
         ("latest_at", Aggregation::max(ORDERS, "placed_at").into()),
@@ -158,7 +159,8 @@ async fn thirty_days_are_the_last_thirty_calendar_days_in_the_time_zone(pool: Pg
             "customers",
             "spent_30d",
             Aggregation::sum(ORDERS, "total")
-                .within(Window::Days(30), "placed_at")
+                .within(Window::Days(30))
+                .by("placed_at")
                 .into(),
         )
         .unwrap();
@@ -199,7 +201,8 @@ async fn twenty_four_hours_roll_to_the_moment(pool: PgPool) {
             "customers",
             "orders_24h",
             Aggregation::count(ORDERS)
-                .within(Window::Hours(24), "placed_at")
+                .within(Window::Hours(24))
+                .by("placed_at")
                 .into(),
         )
         .unwrap();
@@ -225,7 +228,9 @@ async fn the_same_weekday_of_the_last_weeks(pool: PgPool) {
         order(&pool, 1, total, "paid", days(day) - Duration::hours(4)).await;
     }
     let mut facts = facts(&pool).await;
-    let weekday = Aggregation::sum(ORDERS, "total").within(Window::SameWeekday(4), "placed_at");
+    let weekday = Aggregation::sum(ORDERS, "total")
+        .within(Window::SameWeekday(4))
+        .by("placed_at");
     facts
         .define("customers", "weekday_average", Formula::from(weekday) / 4.0)
         .unwrap();
@@ -256,7 +261,8 @@ async fn a_window_over_a_date_and_a_list_of_a_composite_key(pool: PgPool) {
             "order_lines",
             "shipped_week",
             Aggregation::count("shipments_by_line")
-                .within(Window::Days(7), "shipped_on")
+                .within(Window::Days(7))
+                .by("shipped_on")
                 .into(),
         )
         .unwrap();
@@ -407,7 +413,7 @@ async fn a_sweep_over_many_subjects_with_aggregations_is_one_statement(pool: PgP
         order(&pool, customer, total, status, days(day)).await;
     }
     let mut facts = facts(&pool).await;
-    let month = |a: Aggregation| a.within(Window::Days(30), "placed_at");
+    let month = |a: Aggregation| a.within(Window::Days(30)).by("placed_at");
     facts
         .define(
             "customers",
@@ -426,7 +432,7 @@ async fn a_sweep_over_many_subjects_with_aggregations_is_one_statement(pool: PgP
         .define(
             "customers",
             "last_total",
-            Aggregation::last(ORDERS, "total", "placed_at").into(),
+            Aggregation::last(ORDERS, "total").by("placed_at").into(),
         )
         .unwrap();
     let query = facts
@@ -498,34 +504,63 @@ async fn the_database_computes_what_it_is_given_as_memory_would(pool: PgPool) {
             "customers",
             "orders_30d",
             Aggregation::count(ORDERS)
-                .within(Window::Days(30), "placed_at")
+                .within(Window::Days(30))
+                .by("placed_at")
                 .into(),
         )
         .unwrap();
-    for condition in [
-        "total > 50",
-        "total > 50.5 || status == 'open'",
-        "!(status in ['paid', 'shipped'])",
-        "status != 'paid'",
-        "customer.birthday == null",
-        "customer.birthday != null",
-        "customer.birthday < timestamp('2000-01-01T00:00:00Z')",
-        "!(customer.birthday < timestamp('2000-01-01T00:00:00Z'))",
-        "customer.name < 'a'",
-        "customer.name >= 'Z'",
-        "customer.name == 'ann'",
-        "customer.name.startsWith('B') || customer.name.endsWith('d')",
-        "customer.name.contains('v') || size(customer.name) == 4",
-        "placed_at > now - duration('48h')",
-        "placed_at <= now - duration('48h')",
-        "customer.district.name in []",
-        "customer.orders_30d == 1",
-        "customer.orders_30d != 1 && total >= 1",
-        "customer.district.parent_id == null && !(total < 1)",
+    // Each condition, and whether the database computes it.
+    for (condition, computed) in [
+        ("total > 50", true),
+        ("total > 50.5 || status == 'open'", true),
+        ("!(status in ['paid', 'shipped'])", true),
+        ("status != 'paid'", true),
+        ("customer.birthday == null", true),
+        ("customer.birthday != null", true),
+        (
+            "customer.birthday < timestamp('2000-01-01T00:00:00Z')",
+            true,
+        ),
+        (
+            "!(customer.birthday < timestamp('2000-01-01T00:00:00Z'))",
+            true,
+        ),
+        ("customer.name < 'a'", true),
+        ("customer.name >= 'Z'", true),
+        ("customer.name == 'ann'", true),
+        (
+            "customer.name.startsWith('B') || customer.name.endsWith('d')",
+            true,
+        ),
+        (
+            "customer.name.contains('v') || size(customer.name) == 4",
+            false,
+        ),
+        ("placed_at > now - duration('48h')", true),
+        ("placed_at <= now - duration('48h')", true),
+        ("customer.district.name in []", true),
+        ("customer.orders_30d == 1", true),
+        ("customer.orders_30d != 1 && total >= 1", true),
+        ("customer.district.parent_id == null && !(total < 1)", true),
+        ("customer.name == 'Ann' || customer.name != 'Bob'", true),
+        (
+            "!(customer.district_id == 1) && !(customer.district_id in [1, 3])",
+            true,
+        ),
+        ("customer.birthday == customer.birthday", true),
+        ("customer.name == 'ñandú' || !(status == 'paid')", true),
+        ("size(customer.name) != 0", false),
+        ("customer.name.startsWith('x') != true", false),
+        (
+            "(customer.birthday < timestamp('2000-01-01T00:00:00Z')) != true",
+            false,
+        ),
+        ("(customer.district.parent_id > 0) != true", false),
+        ("!(size(customer.name) in [3])", false),
     ] {
         let memory = format!("({condition}) ? true : false");
         let query = facts.query("orders").unwrap().filter(condition).unwrap();
-        assert!(query.in_memory().is_empty(), "{condition}");
+        assert_eq!(query.in_memory().is_empty(), computed, "{condition}");
         assert_eq!(
             holding(&pool, &facts, condition).await,
             holding(&pool, &facts, &memory).await,
@@ -624,4 +659,130 @@ async fn row_level_security_decides_the_rows_every_aggregation_reads(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(rows[0].fact("spent"), Some(&Value::Double(5010.0)));
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_infinite_or_not_a_number_value_reads_and_compares_as_cel_would(pool: PgPool) {
+    shop(&pool).await;
+    order(&pool, 1, 10.0, "paid", days(1)).await;
+    sqlx::raw_sql(
+        "INSERT INTO orders (id, customer_id, total, placed_at) VALUES
+             (gen_random_uuid(), 2, 'NaN', 'infinity'),
+             (gen_random_uuid(), 3, 5, '-infinity');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut facts = facts(&pool).await;
+    facts
+        .define(
+            "customers",
+            "latest",
+            Aggregation::max(ORDERS, "placed_at").into(),
+        )
+        .unwrap();
+    let query = facts.query("customers").unwrap().select("latest").unwrap();
+    let rows = query.fetch(&pool, &Scope::All, &at()).await.unwrap();
+    let latest: Vec<Value> = rows
+        .iter()
+        .map(|r| r.fact("latest").unwrap().clone())
+        .collect();
+    let Value::Timestamp(infinity) = latest[1] else {
+        panic!("{latest:?}")
+    };
+    let Value::Timestamp(minus_infinity) = latest[2] else {
+        panic!("{latest:?}")
+    };
+    assert!(infinity > SystemTime::from(now()) && minus_infinity < SystemTime::UNIX_EPOCH);
+
+    for condition in [
+        "total > 1.0",
+        "total == total",
+        "total != 10.0",
+        "placed_at > now",
+        "placed_at < timestamp('1970-01-01T00:00:00Z')",
+        "!(placed_at <= now)",
+    ] {
+        let memory = format!("({condition}) ? true : false");
+        assert_eq!(
+            holding(&pool, &facts, condition).await.len(),
+            holding(&pool, &facts, &memory).await.len(),
+            "{condition}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_timestamp_without_time_zone_is_a_time_of_the_reads_zone_whatever_the_session(
+    pool: PgPool,
+) {
+    shop(&pool).await;
+    sqlx::raw_sql(
+        "ALTER TABLE orders ADD COLUMN due_at timestamp;
+         GRANT SELECT (due_at) ON orders TO automations_reader;
+         INSERT INTO orders (id, customer_id, total, due_at)
+             VALUES (gen_random_uuid(), 1, 1, '2026-12-02 03:00');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut facts = facts(&pool).await;
+    facts
+        .define(
+            "customers",
+            "due_today",
+            Aggregation::count(ORDERS)
+                .within(Window::Days(0))
+                .by("due_at")
+                .into(),
+        )
+        .unwrap();
+    let query = facts
+        .query("orders")
+        .unwrap()
+        .select("due_at")
+        .unwrap()
+        .select("customer.due_today")
+        .unwrap();
+    let mexico = at().in_time_zone("America/Mexico_City");
+    let mut read = Vec::new();
+    for session in ["UTC", "Asia/Tokyo"] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(&format!("SET LOCAL TIME ZONE '{session}'"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for at in [at(), mexico.clone()] {
+            let rows = query.fetch(&mut *tx, &Scope::All, &at).await.unwrap();
+            read.push((
+                rows[0].fact("due_at").unwrap().clone(),
+                rows[0].fact("customer.due_today").unwrap().clone(),
+            ));
+        }
+        tx.rollback().await.unwrap();
+    }
+    let three_utc = Utc.with_ymd_and_hms(2026, 12, 2, 3, 0, 0).unwrap();
+    let three_mexico = Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap();
+    let expected = [
+        (Value::Timestamp(three_utc.into()), Value::Int(1)),
+        (Value::Timestamp(three_mexico.into()), Value::Int(1)),
+    ];
+    assert_eq!(read, [expected.clone(), expected].concat());
+}
+
+#[sqlx::test(migrations = false)]
+async fn now_is_the_moment_unless_the_subject_has_a_fact_of_that_name(pool: PgPool) {
+    shop(&pool).await;
+    sqlx::raw_sql("ALTER TABLE customers ADD COLUMN now date")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let facts = facts(&pool).await;
+    assert!(facts.check("orders", "placed_at < now").is_ok());
+    let err = facts.check("customers", "now < created_at").unwrap_err();
+    assert!(
+        matches!(err.cause(), Cause::NowTaken(s) if s == "customers"),
+        "{err}"
+    );
+    assert!(facts.check("orders", "customer.now < placed_at").is_ok());
 }

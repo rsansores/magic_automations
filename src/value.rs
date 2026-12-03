@@ -1,7 +1,7 @@
 use crate::model::FieldType;
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fmt;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// What a fact is, in a condition: the CEL type its values have.
 ///
@@ -80,8 +80,9 @@ pub enum Value {
     Double(f64),
     /// A `string`.
     String(String),
-    /// A `timestamp`; stored, with the `serde` feature, as RFC 3339 in
-    /// UTC.
+    /// A `timestamp`, to the microsecond; stored, with the `serde`
+    /// feature, as RFC 3339 in UTC. PostgreSQL's `infinity` and
+    /// `-infinity` are the latest and earliest moments a `timestamp` holds.
     #[cfg_attr(feature = "serde", serde(with = "rfc3339"))]
     Timestamp(SystemTime),
 }
@@ -111,7 +112,7 @@ impl Value {
             Value::Int(i) => cel::Value::Int(*i),
             Value::Double(d) => cel::Value::Float(*d),
             Value::String(s) => cel::Value::String(s.clone().into()),
-            Value::Timestamp(t) => cel::Value::Timestamp(DateTime::<Utc>::from(*t).fixed_offset()),
+            Value::Timestamp(t) => cel::Value::Timestamp(clamped(*t).fixed_offset()),
         }
     }
 
@@ -166,7 +167,38 @@ impl From<SystemTime> for Value {
 
 /// A moment in RFC 3339, in UTC, to the microsecond.
 pub(crate) fn rfc3339(time: SystemTime) -> String {
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    clamped(time).to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
+
+/// Microseconds from the Unix epoch, saturating.
+pub(crate) fn micros(time: SystemTime) -> i64 {
+    let saturate = |d: Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => saturate(after),
+        Err(before) => -saturate(before.duration()),
+    }
+}
+
+/// The moment `micros` microseconds from the Unix epoch.
+pub(crate) fn from_micros(micros: i64) -> SystemTime {
+    let d = Duration::from_micros(micros.unsigned_abs());
+    let moment = if micros >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(d)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(d)
+    };
+    moment.unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// A moment as chrono has it, to the microsecond: one beyond its range is
+/// its earliest or latest, as PostgreSQL's infinities order.
+pub(crate) fn clamped(time: SystemTime) -> DateTime<Utc> {
+    let m = micros(time);
+    DateTime::from_timestamp_micros(m).unwrap_or(if m < 0 {
+        DateTime::<Utc>::MIN_UTC
+    } else {
+        DateTime::<Utc>::MAX_UTC
+    })
 }
 
 #[cfg(feature = "serde")]
@@ -182,7 +214,7 @@ mod rfc3339 {
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
         let text = String::deserialize(d)?;
         DateTime::parse_from_rfc3339(&text)
-            .map(|t| SystemTime::from(t.with_timezone(&Utc)))
+            .map(|t| super::from_micros(t.with_timezone(&Utc).timestamp_micros()))
             .map_err(serde::de::Error::custom)
     }
 }
@@ -202,6 +234,18 @@ mod tests {
         assert_eq!(Value::from(3_i64).ty(), Some(ValueType::Int));
         assert!(Value::Null.is_null());
         assert_eq!(ValueType::Timestamp.to_string(), "timestamp");
+    }
+
+    #[test]
+    fn a_moment_beyond_any_date_is_the_latest_or_earliest() {
+        let far = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX) * 4_000);
+        assert_eq!(clamped(far), DateTime::<Utc>::MAX_UTC);
+        assert_eq!(
+            from_micros(i64::MAX),
+            SystemTime::UNIX_EPOCH + Duration::from_micros(i64::MAX.unsigned_abs())
+        );
+        assert_eq!(micros(from_micros(-5)), -5);
+        assert_eq!(clamped(from_micros(i64::MIN)), DateTime::<Utc>::MIN_UTC);
     }
 
     #[test]

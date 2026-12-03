@@ -186,7 +186,8 @@ and the key comes off the list — so the list never outlives its reasons.
 A condition is a [CEL](https://cel.dev) expression about a row of a
 subject. A name is a fact path from it — a field, through many-to-one
 relations, or a fact defined on a subject it reaches — and `now` is the
-moment it is read at. `Facts::check` checks one against the facts, so a
+moment it is read at (a condition about a subject that has a fact named
+`now` is refused: it could not say which). `Facts::check` checks one against the facts, so a
 condition that is saved is one that can be evaluated: its syntax, every
 path, every operator's types, a string compared with an enum field being
 one of its values, and every constant.
@@ -211,8 +212,10 @@ async fn check(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A field is a CEL value: text, a uuid and an enum are strings, an integer
-an `int`, a decimal a `double`, a boolean a `bool`, a timestamp and a date
-(midnight UTC) a `timestamp`. A JSON field, or one of another type, is no
+an `int`, a decimal a `double` (NaN is null), a boolean a `bool`, a
+timestamp a `timestamp` to the microsecond (`infinity` the latest moment,
+`-infinity` the earliest; one without time zone a time of the read's time
+zone), and a date midnight UTC. A JSON field, or one of another type, is no
 fact a condition can use, and neither is a path that walks a one-to-many
 relation: a list is asked about through a calculated fact. A condition
 calls the operators, `in` over a list of constants, `size`, `startsWith`,
@@ -235,7 +238,7 @@ async fn define(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     let orders = "orders_by_customer";
 
     // What a customer spent in the last 30 days, and how many of those orders were paid.
-    let month = |a: Aggregation| a.within(Window::Days(30), "placed_at");
+    let month = |a: Aggregation| a.within(Window::Days(30)).by("placed_at");
     facts.define("customers", "spent_30d", month(Aggregation::sum(orders, "total")).into())?;
     facts.define(
         "customers",
@@ -243,8 +246,8 @@ async fn define(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
         month(Aggregation::count(orders).filter("status == 'paid'")).into(),
     )?;
     // Today's orders against the average of the same weekday in the last four weeks.
-    let today = Aggregation::count(orders).within(Window::Days(0), "placed_at");
-    let weekday = Aggregation::count(orders).within(Window::SameWeekday(4), "placed_at");
+    let today = Aggregation::count(orders).within(Window::Days(0)).by("placed_at");
+    let weekday = Aggregation::count(orders).within(Window::SameWeekday(4)).by("placed_at");
     facts.define(
         "customers",
         "weekday_ratio",
@@ -267,17 +270,18 @@ async fn define(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 
 The list is a path of relations from the subject that walks a one-to-many
 relation (`orders_by_customer`, `customers_by_district.orders_by_customer`);
-the field, the time and the filter are about a row of it, through its
-many-to-one relations. A filter is a condition the database computes, so
-it compares fields and constants. A window is over a timestamp or date
-field, and ends at the moment of the read, so a read of the past sees what
-was known then:
+the field, the time (`by`) and the filter are about a row of it, through
+its many-to-one relations. A filter is a condition the database computes,
+so it compares fields and constants. The time is the timestamp or date
+field that dates a row: a window is over it, and `last` goes by it. A
+window ends at the moment of the read, so a read of the past sees what was
+known then:
 
 | Window | Written | Holds |
 |---|---|---|
-| `Window::Hours(n)` | `24h` | the last `n` hours |
-| `Window::Days(n)` | `30d` | today so far and the `n` calendar days before it (`0d`: today) |
-| `Window::SameWeekday(n)` | `4sw` | today's weekday in each of the `n` weeks before, whole days |
+| `Window::Hours(n)` | `24h` | the last `n` hours, up to 876 000 |
+| `Window::Days(n)` | `30d` | today so far and the `n` calendar days before it (`0d`: today), up to 36 500 |
+| `Window::SameWeekday(n)` | `4sw` | today's weekday in each of the `n` weeks before, whole days, up to 5 200 |
 
 Days are counted in the read's time zone (`At::in_time_zone`), UTC unless
 it says. A calculation no aggregation makes is registered as a Rust
@@ -329,9 +333,10 @@ async fn sweep(pool: sqlx::PgPool, facts: &Facts) -> Result<(), Box<dyn std::err
 
 The database computes the conditions joined by `&&` that compare facts
 and constants — `==` and `!=` as CEL has them for null, strings by their
-code points whatever the column's collation — or test strings; arithmetic,
-a conversion, `?:` and a registered fact are evaluated in memory, on the
-rows the statement returns. A condition that has an error for a row — a
+code points whatever the column's collation, a column an index serves
+compared bare — or test strings; arithmetic, a conversion, `?:`, an
+equality over an operation that can fail, and a registered fact are
+evaluated in memory, on the rows the statement returns. A condition that has an error for a row — a
 null compared with `<` — does not hold of it, in the database as in
 memory.
 
@@ -349,7 +354,7 @@ row.
 - [`examples/sweep.rs`](examples/sweep.rs): a calculated fact, a condition
   over it, and a sweep of every customer.
 
-Both run against [`examples/schema.sql`](examples/schema.sql):
+They run against [`examples/schema.sql`](examples/schema.sql):
 
 ```sh
 createdb shop

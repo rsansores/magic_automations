@@ -2,10 +2,12 @@ use crate::expr::{
     self, Cause, Conjunct, ExpressionError, FactUse, Kind, Node, Scope as Mode, UseKind,
 };
 use crate::facts::{Calculated, Registered, Resolved, Target};
+use crate::model::Field;
 use crate::model::{FieldType, Relation, Subject};
-use crate::sql::{self, ident, table, Bind, Binds, Render, Statement};
+use crate::sql::{self, ident, table, Bind, Binds, FactSql, Render, Statement};
+use crate::value::{clamped, from_micros, micros};
+use crate::window::Time;
 use crate::{window, Aggregation, Error, Facts, Formula, Function, PathError, Value, ValueType};
-use chrono::{DateTime, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{PgExecutor, Row as _};
 use std::collections::{BTreeMap, HashMap};
@@ -25,10 +27,10 @@ pub struct At {
 }
 
 impl At {
-    /// `now`, in UTC.
+    /// `now`, to the microsecond, its days counted in UTC.
     pub fn new(now: SystemTime) -> Self {
         At {
-            now,
+            now: from_micros(micros(now)),
             time_zone: "UTC".to_owned(),
         }
     }
@@ -48,7 +50,7 @@ impl At {
 
     /// The moment, as CEL's `now`.
     fn cel_now(&self) -> cel::Value {
-        cel::Value::Timestamp(DateTime::<Utc>::from(self.now).fixed_offset())
+        cel::Value::Timestamp(clamped(self.now).fixed_offset())
     }
 
     /// The time zone.
@@ -352,7 +354,7 @@ impl<'f> Query<'f> {
     /// The row of `key` whose facts read `values`, the registered ones
     /// null: those computed, and the conditions left to memory evaluated.
     fn evaluate(&self, key: Vec<Value>, mut values: Vec<Value>, context: &cel::Context) -> Row {
-        let mut verdict = Ok(true);
+        let mut errors: Vec<Option<String>> = vec![None; self.uses.len()];
         for (i, use_) in self.uses.iter().enumerate() {
             if use_.kind != UseKind::Registered {
                 continue;
@@ -362,7 +364,7 @@ impl<'f> Query<'f> {
             let value = (registered.function)(&args);
             match value.ty() {
                 Some(ty) if ty != registered.ty => {
-                    verdict = Err(format!(
+                    errors[i] = Some(format!(
                         "`{}` is a {}, and its function returned a {ty}",
                         use_.path, registered.ty
                     ));
@@ -372,18 +374,16 @@ impl<'f> Query<'f> {
             }
         }
 
-        if verdict.is_ok() {
-            let mut scope = context.new_inner_scope();
-            for (name, value) in tree(&self.uses, &values) {
-                scope.add_variable_from_value(name, value);
-            }
-            verdict = verdict_of(
-                self.conjuncts
-                    .iter()
-                    .filter(|c| !c.node.sql)
-                    .map(|c| expr::evaluate(&c.expr, &scope)),
-            );
+        let mut scope = context.new_inner_scope();
+        for (name, value) in tree(&self.uses, &values) {
+            scope.add_variable_from_value(name, value);
         }
+        let verdict = verdict_of(self.conjuncts.iter().filter(|c| !c.node.sql).map(|c| {
+            match reads(&c.node).iter().find_map(|&i| errors[i].clone()) {
+                Some(error) => Err(error),
+                None => expr::evaluate(&c.expr, &scope).map_err(|e| e.to_string()),
+            }
+        }));
 
         let facts = self
             .uses
@@ -435,9 +435,9 @@ impl<'f> Query<'f> {
             .primary_key()
             .unwrap_or_default()
             .iter()
-            .map(|c| {
-                ValueType::of(self.root.field(c).expect("a key column").ty())
-                    .unwrap_or(ValueType::String)
+            .map(|c| match self.root.field(c).expect("a key column").ty() {
+                FieldType::Decimal => ValueType::String,
+                ty => ValueType::of(ty).unwrap_or(ValueType::String),
             })
             .collect()
     }
@@ -445,7 +445,7 @@ impl<'f> Query<'f> {
 
 /// The verdict of the conditions evaluated in memory, as CEL's `&&` has
 /// it: false when one is false, an error when one is and none is false.
-fn verdict_of(results: impl Iterator<Item = cel::ResolveResult>) -> Result<bool, String> {
+fn verdict_of(results: impl Iterator<Item = Result<cel::Value, String>>) -> Result<bool, String> {
     let mut error = None;
     for result in results {
         match result {
@@ -456,7 +456,7 @@ fn verdict_of(results: impl Iterator<Item = cel::ResolveResult>) -> Result<bool,
                     .get_or_insert_with(|| format!("a condition is a bool, and this is {other:?}"));
             }
             Err(e) => {
-                error.get_or_insert_with(|| e.to_string());
+                error.get_or_insert(e);
             }
         }
     }
@@ -503,8 +503,8 @@ fn decode(row: &PgRow, i: usize, ty: ValueType) -> Result<Value, sqlx::Error> {
         ValueType::Double => row.try_get::<Option<f64>, _>(i)?.map(Value::Double),
         ValueType::String => row.try_get::<Option<String>, _>(i)?.map(Value::String),
         ValueType::Timestamp => row
-            .try_get::<Option<DateTime<Utc>>, _>(i)?
-            .map(|t| Value::Timestamp(t.into())),
+            .try_get::<Option<i64>, _>(i)?
+            .map(|t| Value::Timestamp(from_micros(t))),
     }
     .unwrap_or(Value::Null))
 }
@@ -578,9 +578,8 @@ fn on(a: &str, a_columns: &[String], b: &str, b_columns: &[String]) -> String {
 /// A fact's SQL, in each part of the statement.
 #[derive(Debug, Clone)]
 enum Plan {
-    /// A field: its expression over the root's joins, and its column of
-    /// `base`.
-    Field { base: String, column: String },
+    /// A field: its SQL over the root's joins, and its column of `base`.
+    Field { base: FactSql, column: String },
     /// A calculated fact: its expression over `base` and the aggregations.
     Calculated(String),
     /// A registered fact, computed in memory.
@@ -615,7 +614,7 @@ impl<'q, 'f> Writer<'q, 'f> {
 
     fn now(&mut self) -> String {
         if self.now.is_none() {
-            self.now = Some(self.binds.bind(Bind::Timestamp(self.at.now.into())));
+            self.now = Some(self.binds.bind(Bind::Timestamp(clamped(self.at.now))));
         }
         self.now.clone().expect("bound")
     }
@@ -627,6 +626,29 @@ impl<'q, 'f> Writer<'q, 'f> {
         self.zone.clone().expect("bound")
     }
 
+    /// A field of the row `alias`, as its [`ValueType`] reads it: a decimal
+    /// NaN is null, a timestamp without time zone is a time in the read's
+    /// zone, a date a timestamp at midnight UTC, and a field of no such
+    /// type text.
+    fn field(&mut self, alias: &str, field: &Field) -> FactSql {
+        let column = format!("{alias}.{}", ident(field.name()));
+        let value = match field.ty() {
+            FieldType::Integer => format!("{column}::int8"),
+            FieldType::Decimal => format!("NULLIF({column}::float8, 'NaN'::float8)"),
+            FieldType::Boolean => column.clone(),
+            FieldType::Timestamp if field.naive => {
+                format!("({column} AT TIME ZONE {})", self.zone())
+            }
+            FieldType::Timestamp => format!("{column}::timestamptz"),
+            FieldType::Date => format!("({column}::timestamp AT TIME ZONE 'UTC')"),
+            _ => format!("{column}::text"),
+        };
+        FactSql {
+            value,
+            column: field.plain.then_some(column),
+        }
+    }
+
     fn statement(mut self, scope: &Scope) -> Result<Statement, Error> {
         let query = self.query;
         let catalog = query.facts.catalog();
@@ -635,20 +657,30 @@ impl<'q, 'f> Writer<'q, 'f> {
 
         let mut joins = Joins::new(catalog, "\"r\"", "j");
         let key_types = query.key_types();
-        let mut base_columns: Vec<String> = query
+        let mut base_columns = Vec::new();
+        for (i, c) in query
             .root
             .primary_key()
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .map(|(i, c)| {
-                let field = query.root.field(c).expect("a key column");
-                format!("{} AS \"k{i}\"", sql::field("\"r\"", field))
-            })
-            .collect();
+        {
+            let field = query.root.field(c).expect("a key column");
+            let value = match field.ty() {
+                FieldType::Decimal => format!("\"r\".{}::text", ident(c)),
+                _ => self.field("\"r\"", field).value,
+            };
+            base_columns.push(format!("{value} AS \"k{i}\""));
+        }
         let mut columns: Vec<ValueType> = key_types.clone();
-        let mut select: Vec<String> = (0..key_types.len())
-            .map(|i| format!("\"b\".\"k{i}\""))
+        let read = |sql: String, ty: ValueType| match ty {
+            ValueType::Timestamp => sql::micros(&sql),
+            _ => sql,
+        };
+        let mut select: Vec<String> = key_types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| read(format!("\"b\".\"k{i}\""), *ty))
             .collect();
 
         let mut plans = Vec::with_capacity(query.uses.len());
@@ -660,8 +692,8 @@ impl<'q, 'f> Writer<'q, 'f> {
                 .expect("a use resolves");
             let plan = match resolved.target {
                 Target::Field(field) => {
-                    let base = sql::field(&joins.alias(&resolved.hops), field);
-                    base_columns.push(format!("{base} AS \"f{i}\""));
+                    let base = self.field(&joins.alias(&resolved.hops), field);
+                    base_columns.push(format!("{} AS \"f{i}\"", base.value));
                     Plan::Field {
                         base,
                         column: format!("\"b\".\"f{i}\""),
@@ -680,7 +712,7 @@ impl<'q, 'f> Writer<'q, 'f> {
             };
             match &plan {
                 Plan::Field { column: sql, .. } | Plan::Calculated(sql) => {
-                    select.push(sql.clone());
+                    select.push(read(sql.clone(), use_.ty));
                     columns.push(use_.ty);
                 }
                 Plan::Registered => {}
@@ -703,10 +735,10 @@ impl<'q, 'f> Writer<'q, 'f> {
                     if fields_only {
                         base.clone()
                     } else {
-                        column.clone()
+                        FactSql::value(column.clone())
                     }
                 }
-                Plan::Calculated(sql) => sql.clone(),
+                Plan::Calculated(sql) => FactSql::value(sql.clone()),
                 Plan::Registered => unreachable!("a registered fact is computed in memory"),
             };
             let sql = Render {
@@ -777,27 +809,22 @@ impl<'q, 'f> Writer<'q, 'f> {
         for (i, name) in primary.iter().enumerate() {
             let values = keys.iter().map(|k| k[i].key_text()).collect();
             let array = self.binds.bind(Bind::Texts(values));
+            let field = root.field(name).expect("a key column");
             let column = format!("\"r\".{}", ident(name));
-            let cast = match root.field(name).expect("a key column").ty() {
-                FieldType::Integer => Some("int8"),
-                FieldType::Decimal => Some("numeric"),
-                FieldType::Boolean => Some("bool"),
-                FieldType::Timestamp => Some("timestamptz"),
-                FieldType::Date => Some("date"),
-                FieldType::Uuid => Some("uuid"),
-                FieldType::Text => Some("text"),
-                _ => None,
+            let (column, ty) = match field.ty() {
+                FieldType::Integer => (column, "int8"),
+                FieldType::Decimal => (column, "numeric"),
+                FieldType::Boolean => (column, "bool"),
+                FieldType::Uuid => (column, "uuid"),
+                FieldType::Text => (column, "text"),
+                FieldType::Timestamp if !field.naive => (column, "timestamptz"),
+                FieldType::Timestamp | FieldType::Date => {
+                    (self.field("\"r\"", field).value, "timestamptz")
+                }
+                _ => (format!("{column}::text"), "text"),
             };
-            match cast {
-                Some(ty) => {
-                    columns.push(column);
-                    arrays.push(format!("{array}::{ty}[]"));
-                }
-                None => {
-                    columns.push(format!("{column}::text"));
-                    arrays.push(array);
-                }
-            }
+            columns.push(column);
+            arrays.push(format!("{array}::{ty}[]"));
         }
         Ok(if columns.len() == 1 {
             format!("{} = ANY({})", columns[0], arrays[0])
@@ -895,15 +922,21 @@ impl<'q, 'f> Writer<'q, 'f> {
         }
         let element = walk.subject();
         let mut joins = Joins::new(catalog, &previous, &format!("a{n}e"));
-        let value = aggregation
-            .field()
-            .map(|path| element_field(facts, element, &mut joins, path));
+        let value = match aggregation.field() {
+            Some(path) => {
+                let (field, alias) = element_field(facts, element, &mut joins, path);
+                let ty = ValueType::of(field.ty()).expect("usable");
+                Some((self.field(&alias, field).value, ty))
+            }
+            None => None,
+        };
         let time = aggregation.time().map(|path| {
             let (field, alias) = element_field(facts, element, &mut joins, path);
             let column = format!("{alias}.{}", ident(field.name()));
             match field.ty() {
-                FieldType::Date => (column, true),
-                _ => (format!("{column}::timestamptz"), false),
+                FieldType::Date => (column, Time::Date),
+                _ if field.naive => (column, Time::Naive),
+                _ => (column, Time::Zoned),
             }
         });
 
@@ -918,22 +951,19 @@ impl<'q, 'f> Writer<'q, 'f> {
             anchors.join(", ")
         )];
 
-        if let (Some(window), Some((t, date))) = (aggregation.window(), &time) {
+        if let (Some(window), Some((t, kind))) = (aggregation.window(), &time) {
             let (now, zone) = (self.now(), self.zone());
             let count = self.binds.bind(Bind::Int4(
                 i32::try_from(window.count()).expect("a window fits an int4"),
             ));
-            conditions.push(window::condition(window, t, *date, &now, &zone, &count));
+            conditions.push(window::condition(window, t, *kind, &now, &zone, &count));
         }
         if let Some(filter) = filter {
-            let uses: Vec<String> = filter
-                .facts
-                .iter()
-                .map(|u| {
-                    let (field, alias) = element_field(facts, element, &mut joins, &u.path);
-                    sql::field(&alias, field)
-                })
-                .collect();
+            let mut uses = Vec::with_capacity(filter.facts.len());
+            for u in &filter.facts {
+                let (field, alias) = element_field(facts, element, &mut joins, &u.path);
+                uses.push(self.field(&alias, field));
+            }
             let facts = |i: usize| uses[i].clone();
             for conjunct in &filter.conjuncts {
                 let sql = Render {
@@ -946,48 +976,54 @@ impl<'q, 'f> Writer<'q, 'f> {
             }
         }
 
-        let ty = value
-            .as_ref()
-            .map(|(field, _)| ValueType::of(field.ty()).expect("usable"));
-        let x = value
-            .as_ref()
-            .map(|(field, alias)| sql::field(alias, field))
-            .unwrap_or_default();
-        let aggregate = match (aggregation.function(), ty) {
-            (Function::Count, _) => "count(*)".to_owned(),
-            (Function::Sum, Some(ValueType::Int)) => format!("sum({x})::int8"),
-            (Function::Sum, _) => format!("sum({x})::float8"),
-            (Function::Avg, _) => format!("avg({x})::float8"),
-            (Function::Min, Some(ValueType::String)) => format!("min({x} COLLATE \"C\")"),
-            (Function::Max, Some(ValueType::String)) => format!("max({x} COLLATE \"C\")"),
-            (Function::Min, Some(ValueType::Bool)) => format!("bool_and({x})"),
-            (Function::Max, Some(ValueType::Bool)) => format!("bool_or({x})"),
-            (Function::Min, _) => format!("min({x})"),
-            (Function::Max, _) => format!("max({x})"),
-            (Function::Last, _) => {
-                let (t, _) = time.as_ref().expect("last has a time");
-                let mut order = vec![format!("{t} DESC NULLS LAST")];
-                for column in element.primary_key().unwrap_or_default() {
-                    order.push(format!("{previous}.{} DESC", ident(column)));
-                }
-                format!("(array_agg({x} ORDER BY {}))[1]", order.join(", "))
-            }
-        };
-
+        let (x, ty) = value.unwrap_or((String::new(), ValueType::Int));
         let name = ident(&format!("a{n}"));
         let keys: Vec<String> = group
             .iter()
             .enumerate()
             .map(|(j, g)| format!("{g} AS \"k{j}\""))
             .collect();
-        let by: Vec<String> = (1..=group.len()).map(|j| j.to_string()).collect();
-        self.ctes.push(format!(
-            "{name} AS (SELECT {}, {aggregate} AS \"v\" FROM {from}{} WHERE {} GROUP BY {})",
-            keys.join(", "),
-            joins.text,
-            and(&conditions),
-            by.join(", "),
-        ));
+        let aggregate = match (aggregation.function(), ty) {
+            (Function::Count, _) => "count(*)".to_owned(),
+            (Function::Sum, ValueType::Int) => format!("sum({x})::int8"),
+            (Function::Sum, _) => format!("sum({x})::float8"),
+            (Function::Avg, _) => format!("avg({x})::float8"),
+            (Function::Min, ValueType::String) => format!("min({x} COLLATE \"C\")"),
+            (Function::Max, ValueType::String) => format!("max({x} COLLATE \"C\")"),
+            (Function::Min, ValueType::Bool) => format!("bool_and({x})"),
+            (Function::Max, ValueType::Bool) => format!("bool_or({x})"),
+            (Function::Min, _) => format!("min({x})"),
+            (Function::Max, _) => format!("max({x})"),
+            (Function::Last, _) => {
+                // The latest row of each group, as an index on the key and
+                // the time finds it.
+                let (t, _) = time.as_ref().expect("last has a time");
+                let mut order = group.clone();
+                order.push(format!("{t} DESC NULLS LAST"));
+                for column in element.primary_key().unwrap_or_default() {
+                    order.push(format!("{previous}.{} DESC", ident(column)));
+                }
+                self.ctes.push(format!(
+                    "{name} AS (SELECT DISTINCT ON ({}) {}, {x} AS \"v\" FROM {from}{} WHERE {} ORDER BY {})",
+                    group.join(", "),
+                    keys.join(", "),
+                    joins.text,
+                    and(&conditions),
+                    order.join(", "),
+                ));
+                String::new()
+            }
+        };
+        if aggregation.function() != Function::Last {
+            let by: Vec<String> = (1..=group.len()).map(|j| j.to_string()).collect();
+            self.ctes.push(format!(
+                "{name} AS (SELECT {}, {aggregate} AS \"v\" FROM {from}{} WHERE {} GROUP BY {})",
+                keys.join(", "),
+                joins.text,
+                and(&conditions),
+                by.join(", "),
+            ));
+        }
         let join: Vec<String> = anchors
             .iter()
             .enumerate()
@@ -1047,7 +1083,7 @@ mod tests {
     use super::*;
     use crate::catalog::tests::sample;
     use crate::Window;
-    use chrono::TimeZone;
+    use chrono::{TimeZone, Utc};
 
     fn at() -> At {
         At::new(Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap().into())
@@ -1055,7 +1091,7 @@ mod tests {
 
     fn facts() -> Facts {
         let mut facts = Facts::new(sample());
-        let month = |a: Aggregation| a.within(Window::Days(30), "placed_at");
+        let month = |a: Aggregation| a.within(Window::Days(30)).by("placed_at");
         facts
             .define(
                 "customers",
@@ -1168,7 +1204,7 @@ mod tests {
         assert_eq!(sql.matches("WITH ").count(), 1, "{sql}");
         assert_eq!(sql.matches(" GROUP BY ").count(), 2, "{sql}");
         assert!(
-            sql.contains("sum(\"a0h0\".\"total\"::float8)::float8"),
+            sql.contains("sum(NULLIF(\"a0h0\".\"total\"::float8, 'NaN'::float8))::float8"),
             "{sql}"
         );
         assert!(sql.contains("count(*)"), "{sql}");
@@ -1246,7 +1282,58 @@ mod tests {
     }
 
     #[test]
-    fn a_registered_fact_of_the_wrong_type_is_an_error_of_the_row() {
+    fn an_equality_with_a_constant_compares_the_column_an_index_serves() {
+        let facts = facts();
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .filter("id == 3 && district_id != 2 && vip in [true] && id > 1")
+            .unwrap();
+        let sql = query.statement(&Scope::All, &at()).unwrap().sql;
+        assert!(
+            sql.contains("(\"r\".\"id\" = $1::int8 AND \"r\".\"id\" IS NOT NULL)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("(\"r\".\"district_id\" <> $2::int8 OR \"r\".\"district_id\" IS NULL)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("(\"r\".\"vip\" = ANY($3::bool[]) AND \"r\".\"vip\" IS NOT NULL)"),
+            "{sql}"
+        );
+        assert!(sql.contains("(\"r\".\"id\" > $4::int8)"), "{sql}");
+    }
+
+    #[test]
+    fn an_equality_over_an_operation_that_can_fail_stays_in_memory() {
+        let facts = facts();
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .filter("size(name) != 0 && name.startsWith('A') != true && (vip == true) == true && size(name) in [1]")
+            .unwrap();
+        assert!(query.in_database().is_empty(), "{:?}", query.in_database());
+    }
+
+    #[test]
+    fn an_equality_with_a_value_cel_has_an_error_for_is_null() {
+        let facts = facts();
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .filter("customer.name == string(now - duration('87000000h') - duration('87000000h'))")
+            .unwrap();
+        assert_eq!(
+            query.in_database(),
+            ["customer.name == string(now - duration('87000000h') - duration('87000000h'))"]
+        );
+        let sql = query.statement(&Scope::All, &at()).unwrap().sql;
+        assert!(sql.contains("WHERE true AND NULL::bool"), "{sql}");
+    }
+
+    #[test]
+    fn a_registered_fact_of_the_wrong_type_is_an_error_of_the_conditions_that_read_it() {
         let mut facts = Facts::new(sample());
         facts
             .register_fact("customers", "score", ValueType::Int, &["name"], |_| {
@@ -1268,6 +1355,21 @@ mod tests {
             row.error(),
             Some("`score` is a int, and its function returned a string")
         );
+
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .select("score")
+            .unwrap()
+            .filter("name == 'Ann'")
+            .unwrap();
+        let row = query.evaluate(
+            vec![],
+            vec![Value::Null, Value::from("Ann")],
+            &cel::Context::default(),
+        );
+        assert!(row.holds(), "{row:?}");
+        assert_eq!(row.fact("score"), Some(&Value::Null));
     }
 
     #[test]

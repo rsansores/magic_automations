@@ -11,7 +11,8 @@ What the catalogue reads and what the linter finds are unchanged.
   (`customer.spent_30d`): `Facts::define` a calculated fact, a `Formula` of
   `Aggregation`s (`Function`: count, sum, avg, min, max, last over a
   related list, of a field, with a CEL filter the database computes and a
-  `Window` of a time field), numbers and `+ - * /`;
+  `Window` over the time that dates a row, `Aggregation::by`), numbers and
+  `+ - * /`;
   `Facts::register_fact` a Rust function of other facts of the subject.
   Both are checked when defined, and refused with a `DefinitionError`
   naming the part: the list, the field, its type, the time, the window,
@@ -23,9 +24,10 @@ What the catalogue reads and what the linter finds are unchanged.
   after the moment of the read is in a window.
 - **Conditions.** `Facts::check` checks a CEL condition about a row of a
   subject — syntax, paths, operator types, enum values, constants — and
-  `ExpressionError` names its `Position` (offset, line, column) and its
-  `Cause`. `now` is the moment of the read. No macro over a list, no map,
-  no function but `size`, `startsWith`, `endsWith`, `contains` and the
+  `ExpressionError` names its `Position` (offset, line, column, in
+  characters) and its `Cause`. `now` is the moment of the read, and no
+  fact may be defined by that name. No macro over a list, no map, no
+  function but `size`, `startsWith`, `endsWith`, `contains` and the
   conversions.
 - **Queries.** `Facts::query` reads the facts of a subject's rows
   (`Query::select`) a condition holds of (`Query::filter`), for every row
@@ -37,7 +39,10 @@ What the catalogue reads and what the linter finds are unchanged.
   (`Query::in_memory`) and a `Row` says whether it holds. Every value is a
   bound parameter.
 - **Values.** `Value` and `ValueType`: what a fact is in a condition. A
-  moment is a `std::time::SystemTime`.
+  moment is a `std::time::SystemTime`, to the microsecond; `infinity` and
+  `-infinity` are the latest and earliest. A decimal NaN is null. A
+  timestamp without time zone is a time of the read's time zone, whatever
+  the session's.
 - **Paths.** `Catalog::walk` resolves a path of relations alone, to the
   subject it reaches (`Walk`) — an aggregation's list.
   `PathError::NotARelation` says "the path walks relations there" rather

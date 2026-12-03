@@ -24,13 +24,11 @@ pub enum Window {
     SameWeekday(u32),
 }
 
-/// The longest window: a hundred years of hours, days or weeks.
-const MAX: u32 = 876_000;
-
 /// A window that cannot be read: not `<n>h`, `<n>d` or `<n>sw`, with `n`
-/// up to 876 000, and from 1 but for days.
+/// from 1 (from 0 for days) and at most a hundred years: 876 000 hours,
+/// 36 500 days, 5 200 weeks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{0}` is no window: write <n>h (hours), <n>d (days, 0 for today) or <n>sw (the same weekday of n weeks), n up to 876000")]
+#[error("`{0}` is no window: write <n>h (hours, up to 876000), <n>d (days, 0 for today, up to 36500) or <n>sw (the same weekday of n weeks, up to 5200), n from 1")]
 pub struct WindowError(String);
 
 impl Window {
@@ -41,12 +39,18 @@ impl Window {
         }
     }
 
-    /// Refuses a window of no hours or weeks, or longer than the longest.
+    /// Refuses a window of no hours or weeks, or longer than a hundred
+    /// years.
     pub(crate) fn check(self) -> Result<Self, WindowError> {
-        match self {
-            Window::Hours(0) | Window::SameWeekday(0) => Err(WindowError(self.to_string())),
-            w if w.count() > MAX => Err(WindowError(self.to_string())),
-            w => Ok(w),
+        let (least, most) = match self {
+            Window::Hours(_) => (1, 876_000),
+            Window::Days(_) => (0, 36_500),
+            Window::SameWeekday(_) => (1, 5_200),
+        };
+        if (least..=most).contains(&self.count()) {
+            Ok(self)
+        } else {
+            Err(WindowError(self.to_string()))
         }
     }
 }
@@ -97,38 +101,67 @@ impl From<Window> for String {
     }
 }
 
-/// The SQL that holds of a row whose time is `t` within `window`: `now` and
-/// `zone` are the bound moment and time zone, `n` the bound count, and
-/// `date` says whether `t` is a date rather than a timestamp.
+/// What a window's time field is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Time {
+    /// A `timestamptz`.
+    Zoned,
+    /// A `timestamp` without time zone: a time of day in the read's zone.
+    Naive,
+    /// A `date`.
+    Date,
+}
+
+/// The SQL that holds of a row whose time is the column `t` within
+/// `window`: `now` and `zone` are the bound moment and time zone, `n` the
+/// bound count. The column is compared bare, so an index on it serves.
 pub(crate) fn condition(
     window: Window,
     t: &str,
-    date: bool,
+    time: Time,
     now: &str,
     zone: &str,
     n: &str,
 ) -> String {
     let today = format!("({now} AT TIME ZONE {zone})::date");
-    let midnight = |day: &str| format!("(({day})::timestamp AT TIME ZONE {zone})");
-    match (window, date) {
-        (Window::Hours(_), false) => {
-            format!("{t} >= {now} - make_interval(hours => {n}) AND {t} <= {now}")
-        }
-        (Window::Hours(_), true) => format!(
-            "{t} >= (({now} - make_interval(hours => {n})) AT TIME ZONE {zone})::date AND {t} <= {today}"
+    if time == Time::Date {
+        return match window {
+            Window::Hours(_) => format!(
+                "{t} >= (({now} - make_interval(hours => {n})) AT TIME ZONE {zone})::date AND {t} <= {today}"
+            ),
+            Window::Days(_) => format!("{t} >= {today} - {n} AND {t} <= {today}"),
+            Window::SameWeekday(_) => format!(
+                "{t} >= {today} - 7 * {n} AND {t} < {today} AND extract(isodow FROM {t}) = extract(isodow FROM {today})"
+            ),
+        };
+    }
+    type Sql = fn(&str, &str) -> String;
+    let (moment, midnight, weekday): (Sql, Sql, String) = match time {
+        Time::Naive => (
+            |m: &str, zone: &str| format!("({m} AT TIME ZONE {zone})"),
+            |day: &str, _: &str| format!("({day})::timestamp"),
+            format!("extract(isodow FROM {t})"),
         ),
-        (Window::Days(_), false) => format!(
-            "{t} >= {} AND {t} <= {now}",
-            midnight(&format!("{today} - {n}"))
+        _ => (
+            |m: &str, _: &str| m.to_owned(),
+            |day: &str, zone: &str| format!("(({day})::timestamp AT TIME ZONE {zone})"),
+            format!("extract(isodow FROM {t} AT TIME ZONE {zone})"),
         ),
-        (Window::Days(_), true) => format!("{t} >= {today} - {n} AND {t} <= {today}"),
-        (Window::SameWeekday(_), false) => format!(
-            "{t} >= {} AND {t} < {} AND extract(isodow FROM {t} AT TIME ZONE {zone}) = extract(isodow FROM {today})",
-            midnight(&format!("{today} - 7 * {n}")),
-            midnight(&today),
+    };
+    let to_now = format!("{t} <= {}", moment(now, zone));
+    match window {
+        Window::Hours(_) => format!(
+            "{t} >= {} AND {to_now}",
+            moment(&format!("{now} - make_interval(hours => {n})"), zone)
         ),
-        (Window::SameWeekday(_), true) => format!(
-            "{t} >= {today} - 7 * {n} AND {t} < {today} AND extract(isodow FROM {t}) = extract(isodow FROM {today})"
+        Window::Days(_) => format!(
+            "{t} >= {} AND {to_now}",
+            midnight(&format!("{today} - {n}"), zone)
+        ),
+        Window::SameWeekday(_) => format!(
+            "{t} >= {} AND {t} < {} AND {weekday} = extract(isodow FROM {today})",
+            midnight(&format!("{today} - 7 * {n}"), zone),
+            midnight(&today, zone),
         ),
     }
 }
@@ -167,15 +200,19 @@ mod tests {
             let err = s.parse::<Window>().unwrap_err();
             assert!(err.to_string().starts_with(&format!("`{s}` is no window")));
         }
-        assert_eq!("876000d".parse(), Ok(Window::Days(876_000)));
+        assert_eq!("36500d".parse(), Ok(Window::Days(36_500)));
+        assert_eq!("5200sw".parse(), Ok(Window::SameWeekday(5_200)));
         assert_eq!("0d".parse(), Ok(Window::Days(0)));
         assert!(Window::Hours(0).check().is_err());
-        assert!(Window::Days(876_001).check().is_err());
+        assert!(Window::Days(36_501).check().is_err());
     }
 
     #[test]
     fn hours_roll_and_days_begin_at_midnight_in_the_time_zone() {
-        let sql = |w, date| condition(w, "t", date, "$1", "$2", "$3");
+        let sql = |w, date: bool| {
+            let time = if date { Time::Date } else { Time::Zoned };
+            condition(w, "t", time, "$1", "$2", "$3")
+        };
         assert_eq!(
             sql(Window::Hours(24), false),
             "t >= $1 - make_interval(hours => $3) AND t <= $1"
@@ -192,14 +229,19 @@ mod tests {
 
     #[test]
     fn the_same_weekday_is_whole_days_of_past_weeks_today_left_out() {
-        let sql = condition(Window::SameWeekday(4), "t", false, "$1", "$2", "$3");
+        let sql = condition(Window::SameWeekday(4), "t", Time::Zoned, "$1", "$2", "$3");
         assert_eq!(
             sql,
             "t >= ((($1 AT TIME ZONE $2)::date - 7 * $3)::timestamp AT TIME ZONE $2) \
              AND t < ((($1 AT TIME ZONE $2)::date)::timestamp AT TIME ZONE $2) \
              AND extract(isodow FROM t AT TIME ZONE $2) = extract(isodow FROM ($1 AT TIME ZONE $2)::date)"
         );
-        let sql = condition(Window::SameWeekday(4), "d", true, "$1", "$2", "$3");
+        let sql = condition(Window::SameWeekday(4), "d", Time::Date, "$1", "$2", "$3");
         assert!(sql.contains("d < ($1 AT TIME ZONE $2)::date"));
+        let sql = condition(Window::Days(1), "n", Time::Naive, "$1", "$2", "$3");
+        assert_eq!(
+            sql,
+            "n >= (($1 AT TIME ZONE $2)::date - $3)::timestamp AND n <= ($1 AT TIME ZONE $2)"
+        );
     }
 }

@@ -1,5 +1,5 @@
 use crate::expr::{evaluate, Kind, Node, Op, Ty};
-use crate::model::{Field, FieldType, Subject};
+use crate::model::Subject;
 use crate::ValueType;
 use chrono::{DateTime, Utc};
 use sqlx::postgres::PgArguments;
@@ -111,26 +111,41 @@ pub(crate) fn table(subject: &Subject) -> String {
     format!("{}.{}", ident(subject.schema()), ident(subject.name()))
 }
 
-/// The value of `field` of the row `alias`, as its [`ValueType`] reads it:
-/// a date is a timestamp at midnight UTC; a field of no such type is read
-/// as text.
-pub(crate) fn field(alias: &str, field: &Field) -> String {
-    let column = format!("{alias}.{}", ident(field.name()));
-    match field.ty() {
-        FieldType::Integer => format!("{column}::int8"),
-        FieldType::Decimal => format!("{column}::float8"),
-        FieldType::Boolean => column,
-        FieldType::Timestamp => format!("{column}::timestamptz"),
-        FieldType::Date => format!("({column}::timestamp AT TIME ZONE 'UTC')"),
-        _ => format!("{column}::text"),
+/// A fact in SQL: its value as a condition reads it, and the column
+/// itself when the column compares as that value does — so a comparison
+/// with a constant is one an index serves.
+#[derive(Debug, Clone)]
+pub(crate) struct FactSql {
+    pub(crate) value: String,
+    pub(crate) column: Option<String>,
+}
+
+impl FactSql {
+    /// A value with no column to compare.
+    pub(crate) fn value(value: String) -> Self {
+        FactSql {
+            value,
+            column: None,
+        }
     }
+}
+
+/// A timestamp read as microseconds from the Unix epoch, `infinity` and
+/// `-infinity` the greatest and least of them: what no date library
+/// overflows on.
+pub(crate) fn micros(timestamp: &str) -> String {
+    format!(
+        "CASE WHEN isfinite({timestamp}) THEN (extract(epoch FROM {timestamp}) * 1000000)::int8 \
+         WHEN {timestamp} > 'epoch'::timestamptz THEN 9223372036854775807 \
+         WHEN {timestamp} < 'epoch'::timestamptz THEN -9223372036854775808 END"
+    )
 }
 
 /// What a node's rendering needs: each fact's SQL, the parameters, and the
 /// moment a node that reads it is evaluated at.
 pub(crate) struct Render<'a> {
     pub(crate) binds: &'a mut Binds,
-    pub(crate) facts: &'a dyn Fn(usize) -> String,
+    pub(crate) facts: &'a dyn Fn(usize) -> FactSql,
     pub(crate) context: &'a cel::Context<'a, 'a>,
 }
 
@@ -139,13 +154,13 @@ impl Render<'_> {
     /// null where CEL has an error, and no error where CEL has none.
     pub(crate) fn node(&mut self, node: &Node) -> String {
         if !node.facts {
-            return self.value(node);
+            return self.value(node).unwrap_or_else(|| null(node));
         }
         let Kind::Op(op, args) = &node.kind else {
             let Kind::Fact(i) = node.kind else {
                 unreachable!("a node that reads a fact is a fact or an operation")
             };
-            return (self.facts)(i);
+            return (self.facts)(i).value;
         };
         let collate = |n: &Node| {
             if n.ty == Ty::String {
@@ -156,17 +171,28 @@ impl Render<'_> {
         };
         match (op, args.as_slice()) {
             (Op::Eq | Op::Ne, [a, b]) => {
-                let not = if *op == Op::Eq { " NOT" } else { "" };
-                let c = if collate(a).is_empty() {
-                    collate(b)
-                } else {
-                    collate(a)
+                let (Some(x), Some(y)) = (self.operand(a), self.operand(b)) else {
+                    return "NULL::bool".to_owned();
                 };
-                format!(
-                    "({}{c} IS{not} DISTINCT FROM {})",
-                    self.node(a),
-                    self.node(b)
-                )
+                match (x, y) {
+                    (Operand::Column(c), Operand::Constant(k))
+                    | (Operand::Constant(k), Operand::Column(c)) => {
+                        if *op == Op::Eq {
+                            format!("({c} = {k} AND {c} IS NOT NULL)")
+                        } else {
+                            format!("({c} <> {k} OR {c} IS NULL)")
+                        }
+                    }
+                    (x, y) => {
+                        let not = if *op == Op::Eq { " NOT" } else { "" };
+                        let c = if collate(a).is_empty() {
+                            collate(b)
+                        } else {
+                            collate(a)
+                        };
+                        format!("({}{c} IS{not} DISTINCT FROM {})", x.value(), y.value())
+                    }
+                }
             }
             (Op::Lt | Op::Le | Op::Gt | Op::Ge, [a, b]) => {
                 let symbol = match op {
@@ -175,7 +201,8 @@ impl Render<'_> {
                     Op::Gt => ">",
                     _ => ">=",
                 };
-                format!("({}{} {symbol} {})", self.node(a), collate(a), self.node(b))
+                let (x, y) = (self.compared(a), self.compared(b));
+                format!("({x}{} {symbol} {y})", collate(a))
             }
             (Op::And, [a, b]) => format!("({} AND {})", self.node(a), self.node(b)),
             (Op::Or, [a, b]) => format!("({} OR {})", self.node(a), self.node(b)),
@@ -187,12 +214,16 @@ impl Render<'_> {
                     ..
                 }],
             ) if items.is_empty() => "false".to_owned(),
-            (Op::In, [a, b]) => format!(
-                "COALESCE({}{} = ANY({}), false)",
-                self.node(a),
-                collate(a),
-                self.node(b)
-            ),
+            (Op::In, [a, b]) => {
+                let list = self.node(b);
+                match self.operand(a) {
+                    Some(Operand::Column(c)) => format!("({c} = ANY({list}) AND {c} IS NOT NULL)"),
+                    Some(x) => {
+                        format!("COALESCE({}{} = ANY({list}), false)", x.value(), collate(a))
+                    }
+                    None => "NULL::bool".to_owned(),
+                }
+            }
             (Op::StartsWith, [a, b]) => {
                 format!(
                     "starts_with({} COLLATE \"C\", {})",
@@ -216,9 +247,39 @@ impl Render<'_> {
         }
     }
 
+    /// An operand of `==`, `!=` or `in` — a fact or a value — or none when
+    /// CEL has an error for it. A fact is its column when it has one that
+    /// compares as it does and the other side is a constant.
+    fn operand(&mut self, node: &Node) -> Option<Operand> {
+        match node.kind {
+            Kind::Fact(i) => {
+                let fact = (self.facts)(i);
+                Some(match fact.column {
+                    Some(column) => Operand::Column(column),
+                    None => Operand::Value(fact.value),
+                })
+            }
+            _ if node.facts => Some(Operand::Value(self.node(node))),
+            Kind::Const(cel::Value::Null) => Some(Operand::Value("NULL".to_owned())),
+            _ => self.value(node).map(Operand::Constant),
+        }
+    }
+
+    /// A side of `<`: a fact's column when it has one, which orders as its
+    /// value does.
+    fn compared(&mut self, node: &Node) -> String {
+        match node.kind {
+            Kind::Fact(i) => {
+                let fact = (self.facts)(i);
+                fact.column.unwrap_or(fact.value)
+            }
+            _ => self.node(node),
+        }
+    }
+
     /// A node that reads no fact, as a parameter: its constant, or its
-    /// value at the moment — or a null, when CEL has an error for it.
-    fn value(&mut self, node: &Node) -> String {
+    /// value at the moment; none when CEL has an error for it.
+    fn value(&mut self, node: &Node) -> Option<String> {
         let value = match &node.kind {
             Kind::Const(v) => Ok(v.clone()),
             _ => evaluate(
@@ -226,14 +287,33 @@ impl Render<'_> {
                 self.context,
             ),
         };
-        let null = || match node.ty.value_type() {
-            Some(ty) => format!("NULL::{}", ty.sql()),
-            None => "NULL".to_owned(),
-        };
-        match value {
-            Ok(value) => bind(self.binds, &value).unwrap_or_else(null),
-            Err(_) => null(),
+        bind(self.binds, &value.ok()?)
+    }
+}
+
+/// An operand of an equality.
+enum Operand {
+    /// A column that compares as its fact.
+    Column(String),
+    /// A bound constant, not null.
+    Constant(String),
+    /// Any other value.
+    Value(String),
+}
+
+impl Operand {
+    fn value(self) -> String {
+        match self {
+            Operand::Column(s) | Operand::Constant(s) | Operand::Value(s) => s,
         }
+    }
+}
+
+/// A typed null, for a node CEL has an error for.
+fn null(node: &Node) -> String {
+    match node.ty.value_type() {
+        Some(ty) => format!("NULL::{}", ty.sql()),
+        None => "NULL".to_owned(),
     }
 }
 

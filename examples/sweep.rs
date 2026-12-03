@@ -21,7 +21,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "customers",
         "spent_30d",
         Aggregation::sum("orders_by_customer", "total")
-            .within(Window::Days(30), "placed_at")
+            .within(Window::Days(30))
+            .by("placed_at")
             .into(),
     )?;
 
