@@ -112,6 +112,16 @@ pub(crate) enum Time {
     Date,
 }
 
+/// The SQL that holds of a row whose time, the column `t`, is not after
+/// the moment `now`.
+pub(crate) fn until(t: &str, time: Time, now: &str, zone: &str) -> String {
+    match time {
+        Time::Zoned => format!("{t} <= {now}"),
+        Time::Naive => format!("{t} <= ({now} AT TIME ZONE {zone})"),
+        Time::Date => format!("{t} <= ({now} AT TIME ZONE {zone})::date"),
+    }
+}
+
 /// The SQL that holds of a row whose time is the column `t` within
 /// `window`: `now` and `zone` are the bound moment and time zone, `n` the
 /// bound count. The column is compared bare, so an index on it serves.

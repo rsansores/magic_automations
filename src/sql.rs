@@ -145,6 +145,18 @@ pub(crate) fn micros(timestamp: &str) -> String {
     )
 }
 
+/// The `timestamptz[]` of the microseconds the `int8[]` parameter holds,
+/// in order: `±infinity` for the greatest and least, exact for the rest.
+pub(crate) fn moments(parameter: &str) -> String {
+    format!(
+        "ARRAY(SELECT CASE WHEN m = 9223372036854775807 THEN 'infinity'::timestamptz \
+         WHEN m = -9223372036854775808 THEN '-infinity'::timestamptz \
+         ELSE 'epoch'::timestamptz + (m / 1000000) * interval '1 second' \
+         + (m % 1000000) * interval '1 microsecond' END \
+         FROM unnest({parameter}) WITH ORDINALITY u(m, o) ORDER BY o)"
+    )
+}
+
 /// What a node's rendering needs: each fact's SQL, the parameters, and the
 /// moment a node that reads it is evaluated at.
 pub(crate) struct Render<'a> {

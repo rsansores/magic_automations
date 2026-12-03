@@ -373,7 +373,9 @@ pub(crate) fn check(
                 .unwrap_or(&first.msg);
             ExpressionError::new(source, offset, Cause::Syntax(message.to_owned()))
         })?;
+    let starts: Vec<usize> = source.char_indices().map(|(i, _)| i).collect();
     let mut checker = Checker {
+        starts: &starts,
         facts,
         root,
         scope,
@@ -384,7 +386,7 @@ pub(crate) fn check(
     };
     let mut parts = Vec::new();
     let mut ands = Vec::new();
-    split(&ast, &info, &mut parts, &mut ands);
+    split(&ast, &info, &starts, &mut parts, &mut ands);
     let chars: Vec<char> = source.chars().collect();
     let mut conjuncts = Vec::with_capacity(parts.len());
     for (i, part) in parts.into_iter().enumerate() {
@@ -415,30 +417,28 @@ pub(crate) fn check(
 fn split<'e>(
     e: &'e IdedExpr,
     info: &SourceInfo,
+    starts: &[usize],
     out: &mut Vec<&'e IdedExpr>,
     ands: &mut Vec<usize>,
 ) {
     if let Expr::Call(call) = &e.expr {
         if call.func_name == "_&&_" && call.target.is_none() && call.args.len() == 2 {
-            split(&call.args[0], info, out, ands);
+            split(&call.args[0], info, starts, out, ands);
             ands.push(
                 info.offset_for(e.id)
-                    .map_or(0, |(s, _)| chars(&info.source, s as usize)),
+                    .map_or(0, |(s, _)| chars(starts, s as usize)),
             );
-            split(&call.args[1], info, out, ands);
+            split(&call.args[1], info, starts, out, ands);
             return;
         }
     }
     out.push(e);
 }
 
-/// The characters before byte `offset` of `source`: cel's offsets are of
-/// bytes.
-fn chars(source: &str, offset: usize) -> usize {
-    source
-        .char_indices()
-        .take_while(|(i, _)| *i < offset)
-        .count()
+/// The characters before byte `offset`, given the byte each character
+/// starts at: cel's offsets are of bytes.
+fn chars(starts: &[usize], offset: usize) -> usize {
+    starts.partition_point(|&i| i < offset)
 }
 
 /// The text between two `&&`, trimmed, without the parentheses of a group
@@ -476,6 +476,8 @@ pub(crate) fn evaluate(expr: &IdedExpr, context: &cel::Context) -> cel::ResolveR
 }
 
 struct Checker<'a> {
+    /// The byte each character of the source starts at.
+    starts: &'a [usize],
     facts: &'a Facts,
     root: &'a Subject,
     scope: Scope,
@@ -495,8 +497,8 @@ impl Checker<'_> {
     fn span(&self, id: u64) -> (usize, usize) {
         self.info.offset_for(id).map_or((0, 0), |(s, e)| {
             (
-                chars(self.source, s as usize),
-                chars(self.source, e as usize),
+                chars(self.starts, s as usize),
+                chars(self.starts, e as usize),
             )
         })
     }
@@ -575,11 +577,19 @@ impl Checker<'_> {
         }
         if node.now {
             node.expr = Some(e.clone());
-            node.sql = node.ty.value_type().is_some();
+            node.sql = node.ty.value_type().is_some() && exact(&node);
             return Ok(node);
         }
         let value = evaluate(e, &cel::Context::default())
             .map_err(|err| self.error(node.start, Cause::Invalid(err.to_string())))?;
+        if nul(&value) {
+            return Err(self.error(
+                node.start,
+                Cause::Invalid(
+                    "a string with a NUL character, which no text the database holds is".to_owned(),
+                ),
+            ));
+        }
         node.sql = bindable(&value);
         node.ty = Ty::of_value(&value).unwrap_or(node.ty);
         node.kind = Kind::Const(value);
@@ -847,11 +857,8 @@ fn bindable(value: &cel::Value) -> bool {
     match value {
         cel::Value::UInt(u) => i64::try_from(*u).is_ok(),
         cel::Value::Float(f) => !f.is_nan(),
-        cel::Value::Bool(_)
-        | cel::Value::Int(_)
-        | cel::Value::String(_)
-        | cel::Value::Timestamp(_)
-        | cel::Value::Null => true,
+        cel::Value::Timestamp(_) => microseconds(value),
+        cel::Value::Bool(_) | cel::Value::Int(_) | cel::Value::String(_) | cel::Value::Null => true,
         cel::Value::List(items) => {
             items
                 .iter()
@@ -861,6 +868,36 @@ fn bindable(value: &cel::Value) -> bool {
                     Some(Ty::List(t)) if matches!(*t, Ty::Any | Ty::Bool | Ty::Int | Ty::UInt | Ty::Double | Ty::String | Ty::Timestamp)
                 )
         }
+        _ => false,
+    }
+}
+
+/// Whether a constant is a whole number of microseconds, as the database
+/// holds a timestamp: CEL holds nanoseconds.
+fn microseconds(value: &cel::Value) -> bool {
+    match value {
+        cel::Value::Timestamp(t) => t.timestamp_subsec_nanos() % 1000 == 0,
+        cel::Value::Duration(d) => d.subsec_nanos() % 1000 == 0,
+        cel::Value::List(items) => items.iter().all(microseconds),
+        _ => true,
+    }
+}
+
+/// Whether every constant of a node is microseconds, so that its value at
+/// the moment, which is microseconds, binds exactly.
+fn exact(node: &Node) -> bool {
+    match &node.kind {
+        Kind::Const(value) => microseconds(value),
+        Kind::List(items) | Kind::Op(_, items) => items.iter().all(exact),
+        Kind::Fact(_) | Kind::Now => true,
+    }
+}
+
+/// Whether a constant holds a NUL character.
+fn nul(value: &cel::Value) -> bool {
+    match value {
+        cel::Value::String(s) => s.contains('\0'),
+        cel::Value::List(items) => items.iter().any(nul),
         _ => false,
     }
 }
@@ -1088,6 +1125,42 @@ mod tests {
             .filter("total < double('NaN') && total in [1.0, double('NaN')] && total > 1.0")
             .unwrap();
         assert_eq!(query.in_database(), ["total > 1.0"]);
+    }
+
+    #[test]
+    fn a_constant_finer_than_a_microsecond_is_cels_alone() {
+        let facts = Facts::new(sample());
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .filter(
+                "placed_at >= timestamp('2026-12-01T00:00:00.0000005Z') && \
+                 placed_at < now - duration('500ns') && \
+                 placed_at in [timestamp('2026-12-01T00:00:00.000000001Z')] && \
+                 placed_at < now - duration('1us') && \
+                 placed_at > timestamp('2026-12-01T00:00:00.000001Z')",
+            )
+            .unwrap();
+        assert_eq!(
+            query.in_database(),
+            [
+                "placed_at < now - duration('1us')",
+                "placed_at > timestamp('2026-12-01T00:00:00.000001Z')"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_string_with_a_nul_character_is_refused() {
+        for source in [
+            "customer.name == 'a\\x00'",
+            "customer.name in ['b', 'a\\000']",
+        ] {
+            assert!(
+                matches!(refused("orders", source).2, Cause::Invalid(_)),
+                "{source}"
+            );
+        }
     }
 
     #[test]

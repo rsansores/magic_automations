@@ -273,9 +273,11 @@ relation (`orders_by_customer`, `customers_by_district.orders_by_customer`);
 the field, the time (`by`) and the filter are about a row of it, through
 its many-to-one relations. A filter is a condition the database computes,
 so it compares fields and constants. The time is the timestamp or date
-field that dates a row: a window is over it, and `last` goes by it. A
-window ends at the moment of the read, so a read of the past sees what was
-known then:
+field that dates a row: a window is over it, and `last` goes by it. An
+aggregation with a time reads nothing dated after the moment of the read,
+so a read of the past sees what was known then; one without a time reads
+every row, as a field reads its value now. A count or a sum through a
+relation that leads nowhere is null:
 
 | Window | Written | Holds |
 |---|---|---|
@@ -336,8 +338,9 @@ The database computes the conditions joined by `&&` that compare facts and
 constants — `==` and `!=` as CEL has them for null, strings by their code
 points whatever the column's collation, a column an index serves compared
 bare — or test strings. Arithmetic, a conversion, `?:`, an equality over an
-operation that can fail, a NaN, and a registered fact are evaluated in
-memory, on the rows the statement returns. A condition that has an error
+operation that can fail, a NaN, a timestamp or duration finer than the
+database's microsecond, and a registered fact are evaluated in memory, on
+the rows the statement returns. A condition that has an error
 for a row — a null compared with `<` — does not hold of it, in the database
 as in memory.
 

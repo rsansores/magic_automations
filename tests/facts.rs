@@ -498,6 +498,10 @@ async fn the_database_computes_what_it_is_given_as_memory_would(pool: PgPool) {
     ] {
         order(&pool, customer, total, status, days(day)).await;
     }
+    // Two orders a microsecond apart, for constants finer than that.
+    let first = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+    order(&pool, 1, 2.0, "open", first).await;
+    order(&pool, 1, 3.0, "open", first + Duration::microseconds(1)).await;
     let mut facts = facts(&pool).await;
     facts
         .define(
@@ -557,6 +561,24 @@ async fn the_database_computes_what_it_is_given_as_memory_would(pool: PgPool) {
         ),
         ("(customer.district.parent_id > 0) != true", false),
         ("!(size(customer.name) in [3])", false),
+        (
+            "placed_at >= timestamp('2026-12-01T00:00:00.0000005Z')",
+            false,
+        ),
+        (
+            "placed_at == timestamp('2026-12-01T00:00:00.0000005Z')",
+            false,
+        ),
+        (
+            "placed_at < timestamp('2026-12-01T00:00:00.0000009Z')",
+            false,
+        ),
+        ("placed_at < now - duration('500ns')", false),
+        (
+            "placed_at <= timestamp('2026-12-01T00:00:00.000001Z')",
+            true,
+        ),
+        ("placed_at < now - duration('1us')", true),
     ] {
         let memory = format!("({condition}) ? true : false");
         let query = facts.query("orders").unwrap().filter(condition).unwrap();
@@ -870,6 +892,14 @@ async fn a_moment_of_any_year_is_a_key_a_second_read_finds(pool: PgPool) {
     let query = facts.query("ticks").unwrap().select("label").unwrap();
     let rows = query.fetch(&pool, &Scope::All, &at()).await.unwrap();
     assert_eq!(rows.len(), 4);
+    let keyed = query
+        .statement(&Scope::Keys(vec![rows[0].key().to_vec()]), &at())
+        .unwrap();
+    assert!(
+        keyed.sql().contains("\"r\".\"at\" = ANY(ARRAY(SELECT CASE"),
+        "the key column is compared bare: {}",
+        keyed.sql()
+    );
     for row in &rows {
         let again = query
             .fetch(&pool, &Scope::Keys(vec![row.key().to_vec()]), &at())
@@ -877,5 +907,126 @@ async fn a_moment_of_any_year_is_a_key_a_second_read_finds(pool: PgPool) {
             .unwrap();
         assert_eq!(again.len(), 1, "{row:?}");
         assert_eq!(again[0].fact("label"), row.fact("label"));
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_aggregation_by_a_time_reads_nothing_after_the_moment(pool: PgPool) {
+    shop(&pool).await;
+    order(&pool, 1, 10.0, "paid", days(3)).await;
+    order(&pool, 1, 777.0, "paid", days(-180)).await;
+    let mut facts = facts(&pool).await;
+    facts
+        .define(
+            "customers",
+            "last_total",
+            Aggregation::last(ORDERS, "total").by("placed_at").into(),
+        )
+        .unwrap();
+    facts
+        .define(
+            "customers",
+            "spent",
+            Aggregation::sum(ORDERS, "total").by("placed_at").into(),
+        )
+        .unwrap();
+    facts
+        .define(
+            "customers",
+            "ever",
+            Aggregation::sum(ORDERS, "total").into(),
+        )
+        .unwrap();
+    assert_eq!(
+        values(&pool, &facts, "last_total", &at()).await[0],
+        Value::Double(10.0)
+    );
+    assert_eq!(
+        values(&pool, &facts, "spent", &at()).await[0],
+        Value::Double(10.0)
+    );
+    assert_eq!(
+        values(&pool, &facts, "ever", &at()).await[0],
+        Value::Double(787.0)
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_count_through_a_relation_that_leads_nowhere_is_null(pool: PgPool) {
+    shop(&pool).await;
+    sqlx::raw_sql("INSERT INTO districts (name, parent_id) VALUES ('North-East', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut facts = facts(&pool).await;
+    facts
+        .define(
+            "districts",
+            "customers_n",
+            Aggregation::count("customers_by_district").into(),
+        )
+        .unwrap();
+    let query = facts
+        .query("districts")
+        .unwrap()
+        .select("parent.customers_n")
+        .unwrap()
+        .filter("parent.customers_n == 2 || parent.customers_n == null")
+        .unwrap();
+    let rows = query.fetch(&pool, &Scope::All, &at()).await.unwrap();
+    let counts: Vec<(bool, &Value)> = rows
+        .iter()
+        .map(|r| (r.holds(), r.fact("parent.customers_n").unwrap()))
+        .collect();
+    // North and South have no parent; North-East's is North, of two customers.
+    assert_eq!(
+        counts,
+        [
+            (true, &Value::Null),
+            (true, &Value::Null),
+            (true, &Value::Int(2))
+        ]
+    );
+    let zero = facts
+        .query("districts")
+        .unwrap()
+        .filter("parent.customers_n == 0")
+        .unwrap();
+    assert!(zero
+        .fetch(&pool, &Scope::All, &at())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_key_without_time_zone_is_the_same_whatever_the_zone_of_the_read(pool: PgPool) {
+    shop(&pool).await;
+    // 02:30 does not exist in New York on 8 March 2026: clocks go from 02:00 to 03:00.
+    sqlx::raw_sql(
+        "CREATE TABLE readings (at timestamp PRIMARY KEY, label text NOT NULL);
+         INSERT INTO readings VALUES ('2026-03-08 02:30', 'in the gap'), ('2026-03-08 03:30', 'after'),
+                                     ('infinity', 'never');
+         GRANT SELECT ON readings TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let facts = facts(&pool).await;
+    let query = facts.query("readings").unwrap().select("label").unwrap();
+    let new_york = at().in_time_zone("America/New_York").unwrap();
+    let rows = query.fetch(&pool, &Scope::All, &new_york).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    let keys: Vec<&[Value]> = rows.iter().map(Row::key).collect();
+    assert_ne!(keys[0], keys[1]);
+    for row in &rows {
+        for read in [at(), new_york.clone()] {
+            let again = query
+                .fetch(&pool, &Scope::Keys(vec![row.key().to_vec()]), &read)
+                .await
+                .unwrap();
+            assert_eq!(again.len(), 1, "{row:?}");
+            assert_eq!(again[0].fact("label"), row.fact("label"));
+        }
     }
 }

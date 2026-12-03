@@ -17,9 +17,11 @@ use std::time::SystemTime;
 /// The moment a query reads its facts at, and the time zone its windows
 /// count calendar days in.
 ///
-/// Nothing is read after the moment — a window ends there, and `now` in a
-/// condition is it — so a query at a moment of the past reads what was
-/// known then, as far as the rows say.
+/// Nothing dated after the moment is read — an aggregation with a time
+/// ([`Aggregation::by`]) leaves out the rows after it, a window ends there,
+/// and `now` in a condition is it — so a query at a moment of the past
+/// reads what was known then, as far as the rows say. A field, and an
+/// aggregation with no time, read the rows as they are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct At {
     now: SystemTime,
@@ -39,6 +41,9 @@ fn time_zone(zone: &str) -> Result<(String, bool), TimeZoneError> {
     let error = || TimeZoneError(zone.to_owned());
     let digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
     if let Some(rest) = zone.strip_prefix(['+', '-']) {
+        if !rest.is_ascii() {
+            return Err(error());
+        }
         let (hours, minutes) = match rest.len() {
             2 => (rest, "00"),
             4 => rest.split_at(2),
@@ -730,6 +735,10 @@ impl<'q, 'f> Writer<'q, 'f> {
             let field = query.root.field(c).expect("a key column");
             let value = match field.ty() {
                 FieldType::Decimal => format!("\"r\".{}::text", ident(c)),
+                // A key is the same whatever the zone of the read.
+                FieldType::Timestamp if field.naive => {
+                    format!("(\"r\".{} AT TIME ZONE 'UTC')", ident(c))
+                }
                 _ => self.field("\"r\"", field).value,
             };
             base_columns.push(format!("{value} AS \"k{i}\""));
@@ -872,8 +881,8 @@ impl<'q, 'f> Writer<'q, 'f> {
         for (i, name) in primary.iter().enumerate() {
             let field = root.field(name).expect("a key column");
             if matches!(field.ty(), FieldType::Timestamp | FieldType::Date) {
-                // A moment is compared as it is read, in microseconds: no
-                // text of it is one PostgreSQL might not read back.
+                // A moment is bound in microseconds, as it is read: no text
+                // of it is one PostgreSQL might not read back.
                 let values = keys
                     .iter()
                     .map(|k| match k[i] {
@@ -881,8 +890,19 @@ impl<'q, 'f> Writer<'q, 'f> {
                         _ => None,
                     })
                     .collect();
-                columns.push(sql::micros(&self.field("\"r\"", field).value));
-                arrays.push(self.binds.bind(Bind::Micros(values)));
+                // The column bare, an index's, and the moments turned into
+                // its type.
+                let moments = sql::moments(&self.binds.bind(Bind::Micros(values)));
+                columns.push(format!("\"r\".{}", ident(name)));
+                arrays.push(match field.ty() {
+                    FieldType::Date => format!(
+                        "ARRAY(SELECT (m AT TIME ZONE 'UTC')::date FROM unnest({moments}) WITH ORDINALITY u(m, o) ORDER BY o)"
+                    ),
+                    _ if field.naive => format!(
+                        "ARRAY(SELECT m AT TIME ZONE 'UTC' FROM unnest({moments}) WITH ORDINALITY u(m, o) ORDER BY o)"
+                    ),
+                    _ => moments,
+                });
                 continue;
             }
             let values = keys.iter().map(|k| k[i].key_text()).collect();
@@ -1030,12 +1050,17 @@ impl<'q, 'f> Writer<'q, 'f> {
             anchors.join(", ")
         )];
 
-        if let (Some(window), Some((t, kind))) = (aggregation.window(), &time) {
+        if let Some((t, kind)) = &time {
             let (now, zone) = (self.now(), self.zone());
-            let count = self.binds.bind(Bind::Int4(
-                i32::try_from(window.count()).expect("a window fits an int4"),
-            ));
-            conditions.push(window::condition(window, t, *kind, &now, &zone, &count));
+            conditions.push(match aggregation.window() {
+                Some(window) => {
+                    let count = self.binds.bind(Bind::Int4(
+                        i32::try_from(window.count()).expect("a window fits an int4"),
+                    ));
+                    window::condition(window, t, *kind, &now, &zone, &count)
+                }
+                None => window::until(t, *kind, &now, &zone),
+            });
         }
         if let Some(filter) = filter {
             let mut uses = Vec::with_capacity(filter.facts.len());
@@ -1111,7 +1136,18 @@ impl<'q, 'f> Writer<'q, 'f> {
         self.aggregation_joins
             .push_str(&format!(" LEFT JOIN {name} ON {}", join.join(" AND ")));
         match aggregation.function() {
-            Function::Count | Function::Sum => format!("COALESCE({name}.\"v\", 0)"),
+            // None for no rows, unless there is no row to aggregate for: a
+            // relation that leads nowhere.
+            Function::Count | Function::Sum => {
+                let nowhere: Vec<String> = anchors
+                    .iter()
+                    .map(|a| format!("\"b\".{a} IS NULL"))
+                    .collect();
+                format!(
+                    "CASE WHEN {} THEN NULL ELSE COALESCE({name}.\"v\", 0) END",
+                    nowhere.join(" OR ")
+                )
+            }
             _ => format!("{name}.\"v\""),
         }
     }
@@ -1262,7 +1298,9 @@ mod tests {
         assert!(base.contains("WHERE true AND \"r\".\"vip\""), "{base}");
         let (_, main) = rest.rsplit_once(" SELECT ").unwrap();
         assert!(
-            main.contains("WHERE (NULLIF(COALESCE(\"a0\".\"v\", 0), 'NaN'::float8) > $"),
+            main.contains(
+                "WHERE (NULLIF(CASE WHEN \"b\".\"n0_0\" IS NULL THEN NULL ELSE COALESCE(\"a0\".\"v\", 0) END, 'NaN'::float8) > $"
+            ),
             "{main}"
         );
     }

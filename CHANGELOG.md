@@ -20,13 +20,16 @@ What the catalogue reads and what the linter finds are unchanged.
 - **Windows.** `Window::Hours` (`24h`), `Window::Days` (`30d`, calendar
   days in the read's time zone, today included; `0d` is today) and
   `Window::SameWeekday` (`4sw`, today's weekday in each of the weeks
-  before), `FromStr` and `Display` in that form (`WindowError`). Nothing
-  after the moment of the read is in a window.
+  before), `FromStr` and `Display` in that form (`WindowError`). An
+  aggregation with a time reads nothing dated after the moment of the
+  read, window or not; one without a time reads every row. A count or a
+  sum through a relation that leads nowhere is null, not 0.
 - **Conditions.** `Facts::check` checks a CEL condition about a row of a
   subject — syntax, paths, operator types, enum values, constants — and
   `ExpressionError` names its `Position` (offset, line, column, in
   characters) and its `Cause`. `now` is the moment of the read, and no
-  fact may be defined by that name. No macro over a list, no map, no
+  fact may be defined by that name. A string constant holding a NUL
+  character is refused, as no text the database holds is one. No macro over a list, no map, no
   function but `size`, `startsWith`, `endsWith`, `contains` and the
   conversions.
 - **Queries.** `Facts::query` reads the facts of a subject's rows
@@ -35,7 +38,9 @@ What the catalogue reads and what the linter finds are unchanged.
   statement (`Query::statement`, `Statement`) run on any sqlx executor
   (`Query::fetch`), each aggregation a grouped subquery. The conditions
   joined by `&&` the database computes as CEL would are its `WHERE`
-  (`Query::in_database`); the rest is evaluated in memory
+  (`Query::in_database`) — a timestamp or duration constant finer than a
+  microsecond, which the database cannot hold, is not; the rest is
+  evaluated in memory
   (`Query::in_memory`) and a `Row` says whether it holds, and why a
   registered fact has no value (`Row::fault`). Every value is a bound
   parameter. A time zone is a name or an ISO 8601 offset (`-06`,
@@ -43,9 +48,11 @@ What the catalogue reads and what the linter finds are unchanged.
   the other (`TimeZoneError`).
 - **Values.** `Value` and `ValueType`: what a fact is in a condition. A
   moment is a `std::time::SystemTime`, to the microsecond, of any year
-  PostgreSQL holds; `infinity` and `-infinity` are the latest and earliest. A decimal NaN is null. A
-  timestamp without time zone is a time of the read's time zone, whatever
-  the session's.
+  PostgreSQL holds; `infinity` and `-infinity` are the latest and
+  earliest. A decimal NaN is null. A timestamp without time zone is a
+  time of the read's time zone, whatever the session's; as a key, it is
+  read in UTC, so a key is the same whatever the zone of the read, and a
+  keyed read compares the key column as it is, for its index.
 - **Paths.** `Catalog::walk` resolves a path of relations alone, to the
   subject it reaches (`Walk`) — an aggregation's list.
   `PathError::NotARelation` says "the path walks relations there" rather
