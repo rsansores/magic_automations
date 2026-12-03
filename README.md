@@ -187,10 +187,10 @@ A condition is a [CEL](https://cel.dev) expression about a row of a
 subject. A name is a fact path from it — a field, through many-to-one
 relations, or a fact defined on a subject it reaches — and `now` is the
 moment it is read at (a condition that says `now` about a subject that has
-a fact of that name is refused: it could not say which). `Facts::check` checks one against the facts, so a
-condition that is saved is one that can be evaluated: its syntax, every
-path, every operator's types, a string compared with an enum field being
-one of its values, and every constant.
+a fact of that name is refused: it could not say which). `Facts::check`
+checks one against the facts, so a condition that is saved is one that can
+be evaluated: its syntax, every path, every operator's types, a string
+compared with an enum field being one of its values, and every constant.
 
 ```rust,no_run
 use magic_automations::{Catalog, Cause, Facts};
@@ -284,9 +284,9 @@ known then:
 | `Window::SameWeekday(n)` | `4sw` | today's weekday in each of the `n` weeks before, whole days, up to 5 200 |
 
 Days are counted in the read's time zone (`At::in_time_zone`: a zone name,
-or an ISO offset such as `-06:00`), UTC unless it says. A calculation no
-aggregation makes is registered as a Rust function of other facts of the
-subject, read in the same statement:
+or an ISO 8601 offset such as `-06` or `-06:00`), UTC unless it says. A
+calculation no aggregation makes is registered as a Rust function of other
+facts of the subject, read in the same statement:
 
 ```rust,no_run
 use magic_automations::{DefinitionError, Facts, Value, ValueType};
@@ -332,14 +332,14 @@ async fn sweep(pool: sqlx::PgPool, facts: &Facts) -> Result<(), Box<dyn std::err
 }
 ```
 
-The database computes the conditions joined by `&&` that compare facts
-and constants — `==` and `!=` as CEL has them for null, strings by their
-code points whatever the column's collation, a column an index serves
-compared bare — or test strings. Arithmetic, a conversion, `?:`, an
-equality over an operation that can fail, a NaN, and a registered fact are
-evaluated in memory, on the rows the statement returns. A condition that has an error for a row — a
-null compared with `<` — does not hold of it, in the database as in
-memory.
+The database computes the conditions joined by `&&` that compare facts and
+constants — `==` and `!=` as CEL has them for null, strings by their code
+points whatever the column's collation, a column an index serves compared
+bare — or test strings. Arithmetic, a conversion, `?:`, an equality over an
+operation that can fail, a NaN, and a registered fact are evaluated in
+memory, on the rows the statement returns. A condition that has an error
+for a row — a null compared with `<` — does not hold of it, in the database
+as in memory.
 
 Which rows the statement reads, of the subject and of every list an
 aggregation runs over, is row-level security's to decide: run it in a

@@ -172,7 +172,7 @@ async fn thirty_days_are_the_last_thirty_calendar_days_in_the_time_zone(pool: Pg
             Value::Double(100.0)
         ]
     );
-    let mexico = at().in_time_zone("America/Mexico_City");
+    let mexico = at().in_time_zone("America/Mexico_City").unwrap();
     assert_eq!(
         values(&pool, &facts, "spent_30d", &mexico).await,
         [Value::Double(100.0), Value::Double(0.0), Value::Double(0.0)]
@@ -744,7 +744,7 @@ async fn a_timestamp_without_time_zone_is_a_time_of_the_reads_zone_whatever_the_
         .unwrap()
         .select("customer.due_today")
         .unwrap();
-    let mexico = at().in_time_zone("America/Mexico_City");
+    let mexico = at().in_time_zone("America/Mexico_City").unwrap();
     let mut read = Vec::new();
     for session in ["UTC", "Asia/Tokyo"] {
         let mut tx = pool.begin().await.unwrap();
@@ -812,10 +812,12 @@ async fn an_iso_offset_is_the_zone_of_that_offset(pool: PgPool) {
         .unwrap();
     let today = |zone: &'static str| {
         let (pool, facts) = (&pool, &facts);
-        async move { values(pool, facts, "today", &at().in_time_zone(zone)).await[0].clone() }
+        async move { values(pool, facts, "today", &at().in_time_zone(zone).unwrap()).await[0].clone() }
     };
     assert_eq!(today("America/Mexico_City").await, Value::Int(0));
     assert_eq!(today("-06:00").await, Value::Int(0));
+    assert_eq!(today("-06").await, Value::Int(0));
+    assert_eq!(today("-0600").await, Value::Int(0));
     assert_eq!(today("+06:00").await, Value::Int(1));
 }
 
@@ -850,4 +852,30 @@ async fn a_decimal_key_is_read_exactly_and_rows_come_in_its_order(pool: PgPool) 
         .await
         .unwrap();
     assert_eq!(again[0].fact("label"), Some(&Value::from("long")));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_moment_of_any_year_is_a_key_a_second_read_finds(pool: PgPool) {
+    shop(&pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE ticks (at timestamptz PRIMARY KEY, label text NOT NULL);
+         INSERT INTO ticks VALUES ('9999-12-31T23:59:59-06:00', 'end of time'), ('infinity', 'never'),
+                                  ('0001-01-01 00:00:00+00 BC', 'long ago'), ('2026-12-02T12:00:00.123456Z', 'now');
+         GRANT SELECT ON ticks TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let facts = facts(&pool).await;
+    let query = facts.query("ticks").unwrap().select("label").unwrap();
+    let rows = query.fetch(&pool, &Scope::All, &at()).await.unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in &rows {
+        let again = query
+            .fetch(&pool, &Scope::Keys(vec![row.key().to_vec()]), &at())
+            .await
+            .unwrap();
+        assert_eq!(again.len(), 1, "{row:?}");
+        assert_eq!(again[0].fact("label"), row.fact("label"));
+    }
 }

@@ -89,7 +89,7 @@ pub use formula::{Aggregation, Formula, Function};
 pub use lint::{Conventions, Finding, Report};
 pub use model::{Cardinality, Field, FieldType, Relation, Subject, Table, Trigger};
 pub use path::{Fact, PathError, Walk};
-pub use query::{At, Query, Row, Scope};
+pub use query::{At, Query, Row, Scope, TimeZoneError};
 pub use sql::Statement;
 pub use value::{Value, ValueType};
 pub use window::{Window, WindowError};

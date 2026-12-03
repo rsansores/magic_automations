@@ -24,6 +24,39 @@ use std::time::SystemTime;
 pub struct At {
     now: SystemTime,
     time_zone: String,
+    /// Whether the time zone is an offset, `±hh:mm`.
+    offset: bool,
+}
+
+/// A time zone [`At::in_time_zone`] refuses: an offset not in ISO 8601,
+/// such as POSIX's `UTC-6`, whose sign is the other.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is no time zone: write a zone name (America/Mexico_City) or an ISO 8601 offset (-06, -0600, -06:00)")]
+pub struct TimeZoneError(String);
+
+/// A time zone as the statement binds it, and whether it is an offset.
+fn time_zone(zone: &str) -> Result<(String, bool), TimeZoneError> {
+    let error = || TimeZoneError(zone.to_owned());
+    let digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(rest) = zone.strip_prefix(['+', '-']) {
+        let (hours, minutes) = match rest.len() {
+            2 => (rest, "00"),
+            4 => rest.split_at(2),
+            5 if rest.as_bytes()[2] == b':' => (&rest[..2], &rest[3..]),
+            _ => return Err(error()),
+        };
+        if !digits(hours) || !digits(minutes) || hours > "15" || minutes > "59" {
+            return Err(error());
+        }
+        return Ok((format!("{}{hours}:{minutes}", &zone[..1]), true));
+    }
+    let posix = zone.char_indices().any(|(i, c)| {
+        matches!(c, '+' | '-') && zone[i + 1..].starts_with(|d: char| d.is_ascii_digit())
+    });
+    if zone.is_empty() || (posix && !zone.contains('/')) {
+        return Err(error());
+    }
+    Ok((zone.to_owned(), false))
 }
 
 impl At {
@@ -32,15 +65,22 @@ impl At {
         At {
             now: from_micros(micros(now)),
             time_zone: "UTC".to_owned(),
+            offset: false,
         }
     }
 
-    /// The same moment, its days counted in `time_zone`: a name the
-    /// database knows (`America/Mexico_City`), or an ISO 8601 offset from
-    /// UTC (`-06:00`, behind it). One it does not know fails the query.
-    pub fn in_time_zone(mut self, time_zone: &str) -> Self {
-        time_zone.clone_into(&mut self.time_zone);
-        self
+    /// The same moment, its days counted in `time_zone`: a zone name the
+    /// database knows (`America/Mexico_City`, `Etc/GMT+6`), or an ISO 8601
+    /// offset from UTC (`-06`, `-0600`, `-06:00`: behind it). A name the
+    /// database does not know fails the query.
+    ///
+    /// # Errors
+    ///
+    /// [`TimeZoneError`] for an offset not in ISO 8601 — POSIX's `UTC-6`,
+    /// which PostgreSQL reads as six hours ahead — or no zone at all.
+    pub fn in_time_zone(mut self, time_zone: &str) -> Result<Self, TimeZoneError> {
+        (self.time_zone, self.offset) = self::time_zone(time_zone)?;
+        Ok(self)
     }
 
     /// The moment.
@@ -53,7 +93,7 @@ impl At {
         cel::Value::Timestamp(clamped(self.now).fixed_offset())
     }
 
-    /// The time zone.
+    /// The time zone: a name, or an offset written `±hh:mm`.
     pub fn time_zone(&self) -> &str {
         &self.time_zone
     }
@@ -459,15 +499,6 @@ impl<'f> Query<'f> {
     }
 }
 
-/// Whether `zone` is an ISO 8601 offset: `+hh:mm` or `-hh:mm`.
-fn iso_offset(zone: &str) -> bool {
-    let b = zone.as_bytes();
-    b.len() == 6
-        && matches!(b[0], b'+' | b'-')
-        && b[3] == b':'
-        && [1, 2, 4, 5].iter().all(|&i| b[i].is_ascii_digit())
-}
-
 /// The verdict of the conditions evaluated in memory, as CEL's `&&` has
 /// it: false when one is false, an error when one is and none is false.
 fn verdict_of(results: impl Iterator<Item = Result<cel::Value, String>>) -> Result<bool, String> {
@@ -648,9 +679,8 @@ impl<'q, 'f> Writer<'q, 'f> {
     /// PostgreSQL would read it as a POSIX zone, whose sign is the other.
     fn zone(&mut self) -> String {
         if self.zone.is_none() {
-            let zone = &self.at.time_zone;
-            let mut parameter = self.binds.bind(Bind::Text(zone.clone()));
-            if iso_offset(zone) {
+            let mut parameter = self.binds.bind(Bind::Text(self.at.time_zone.clone()));
+            if self.at.offset {
                 parameter.push_str("::interval");
             }
             self.zone = Some(parameter);
@@ -840,9 +870,23 @@ impl<'q, 'f> Writer<'q, 'f> {
         let mut columns = Vec::with_capacity(primary.len());
         let mut arrays = Vec::with_capacity(primary.len());
         for (i, name) in primary.iter().enumerate() {
+            let field = root.field(name).expect("a key column");
+            if matches!(field.ty(), FieldType::Timestamp | FieldType::Date) {
+                // A moment is compared as it is read, in microseconds: no
+                // text of it is one PostgreSQL might not read back.
+                let values = keys
+                    .iter()
+                    .map(|k| match k[i] {
+                        Value::Timestamp(t) => Some(micros(t)),
+                        _ => None,
+                    })
+                    .collect();
+                columns.push(sql::micros(&self.field("\"r\"", field).value));
+                arrays.push(self.binds.bind(Bind::Micros(values)));
+                continue;
+            }
             let values = keys.iter().map(|k| k[i].key_text()).collect();
             let array = self.binds.bind(Bind::Texts(values));
-            let field = root.field(name).expect("a key column");
             let column = format!("\"r\".{}", ident(name));
             let (column, ty) = match field.ty() {
                 FieldType::Integer => (column, "int8"),
@@ -850,10 +894,6 @@ impl<'q, 'f> Writer<'q, 'f> {
                 FieldType::Boolean => (column, "bool"),
                 FieldType::Uuid => (column, "uuid"),
                 FieldType::Text => (column, "text"),
-                FieldType::Timestamp if !field.naive => (column, "timestamptz"),
-                FieldType::Timestamp | FieldType::Date => {
-                    (self.field("\"r\"", field).value, "timestamptz")
-                }
                 _ => (format!("{column}::text"), "text"),
             };
             columns.push(column);
@@ -880,7 +920,13 @@ impl<'q, 'f> Writer<'q, 'f> {
         context: &cel::Context,
     ) -> String {
         let mut filters = calculated.filters.iter();
-        self.formula(alias, subject, &calculated.formula, &mut filters, context)
+        let sql = self.formula(alias, subject, &calculated.formula, &mut filters, context);
+        // An infinity less an infinity is NaN, which CEL and PostgreSQL
+        // order differently: it is null, as a stored NaN is.
+        match calculated.ty {
+            ValueType::Double => format!("NULLIF({sql}, 'NaN'::float8)"),
+            _ => sql,
+        }
     }
 
     fn formula(
@@ -1216,7 +1262,7 @@ mod tests {
         assert!(base.contains("WHERE true AND \"r\".\"vip\""), "{base}");
         let (_, main) = rest.rsplit_once(" SELECT ").unwrap();
         assert!(
-            main.contains("WHERE (COALESCE(\"a0\".\"v\", 0) > $"),
+            main.contains("WHERE (NULLIF(COALESCE(\"a0\".\"v\", 0), 'NaN'::float8) > $"),
             "{main}"
         );
     }
@@ -1261,13 +1307,34 @@ mod tests {
             .unwrap();
         let sql = |zone: &str| {
             query
-                .statement(&Scope::All, &at().in_time_zone(zone))
+                .statement(&Scope::All, &at().in_time_zone(zone).unwrap())
                 .unwrap()
                 .sql
         };
-        assert!(sql("-06:00").contains("AT TIME ZONE $2::text::interval"));
+        assert!(sql("-06").contains("AT TIME ZONE $2::text::interval"));
         assert!(sql("America/Mexico_City").contains("AT TIME ZONE $2::text)"));
-        assert!(!iso_offset("-6:00") && !iso_offset("UTC") && iso_offset("+05:30"));
+        for (zone, written) in [("-06", "-06:00"), ("+0530", "+05:30"), ("-06:00", "-06:00")] {
+            assert_eq!(at().in_time_zone(zone).unwrap().time_zone(), written);
+        }
+        for name in ["UTC", "America/Mexico_City", "Etc/GMT+6", "EST5EDT"] {
+            assert_eq!(at().in_time_zone(name).unwrap().time_zone(), name);
+        }
+        for refused in [
+            "",
+            "-6",
+            "UTC-6",
+            "GMT+3",
+            "+06:0",
+            "-16",
+            "+05:60",
+            "-06:00:00",
+        ] {
+            assert_eq!(
+                at().in_time_zone(refused),
+                Err(TimeZoneError(refused.to_owned())),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

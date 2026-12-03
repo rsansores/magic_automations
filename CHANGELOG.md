@@ -38,10 +38,12 @@ What the catalogue reads and what the linter finds are unchanged.
   (`Query::in_database`); the rest is evaluated in memory
   (`Query::in_memory`) and a `Row` says whether it holds, and why a
   registered fact has no value (`Row::fault`). Every value is a bound
-  parameter. A time zone is a name or an ISO offset (`-06:00`).
+  parameter. A time zone is a name or an ISO 8601 offset (`-06`,
+  `-06:00`); `At::in_time_zone` refuses POSIX's `UTC-6`, whose sign is
+  the other (`TimeZoneError`).
 - **Values.** `Value` and `ValueType`: what a fact is in a condition. A
-  moment is a `std::time::SystemTime`, to the microsecond; `infinity` and
-  `-infinity` are the latest and earliest. A decimal NaN is null. A
+  moment is a `std::time::SystemTime`, to the microsecond, of any year
+  PostgreSQL holds; `infinity` and `-infinity` are the latest and earliest. A decimal NaN is null. A
   timestamp without time zone is a time of the read's time zone, whatever
   the session's.
 - **Paths.** `Catalog::walk` resolves a path of relations alone, to the

@@ -165,8 +165,9 @@ impl From<SystemTime> for Value {
     }
 }
 
-/// A moment in RFC 3339, in UTC, to the microsecond; `infinity` or
-/// `-infinity`, as PostgreSQL writes them, for one beyond any date.
+/// A moment in RFC 3339, in UTC, to the microsecond — a year before 1 or
+/// after 9999 with its sign, `+10000` — or `infinity` or `-infinity`, as
+/// PostgreSQL writes them, for one beyond any date.
 pub(crate) fn rfc3339(time: SystemTime) -> String {
     let m = micros(time);
     match DateTime::from_timestamp_micros(m) {
@@ -246,7 +247,16 @@ mod rfc3339 {
             "-infinity" => return Ok(super::from_micros(i64::MIN)),
             _ => {}
         }
+        // RFC 3339 holds years 1 to 9999; PostgreSQL holds more, which
+        // chrono writes with a sign: `+10000-01-01T00:00:00Z`.
         DateTime::parse_from_rfc3339(&text)
+            .or_else(|_| {
+                let zoned = text.strip_suffix('Z').map(|t| format!("{t}+00:00"));
+                DateTime::parse_from_str(
+                    zoned.as_deref().unwrap_or(&text),
+                    "%Y-%m-%dT%H:%M:%S%.f%:z",
+                )
+            })
             .map(|t| super::from_micros(t.with_timezone(&Utc).timestamp_micros()))
             .map_err(serde::de::Error::custom)
     }
@@ -310,6 +320,8 @@ mod tests {
             Value::Timestamp(t),
             Value::Timestamp(from_micros(i64::MAX)),
             Value::Timestamp(from_micros(i64::MIN)),
+            Value::Timestamp(from_micros(253_402_322_399_000_000)),
+            Value::Timestamp(from_micros(-62_198_755_200_000_000)),
         ];
         let json = serde_json::to_value(&values).unwrap();
         assert_eq!(
@@ -320,7 +332,9 @@ mod tests {
                 {"string": "a"},
                 {"timestamp": "2025-12-02T12:00:00Z"},
                 {"timestamp": "infinity"},
-                {"timestamp": "-infinity"}
+                {"timestamp": "-infinity"},
+                {"timestamp": "+10000-01-01T05:59:59Z"},
+                {"timestamp": "-0001-01-01T00:00:00Z"}
             ])
         );
         assert_eq!(serde_json::from_value::<Vec<Value>>(json).unwrap(), values);

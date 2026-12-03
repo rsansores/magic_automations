@@ -19,6 +19,8 @@ pub(crate) enum Bind {
     Doubles(Vec<f64>),
     Texts(Vec<Option<String>>),
     Timestamps(Vec<DateTime<Utc>>),
+    /// Moments, in microseconds from the Unix epoch.
+    Micros(Vec<Option<i64>>),
 }
 
 impl Bind {
@@ -35,6 +37,7 @@ impl Bind {
             Bind::Doubles(_) => "float8[]",
             Bind::Texts(_) => "text[]",
             Bind::Timestamps(_) => "timestamptz[]",
+            Bind::Micros(_) => "int8[]",
         }
     }
 
@@ -51,6 +54,7 @@ impl Bind {
             Bind::Doubles(v) => args.add(v),
             Bind::Texts(v) => args.add(v),
             Bind::Timestamps(v) => args.add(v),
+            Bind::Micros(v) => args.add(v),
         }
     }
 }

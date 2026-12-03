@@ -496,7 +496,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Aggregation
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Aggregation
 pub struct magic_automations::At
 impl magic_automations::At
-pub fn magic_automations::At::in_time_zone(self, &str) -> Self
+pub fn magic_automations::At::in_time_zone(self, &str) -> core::result::Result<Self, magic_automations::TimeZoneError>
 pub fn magic_automations::At::new(std::time::SystemTime) -> Self
 pub fn magic_automations::At::now(&self) -> std::time::SystemTime
 pub fn magic_automations::At::time_zone(&self) -> &str
@@ -808,6 +808,25 @@ impl core::marker::Unpin for magic_automations::Table
 impl core::marker::UnsafeUnpin for magic_automations::Table
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Table
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Table
+pub struct magic_automations::TimeZoneError(_)
+impl core::clone::Clone for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::TimeZoneError
+impl core::cmp::PartialEq for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::eq(&self, &Self) -> bool
+impl core::error::Error for magic_automations::TimeZoneError
+impl core::fmt::Debug for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::TimeZoneError
+impl core::marker::Freeze for magic_automations::TimeZoneError
+impl core::marker::Send for magic_automations::TimeZoneError
+impl core::marker::Sync for magic_automations::TimeZoneError
+impl core::marker::Unpin for magic_automations::TimeZoneError
+impl core::marker::UnsafeUnpin for magic_automations::TimeZoneError
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::TimeZoneError
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::TimeZoneError
 pub struct magic_automations::Trigger
 impl magic_automations::Trigger
 pub fn magic_automations::Trigger::function(&self) -> &str
