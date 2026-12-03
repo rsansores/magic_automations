@@ -1663,6 +1663,8 @@ async fn two_sweeps_at_once_fire_an_entry_once(pool: PgPool) {
         fired += outcome(&shop.engine.log(run).await.unwrap()).1;
     }
     assert_eq!(fired, 1);
+    // Whichever fired, its job is due by the later clock.
+    shop.clock.advance(Duration::from_secs(15 * 60));
     shop.work().await;
     assert_eq!(shop.notices.titles(), ["Ann is overdue"]);
 }
