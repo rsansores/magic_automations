@@ -172,6 +172,8 @@ impl Engine {
             .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
         let mut tx = self.pool().begin().await?;
         self.0.session.begin(&mut tx, rule).await?;
+        // After the session, which may change `current_user`, and on the
+        // read's own connection: RLS applies to the role the read runs as.
         crate::role::holds_row_security(&mut tx, None).await?;
         if past.is_some() {
             sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
@@ -960,7 +962,7 @@ async fn gate(
 /// — a key not of its column's type, a grant the role lacks — nor a read
 /// refused for a role that bypasses row-level security, which fail the
 /// same however often they run.
-fn worth_retrying(error: &Error) -> bool {
+pub(crate) fn worth_retrying(error: &Error) -> bool {
     let refused = |e: &dyn sqlx::error::DatabaseError| {
         e.code()
             .is_some_and(|code| code.starts_with("22") || code.starts_with("42"))

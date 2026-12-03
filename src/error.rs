@@ -11,7 +11,8 @@ pub enum Error {
     /// A schema the catalogue was asked for does not exist.
     #[error("no schema is named {0}")]
     UnknownSchema(String),
-    /// No role has the name the catalogue was asked for.
+    /// No role has the name the catalogue was asked for, or the one a
+    /// rule's facts would be read as.
     #[error("no role is named {0}")]
     UnknownRole(String),
     /// The role facts would be read as bypasses row-level security, which

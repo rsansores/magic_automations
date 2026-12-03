@@ -8,16 +8,18 @@ pub(crate) async fn holds_row_security(
     conn: &mut PgConnection,
     role: Option<&str>,
 ) -> Result<(), Error> {
-    let found: Option<(String, bool, bool)> = sqlx::query_as(
-        "SELECT rolname::text, rolsuper, rolbypassrls FROM pg_roles
-          WHERE rolname = COALESCE($1, current_user)",
+    let (name, exists, superuser, bypassrls): (String, bool, bool, bool) = sqlx::query_as(
+        "SELECT q.name, r.oid IS NOT NULL,
+                COALESCE(r.rolsuper, false), COALESCE(r.rolbypassrls, false)
+           FROM (SELECT COALESCE($1, current_user::text) AS name) q
+           LEFT JOIN pg_roles r ON r.rolname = q.name",
     )
     .bind(role)
-    .fetch_optional(conn)
+    .fetch_one(conn)
     .await?;
-    let Some((role, superuser, bypassrls)) = found else {
-        return Err(Error::UnknownRole(role.unwrap_or_default().to_owned()));
-    };
+    if !exists {
+        return Err(Error::UnknownRole(name));
+    }
     let reason = if superuser {
         RlsBypass::Superuser
     } else if bypassrls {
@@ -25,5 +27,5 @@ pub(crate) async fn holds_row_security(
     } else {
         return Ok(());
     };
-    Err(Error::BypassesRowSecurity { role, reason })
+    Err(Error::BypassesRowSecurity { role: name, reason })
 }
