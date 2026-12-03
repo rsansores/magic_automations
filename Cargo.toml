@@ -1,11 +1,11 @@
 [package]
 name = "magic_automations"
 version = "0.1.0"
-description = "The facts a PostgreSQL application can automate over, read from the database itself: the tables a role can read, their typed and described columns, the relations between them both ways, fact paths that walk them, and a linter that keeps the schema fit for it"
-keywords = ["postgres", "automation", "catalog", "introspection", "sqlx"]
+description = "The facts a PostgreSQL application can automate over, read from the database itself: the tables a role can read, their typed and described columns, the relations between them, fact paths, CEL conditions checked against them, aggregations kept as data, and one SQL query that reads them all for many rows"
+keywords = ["postgres", "automation", "cel", "introspection", "sqlx"]
 categories = ["database", "development-tools"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.86"
 resolver = "3"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rsansores/magic_automations"
@@ -14,11 +14,23 @@ readme = "README.md"
 documentation = "https://docs.rs/magic_automations"
 exclude = [".github/", "scripts/", "deny.toml"]
 
+[features]
+# `Serialize` and `Deserialize` for what is stored as data: formulas,
+# aggregations, windows, and the values a query reads.
+serde = ["dep:serde"]
+
 [dependencies]
-sqlx = { version = "0.8", default-features = false, features = ["postgres"] }
+cel = { version = "0.16", default-features = false, features = ["chrono"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"], optional = true }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "chrono"] }
 thiserror = "2"
 
 [dev-dependencies]
 # `#[sqlx::test]`, which builds a database of its own for each test.
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "macros", "migrate"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# A test's executor that counts the statements it runs.
+futures-core = "0.3"
+# The serde feature's round trip.
+serde_json = "1"

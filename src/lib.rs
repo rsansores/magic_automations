@@ -19,6 +19,19 @@
 //! [`Catalog::lint`] reports what keeps the schema from serving its
 //! automations, as a [`Report`] a test asserts clean.
 //!
+//! [`Facts`] are what conditions are written over: the catalogue's fields,
+//! and the facts defined on its subjects — calculated facts, aggregations
+//! stored as data ([`Facts::define`], [`Formula`], [`Aggregation`],
+//! [`Window`]), and the rare one a Rust function computes
+//! ([`Facts::register_fact`]). A condition is CEL, checked against the
+//! facts before it is saved ([`Facts::check`]), the error naming its
+//! position and cause ([`ExpressionError`]). A [`Query`] reads the facts of
+//! any number of rows of a subject in one SQL statement, each aggregation a
+//! grouped subquery of it; the part of its condition the database computes
+//! as CEL would is the statement's `WHERE`, and the rest is evaluated in
+//! memory. CEL is for conditions alone: a calculated fact is data, not a
+//! program.
+//!
 //! ```no_run
 //! use magic_automations::{Catalog, Conventions, Table};
 //!
@@ -46,23 +59,40 @@
 //!
 //! # Public dependencies
 //!
-//! - [`sqlx`] 0.8: the pool a catalogue is read through, and the database
-//!   error ([`Error::Database`]).
+//! - [`sqlx`] 0.8: the pool a catalogue is read through, the executor a
+//!   query runs on, and the database error ([`Error::Database`]).
+//!
+//! A moment is a [`std::time::SystemTime`]. CEL is [cel](https://docs.rs/cel),
+//! inside the crate: no type of it is in the API.
 
 #![deny(missing_docs)]
 
 mod catalog;
 mod error;
+mod expr;
+mod facts;
+mod formula;
 mod introspect;
 mod lint;
 mod model;
 mod path;
+mod query;
+mod sql;
+mod value;
+mod window;
 
 pub use catalog::Catalog;
 pub use error::Error;
+pub use expr::{Cause, ExpressionError, Position};
+pub use facts::{DefinitionError, Facts};
+pub use formula::{Aggregation, Formula, Function};
 pub use lint::{Conventions, Finding, Report};
 pub use model::{Cardinality, Field, FieldType, Relation, Subject, Table, Trigger};
-pub use path::{Fact, PathError};
+pub use path::{Fact, PathError, Walk};
+pub use query::{At, Query, Row, Scope};
+pub use sql::Statement;
+pub use value::{Value, ValueType};
+pub use window::{Window, WindowError};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

@@ -181,12 +181,173 @@ key that no longer names a finding is reported too — the thing was fixed,
 and the key comes off the list — so the list never outlives its reasons.
 `assert_clean` panics listing every finding with its key, ready to paste.
 
+## Conditions
+
+A condition is a [CEL](https://cel.dev) expression about a row of a
+subject. A name is a fact path from it — a field, through many-to-one
+relations, or a fact defined on a subject it reaches — and `now` is the
+moment it is read at. `Facts::check` checks one against the facts, so a
+condition that is saved is one that can be evaluated: its syntax, every
+path, every operator's types, a string compared with an enum field being
+one of its values, and every constant.
+
+```rust,no_run
+use magic_automations::{Catalog, Cause, Facts};
+
+async fn check(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    let facts = Facts::new(Catalog::introspect(&pool, "automations_reader").await?);
+
+    facts.check("orders", "status == 'paid' && placed_at > now - duration('24h')")?;
+
+    let err = facts.check("orders", "total > 10.0 && customer.colour == 'red'").unwrap_err();
+    assert_eq!((err.position().line(), err.position().column()), (1, 25));
+    assert!(matches!(err.cause(), Cause::Path(_)));
+    assert_eq!(
+        err.to_string(),
+        "1:25: `customer.colour`: `customers` has no field or relation `colour`"
+    );
+    Ok(())
+}
+```
+
+A field is a CEL value: text, a uuid and an enum are strings, an integer
+an `int`, a decimal a `double`, a boolean a `bool`, a timestamp and a date
+(midnight UTC) a `timestamp`. A JSON field, or one of another type, is no
+fact a condition can use, and neither is a path that walks a one-to-many
+relation: a list is asked about through a calculated fact. A condition
+calls the operators, `in` over a list of constants, `size`, `startsWith`,
+`endsWith`, `contains`, and the conversions `int`, `double`, `string`,
+`timestamp` and `duration`; no macro over a list, no map.
+
+## Calculated facts
+
+A calculated fact is a name on a subject, beside its fields, whose value
+is a `Formula`: aggregations over the subject's related lists, numbers,
+and `+ - * /` between them, a division by zero null. It is data — with the
+`serde` feature, it is stored as JSON — and `Facts::define` checks it
+against the catalogue when it is saved.
+
+```rust,no_run
+use magic_automations::{Aggregation, Catalog, Facts, Formula, Window};
+
+async fn define(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut facts = Facts::new(Catalog::introspect(&pool, "automations_reader").await?);
+    let orders = "orders_by_customer";
+
+    // What a customer spent in the last 30 days, and how many of those orders were paid.
+    let month = |a: Aggregation| a.within(Window::Days(30), "placed_at");
+    facts.define("customers", "spent_30d", month(Aggregation::sum(orders, "total")).into())?;
+    facts.define(
+        "customers",
+        "paid_30d",
+        month(Aggregation::count(orders).filter("status == 'paid'")).into(),
+    )?;
+    // Today's orders against the average of the same weekday in the last four weeks.
+    let today = Aggregation::count(orders).within(Window::Days(0), "placed_at");
+    let weekday = Aggregation::count(orders).within(Window::SameWeekday(4), "placed_at");
+    facts.define(
+        "customers",
+        "weekday_ratio",
+        Formula::from(today) / (Formula::from(weekday) / 4.0),
+    )?;
+
+    // A calculated fact is a fact like a field: from an order, through its customer.
+    facts.check("orders", "customer.spent_30d > 1000.0 && customer.paid_30d >= 2")?;
+    Ok(())
+}
+```
+
+| Function | Of | Value; over no rows |
+|---|---|---|
+| `count` | the rows | `int`; 0 |
+| `sum` | an integer or decimal field | `int` over an integer, `double` otherwise; 0 |
+| `avg` | an integer or decimal field | `double`; null |
+| `min`, `max` | a field (a string by its code points) | the field's type; null |
+| `last` | a field, of the latest row by a time field | the field's type; null |
+
+The list is a path of relations from the subject that walks a one-to-many
+relation (`orders_by_customer`, `customers_by_district.orders_by_customer`);
+the field, the time and the filter are about a row of it, through its
+many-to-one relations. A filter is a condition the database computes, so
+it compares fields and constants. A window is over a timestamp or date
+field, and ends at the moment of the read, so a read of the past sees what
+was known then:
+
+| Window | Written | Holds |
+|---|---|---|
+| `Window::Hours(n)` | `24h` | the last `n` hours |
+| `Window::Days(n)` | `30d` | today so far and the `n` calendar days before it (`0d`: today) |
+| `Window::SameWeekday(n)` | `4sw` | today's weekday in each of the `n` weeks before, whole days |
+
+Days are counted in the read's time zone (`At::in_time_zone`), UTC unless
+it says. A calculation no aggregation makes is registered as a Rust
+function of other facts of the subject, read in the same statement:
+
+```rust,no_run
+use magic_automations::{DefinitionError, Facts, Value, ValueType};
+
+fn register(facts: &mut Facts) -> Result<(), DefinitionError> {
+    facts.register_fact("customers", "tier", ValueType::String, &["spent_30d"], |args| {
+        match args[0] {
+            Value::Double(spent) if spent >= 1000.0 => Value::from("gold"),
+            Value::Double(_) => Value::from("standard"),
+            _ => Value::Null,
+        }
+    })
+}
+```
+
+## Reading facts
+
+A `Query` reads facts of the rows of a subject — every row the role sees,
+a sweep, or the rows of some keys, such as the row an event is about — in
+one SQL statement however many rows and aggregations it reads. Every value
+it holds is a bound parameter, and every identifier the catalogue's.
+
+```rust,no_run
+use magic_automations::{At, Facts, Scope};
+use std::time::SystemTime;
+
+async fn sweep(pool: sqlx::PgPool, facts: &Facts) -> Result<(), Box<dyn std::error::Error>> {
+    let query = facts
+        .query("customers")?
+        .select("name")?
+        .filter("spent_30d > 1000.0 && tier == 'gold'")?;
+    assert_eq!(query.in_database(), ["spent_30d > 1000.0"]);
+    assert_eq!(query.in_memory(), ["tier == 'gold'"]);
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL ROLE automations_reader").execute(&mut *tx).await?;
+    for row in query.fetch(&mut *tx, &Scope::All, &At::new(SystemTime::now())).await? {
+        if row.holds() {
+            println!("{:?}: {:?}", row.key(), row.facts());
+        }
+    }
+    Ok(())
+}
+```
+
+The database computes the conditions joined by `&&` that compare facts
+and constants — `==` and `!=` as CEL has them for null, strings by their
+code points whatever the column's collation — or test strings; arithmetic,
+a conversion, `?:` and a registered fact are evaluated in memory, on the
+rows the statement returns. A condition that has an error for a row — a
+null compared with `<` — does not hold of it, in the database as in
+memory.
+
+Which rows the statement reads, of the subject and of every list an
+aggregation runs over, is row-level security's to decide: run it in a
+transaction as the automations' role. A role that bypasses it reads every
+row.
+
 ## Examples
 
 - [`examples/facts.rs`](examples/facts.rs): prints the catalogue a role
   sees and resolves a fact path.
 - [`examples/lint_schema.rs`](examples/lint_schema.rs): the linter, with
   conventions and an accepted finding.
+- [`examples/sweep.rs`](examples/sweep.rs): a calculated fact, a condition
+  over it, and a sweep of every customer.
 
 Both run against [`examples/schema.sql`](examples/schema.sql):
 
@@ -195,12 +356,14 @@ createdb shop
 psql shop -c 'CREATE ROLE automations_reader NOLOGIN' -f examples/schema.sql
 DATABASE_URL=postgres:///shop cargo run --example facts -- order_lines order.customer.district.name
 DATABASE_URL=postgres:///shop cargo run --example lint_schema
+DATABASE_URL=postgres:///shop cargo run --example sweep -- "spent_30d > 100.0"
 ```
 
 ## Requirements
 
-PostgreSQL 14 or later, and [sqlx](https://docs.rs/sqlx) 0.8. The pool's
-role reads only the system catalogues, which every role can.
+PostgreSQL 14 or later, [sqlx](https://docs.rs/sqlx) 0.8, and Rust 1.86 or
+later. Introspection reads only the system catalogues, which every role
+can.
 
 ## License
 

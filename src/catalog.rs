@@ -360,7 +360,8 @@ pub(crate) mod tests {
 
     /// A small schema, as introspection would read it: districts, their
     /// customers, the customers' orders and the transfers between two
-    /// districts; `payouts` the role cannot read.
+    /// districts; `payouts` the role cannot read. A customer's notes are
+    /// JSON and its tags an array, which no condition can use.
     pub(crate) fn sample() -> Catalog {
         let raw = Raw {
             tables: vec![
@@ -376,9 +377,22 @@ pub(crate) mod tests {
                 column(2, "id", FieldType::Integer),
                 column(2, "district_id", FieldType::Integer),
                 column(2, "name", FieldType::Text),
+                column(2, "birthday", FieldType::Date),
+                column(2, "vip", FieldType::Boolean),
+                column(2, "notes", FieldType::Json),
+                column(2, "tags", FieldType::Other("text[]".into())),
                 column(3, "id", FieldType::Uuid),
                 column(3, "customer_id", FieldType::Integer),
                 column(3, "total", FieldType::Decimal),
+                column(
+                    3,
+                    "status",
+                    FieldType::Enum {
+                        name: "order_status".into(),
+                        values: vec!["open".into(), "paid".into(), "shipped".into()],
+                    },
+                ),
+                column(3, "placed_at", FieldType::Timestamp),
                 column(4, "id", FieldType::Integer),
                 column(4, "origin_id", FieldType::Integer),
                 column(4, "destination_id", FieldType::Integer),

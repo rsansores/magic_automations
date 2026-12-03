@@ -1,0 +1,234 @@
+use crate::model::FieldType;
+use chrono::{DateTime, SecondsFormat, Utc};
+use std::fmt;
+use std::time::SystemTime;
+
+/// What a fact is, in a condition: the CEL type its values have.
+///
+/// A field's comes from its [`FieldType`]: text, an enum and a uuid are
+/// strings, an integer is an `int`, a decimal a `double`, a timestamp and a
+/// date (at midnight UTC) a `timestamp`. A JSON field and one of another
+/// type are no fact a condition can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum ValueType {
+    /// `bool`.
+    Bool,
+    /// `int`: a 64-bit integer.
+    Int,
+    /// `double`.
+    Double,
+    /// `string`.
+    String,
+    /// `timestamp`, in UTC.
+    Timestamp,
+}
+
+impl ValueType {
+    /// The type of a field's values, if a condition can use them.
+    pub fn of(field: &FieldType) -> Option<ValueType> {
+        match field {
+            FieldType::Text | FieldType::Uuid | FieldType::Enum { .. } => Some(ValueType::String),
+            FieldType::Integer => Some(ValueType::Int),
+            FieldType::Decimal => Some(ValueType::Double),
+            FieldType::Boolean => Some(ValueType::Bool),
+            FieldType::Timestamp | FieldType::Date => Some(ValueType::Timestamp),
+            _ => None,
+        }
+    }
+
+    /// The PostgreSQL type a value of it is read and bound as.
+    pub(crate) fn sql(self) -> &'static str {
+        match self {
+            ValueType::Bool => "bool",
+            ValueType::Int => "int8",
+            ValueType::Double => "float8",
+            ValueType::String => "text",
+            ValueType::Timestamp => "timestamptz",
+        }
+    }
+}
+
+impl fmt::Display for ValueType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ValueType::Bool => "bool",
+            ValueType::Int => "int",
+            ValueType::Double => "double",
+            ValueType::String => "string",
+            ValueType::Timestamp => "timestamp",
+        })
+    }
+}
+
+/// A fact's value, as a query read it: null, or a value of a [`ValueType`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum Value {
+    /// No value: a null column, a relation that leads nowhere, an
+    /// aggregation over no rows that has no value then.
+    Null,
+    /// A `bool`.
+    Bool(bool),
+    /// An `int`.
+    Int(i64),
+    /// A `double`.
+    Double(f64),
+    /// A `string`.
+    String(String),
+    /// A `timestamp`; stored, with the `serde` feature, as RFC 3339 in
+    /// UTC.
+    #[cfg_attr(feature = "serde", serde(with = "rfc3339"))]
+    Timestamp(SystemTime),
+}
+
+impl Value {
+    /// Its type; none for null.
+    pub fn ty(&self) -> Option<ValueType> {
+        match self {
+            Value::Null => None,
+            Value::Bool(_) => Some(ValueType::Bool),
+            Value::Int(_) => Some(ValueType::Int),
+            Value::Double(_) => Some(ValueType::Double),
+            Value::String(_) => Some(ValueType::String),
+            Value::Timestamp(_) => Some(ValueType::Timestamp),
+        }
+    }
+
+    /// Whether it is null.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Value::Null)
+    }
+
+    pub(crate) fn to_cel(&self) -> cel::Value {
+        match self {
+            Value::Null => cel::Value::Null,
+            Value::Bool(b) => cel::Value::Bool(*b),
+            Value::Int(i) => cel::Value::Int(*i),
+            Value::Double(d) => cel::Value::Float(*d),
+            Value::String(s) => cel::Value::String(s.clone().into()),
+            Value::Timestamp(t) => cel::Value::Timestamp(DateTime::<Utc>::from(*t).fixed_offset()),
+        }
+    }
+
+    /// The text a key's value is bound as, cast to its column's type.
+    pub(crate) fn key_text(&self) -> Option<String> {
+        match self {
+            Value::Null => None,
+            Value::Bool(b) => Some(b.to_string()),
+            Value::Int(i) => Some(i.to_string()),
+            Value::Double(d) => Some(d.to_string()),
+            Value::String(s) => Some(s.clone()),
+            Value::Timestamp(t) => Some(rfc3339(*t)),
+        }
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Self {
+        Value::Bool(value)
+    }
+}
+
+impl From<i64> for Value {
+    fn from(value: i64) -> Self {
+        Value::Int(value)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Self {
+        Value::Double(value)
+    }
+}
+
+impl From<&str> for Value {
+    fn from(value: &str) -> Self {
+        Value::String(value.to_owned())
+    }
+}
+
+impl From<String> for Value {
+    fn from(value: String) -> Self {
+        Value::String(value)
+    }
+}
+
+impl From<SystemTime> for Value {
+    fn from(value: SystemTime) -> Self {
+        Value::Timestamp(value)
+    }
+}
+
+/// A moment in RFC 3339, in UTC, to the microsecond.
+pub(crate) fn rfc3339(time: SystemTime) -> String {
+    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
+
+#[cfg(feature = "serde")]
+mod rfc3339 {
+    use chrono::{DateTime, Utc};
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::time::SystemTime;
+
+    pub(super) fn serialize<S: Serializer>(time: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&super::rfc3339(*time))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
+        let text = String::deserialize(d)?;
+        DateTime::parse_from_rfc3339(&text)
+            .map(|t| SystemTime::from(t.with_timezone(&Utc)))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_fields_type_is_its_values_type_in_a_condition() {
+        assert_eq!(ValueType::of(&FieldType::Uuid), Some(ValueType::String));
+        assert_eq!(ValueType::of(&FieldType::Date), Some(ValueType::Timestamp));
+        assert_eq!(ValueType::of(&FieldType::Decimal), Some(ValueType::Double));
+        assert_eq!(ValueType::of(&FieldType::Json), None);
+        assert_eq!(ValueType::of(&FieldType::Other("bytea".into())), None);
+        assert_eq!(Value::from(3_i64).ty(), Some(ValueType::Int));
+        assert!(Value::Null.is_null());
+        assert_eq!(ValueType::Timestamp.to_string(), "timestamp");
+    }
+
+    #[test]
+    fn a_timestamp_is_written_in_rfc_3339_utc() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_micros(1_764_676_800_123_456);
+        assert_eq!(rfc3339(t), "2025-12-02T12:00:00.123456Z");
+        assert_eq!(
+            Value::Timestamp(t).key_text().as_deref(),
+            Some("2025-12-02T12:00:00.123456Z")
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_value_is_stored_as_data() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_764_676_800);
+        let values = vec![
+            Value::Null,
+            Value::Int(2),
+            Value::from("a"),
+            Value::Timestamp(t),
+        ];
+        let json = serde_json::to_value(&values).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!(["null", {"int": 2}, {"string": "a"}, {"timestamp": "2025-12-02T12:00:00Z"}])
+        );
+        assert_eq!(serde_json::from_value::<Vec<Value>>(json).unwrap(), values);
+    }
+}

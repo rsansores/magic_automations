@@ -1,0 +1,1289 @@
+use crate::expr::{
+    self, Cause, Conjunct, ExpressionError, FactUse, Kind, Node, Scope as Mode, UseKind,
+};
+use crate::facts::{Calculated, Registered, Resolved, Target};
+use crate::model::{FieldType, Relation, Subject};
+use crate::sql::{self, ident, table, Bind, Binds, Render, Statement};
+use crate::{window, Aggregation, Error, Facts, Formula, Function, PathError, Value, ValueType};
+use chrono::{DateTime, Utc};
+use sqlx::postgres::PgRow;
+use sqlx::{PgExecutor, Row as _};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+/// The moment a query reads its facts at, and the time zone its windows
+/// count calendar days in.
+///
+/// Nothing is read after the moment — a window ends there, and `now` in a
+/// condition is it — so a query at a moment of the past reads what was
+/// known then, as far as the rows say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct At {
+    now: SystemTime,
+    time_zone: String,
+}
+
+impl At {
+    /// `now`, in UTC.
+    pub fn new(now: SystemTime) -> Self {
+        At {
+            now,
+            time_zone: "UTC".to_owned(),
+        }
+    }
+
+    /// The same moment, its days counted in `time_zone`: a name the
+    /// database knows (`America/Mexico_City`), or an offset (`-06:00`).
+    /// One it does not know fails the query.
+    pub fn in_time_zone(mut self, time_zone: &str) -> Self {
+        time_zone.clone_into(&mut self.time_zone);
+        self
+    }
+
+    /// The moment.
+    pub fn now(&self) -> SystemTime {
+        self.now
+    }
+
+    /// The moment, as CEL's `now`.
+    fn cel_now(&self) -> cel::Value {
+        cel::Value::Timestamp(DateTime::<Utc>::from(self.now).fixed_offset())
+    }
+
+    /// The time zone.
+    pub fn time_zone(&self) -> &str {
+        &self.time_zone
+    }
+}
+
+/// Which rows of its subject a query reads.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Scope {
+    /// Every row the role sees: a sweep.
+    All,
+    /// The rows of these primary keys, each its values in the key's order:
+    /// the row an event is about, or the many a sweep found before.
+    Keys(Vec<Vec<Value>>),
+}
+
+impl Scope {
+    /// The rows of these keys, of one column each.
+    pub fn keys<I, V>(keys: I) -> Self
+    where
+        I: IntoIterator<Item = V>,
+        V: Into<Value>,
+    {
+        Scope::Keys(keys.into_iter().map(|k| vec![k.into()]).collect())
+    }
+}
+
+/// A row a query read: its key, its facts, and whether its condition holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    key: Vec<Value>,
+    facts: BTreeMap<String, Value>,
+    verdict: Result<bool, String>,
+}
+
+impl Row {
+    /// Its primary key's values, in the key's order; none when the subject
+    /// has no primary key the role can read.
+    pub fn key(&self) -> &[Value] {
+        &self.key
+    }
+
+    /// The facts the query selected and its condition reads, by path.
+    pub fn facts(&self) -> &BTreeMap<String, Value> {
+        &self.facts
+    }
+
+    /// The fact of `path`, if the query read it.
+    pub fn fact(&self, path: &str) -> Option<&Value> {
+        self.facts.get(path)
+    }
+
+    /// Whether the condition holds of it: the part the database computed
+    /// held, or the row would not have been read, and the rest held too.
+    /// A condition that has an error for the row — a null compared with
+    /// `<` — does not hold.
+    pub fn holds(&self) -> bool {
+        self.verdict == Ok(true)
+    }
+
+    /// The error the condition has for the row, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.verdict.as_ref().err().map(String::as_str)
+    }
+}
+
+/// A read of facts about rows of one subject, in one SQL statement: the
+/// facts selected, those a condition reads, and the calculated ones among
+/// them, each aggregation a grouped subquery of that statement — however
+/// many rows it reads.
+///
+/// The part of the condition the database computes as CEL would — the
+/// conditions it joins with `&&` that compare facts and constants — is the
+/// statement's `WHERE`; the rest is evaluated in memory, for the rows that
+/// statement returns ([`Query::in_database`], [`Query::in_memory`]).
+#[derive(Debug, Clone)]
+pub struct Query<'f> {
+    facts: &'f Facts,
+    root: &'f Subject,
+    uses: Vec<FactUse>,
+    /// The uses a row shows: the rest are a registered fact's inputs.
+    shown: Vec<bool>,
+    conjuncts: Vec<Conjunct>,
+}
+
+impl Facts {
+    /// A query of the facts of `root`'s rows, selecting none yet.
+    ///
+    /// # Errors
+    ///
+    /// [`PathError::UnknownSubject`] when no subject is so named.
+    pub fn query(&self, root: &str) -> Result<Query<'_>, PathError> {
+        let root = self
+            .catalog()
+            .subject(root)
+            .ok_or_else(|| PathError::UnknownSubject(root.to_owned()))?;
+        Ok(Query {
+            facts: self,
+            root,
+            uses: Vec::new(),
+            shown: Vec::new(),
+            conjuncts: Vec::new(),
+        })
+    }
+
+    /// Checks `condition`, a CEL condition about a row of `root`, against
+    /// the facts: its syntax, every path, every operator's types, enum
+    /// values, and constants. What a condition is checked by before it is
+    /// saved.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExpressionError`] naming the position and the cause.
+    pub fn check(&self, root: &str, condition: &str) -> Result<(), ExpressionError> {
+        self.query(root)
+            .map_err(|e| ExpressionError::new(condition, 0, Cause::Path(e)))?
+            .filter(condition)
+            .map(|_| ())
+    }
+}
+
+impl<'f> Query<'f> {
+    /// The subject it reads rows of.
+    pub fn root(&self) -> &'f Subject {
+        self.root
+    }
+
+    fn add(&mut self, use_: FactUse, shown: bool) -> usize {
+        if let Some(i) = self.uses.iter().position(|u| u.path == use_.path) {
+            self.shown[i] |= shown;
+            return i;
+        }
+        let kind = use_.kind;
+        let path = use_.path.clone();
+        self.uses.push(use_);
+        self.shown.push(shown);
+        let index = self.uses.len() - 1;
+        if kind == UseKind::Registered {
+            let names: Vec<&str> = path.split('.').collect();
+            let (prefix, _) = names.split_at(names.len() - 1);
+            let Ok(Resolved {
+                target: Target::Registered(registered),
+                ..
+            }) = self.facts.resolve_fact(self.root, &names, false)
+            else {
+                unreachable!("a registered fact resolves")
+            };
+            for input in &registered.inputs {
+                let mut names = prefix.to_vec();
+                names.extend(input.split('.'));
+                let input = self.resolve(&names).expect("an input resolves");
+                self.add(input, false);
+            }
+        }
+        index
+    }
+
+    fn resolve(&self, names: &[&str]) -> Result<FactUse, (usize, Cause)> {
+        let resolved = self.facts.resolve_fact(self.root, names, false)?;
+        let (ty, kind) = match resolved.target {
+            Target::Field(f) => (ValueType::of(f.ty()).expect("usable"), UseKind::Field),
+            Target::Calculated(c) => (c.ty, UseKind::Calculated),
+            Target::Registered(r) => (r.ty, UseKind::Registered),
+        };
+        Ok(FactUse {
+            path: names.join("."),
+            ty,
+            kind,
+        })
+    }
+
+    /// Selects the fact of `path`, from the subject: a field, through
+    /// many-to-one relations, or a defined fact.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExpressionError`] naming the segment of the path refused.
+    pub fn select(mut self, path: &str) -> Result<Self, ExpressionError> {
+        let names: Vec<&str> = path.split('.').collect();
+        if names.iter().any(|n| n.is_empty()) {
+            return Err(ExpressionError::new(
+                path,
+                0,
+                Cause::Path(PathError::Empty {
+                    path: path.to_owned(),
+                }),
+            ));
+        }
+        let use_ = self.resolve(&names).map_err(|(i, cause)| {
+            let offset = names[..i].iter().map(|n| n.chars().count() + 1).sum();
+            ExpressionError::new(path, offset, cause)
+        })?;
+        self.add(use_, true);
+        Ok(self)
+    }
+
+    /// Reads only the rows `condition` holds of: a CEL condition about a
+    /// row of the subject, checked against the facts. Called again, the
+    /// conditions are joined with `&&`.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExpressionError`] naming the position and the cause.
+    pub fn filter(mut self, condition: &str) -> Result<Self, ExpressionError> {
+        let checked = expr::check(self.facts, self.root, Mode::Condition, condition)?;
+        let map: Vec<usize> = checked
+            .facts
+            .into_iter()
+            .map(|u| self.add(u, true))
+            .collect();
+        for mut conjunct in checked.conjuncts {
+            remap(&mut conjunct.node, &map);
+            self.conjuncts.push(conjunct);
+        }
+        Ok(self)
+    }
+
+    /// The conditions joined by `&&` the database computes, as written.
+    pub fn in_database(&self) -> Vec<&str> {
+        self.conjuncts
+            .iter()
+            .filter(|c| c.node.sql)
+            .map(|c| c.text.as_str())
+            .collect()
+    }
+
+    /// The conditions joined by `&&` evaluated in memory, as written.
+    pub fn in_memory(&self) -> Vec<&str> {
+        self.conjuncts
+            .iter()
+            .filter(|c| !c.node.sql)
+            .map(|c| c.text.as_str())
+            .collect()
+    }
+
+    /// The statement it runs for the rows of `scope` at `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoPrimaryKey`] and [`Error::KeyLength`], for keys the
+    /// subject cannot be read by.
+    pub fn statement(&self, scope: &Scope, at: &At) -> Result<Statement, Error> {
+        Writer::new(self, at).statement(scope)
+    }
+
+    /// Reads the rows of `scope` at `at`, in one statement, and evaluates
+    /// in memory what of the condition the database did not: a row the
+    /// database part does not hold of is not read, so every row returned
+    /// holds unless [`Row::holds`] says otherwise. Rows come in key order.
+    ///
+    /// Run it in a transaction as the automations' role, so that
+    /// row-level security decides which rows it reads.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`] when the database refuses the statement — a time
+    /// zone it does not know, a key not of its column's type — and the
+    /// errors of [`Query::statement`].
+    pub async fn fetch<'c, E>(&self, executor: E, scope: &Scope, at: &At) -> Result<Vec<Row>, Error>
+    where
+        E: PgExecutor<'c>,
+    {
+        let statement = self.statement(scope, at)?;
+        let rows = sqlx::query_with(statement.sql(), statement.arguments()?)
+            .fetch_all(executor)
+            .await?;
+        let mut context = cel::Context::default();
+        context.add_variable_from_value("now", at.cel_now());
+        rows.iter()
+            .map(|row| self.row(row, &statement, &context))
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(Error::from)
+    }
+
+    fn row(
+        &self,
+        row: &PgRow,
+        statement: &Statement,
+        context: &cel::Context,
+    ) -> Result<Row, sqlx::Error> {
+        let keys = self.key_types().len();
+        let mut values = Vec::with_capacity(self.uses.len());
+        let mut column = keys;
+        for use_ in &self.uses {
+            if use_.kind == UseKind::Registered {
+                values.push(Value::Null);
+            } else {
+                values.push(decode(row, column, use_.ty)?);
+                column += 1;
+            }
+        }
+        let key = (0..keys)
+            .map(|i| decode(row, i, statement.columns[i]))
+            .collect::<Result<_, _>>()?;
+        Ok(self.evaluate(key, values, context))
+    }
+
+    /// The row of `key` whose facts read `values`, the registered ones
+    /// null: those computed, and the conditions left to memory evaluated.
+    fn evaluate(&self, key: Vec<Value>, mut values: Vec<Value>, context: &cel::Context) -> Row {
+        let mut verdict = Ok(true);
+        for (i, use_) in self.uses.iter().enumerate() {
+            if use_.kind != UseKind::Registered {
+                continue;
+            }
+            let (registered, inputs) = self.registered(i);
+            let args: Vec<Value> = inputs.iter().map(|&j| values[j].clone()).collect();
+            let value = (registered.function)(&args);
+            match value.ty() {
+                Some(ty) if ty != registered.ty => {
+                    verdict = Err(format!(
+                        "`{}` is a {}, and its function returned a {ty}",
+                        use_.path, registered.ty
+                    ));
+                    values[i] = Value::Null;
+                }
+                _ => values[i] = value,
+            }
+        }
+
+        if verdict.is_ok() {
+            let mut scope = context.new_inner_scope();
+            for (name, value) in tree(&self.uses, &values) {
+                scope.add_variable_from_value(name, value);
+            }
+            verdict = verdict_of(
+                self.conjuncts
+                    .iter()
+                    .filter(|c| !c.node.sql)
+                    .map(|c| expr::evaluate(&c.expr, &scope)),
+            );
+        }
+
+        let facts = self
+            .uses
+            .iter()
+            .zip(values)
+            .zip(&self.shown)
+            .filter(|(_, shown)| **shown)
+            .map(|((u, v), _)| (u.path.clone(), v))
+            .collect();
+        Row {
+            key,
+            facts,
+            verdict,
+        }
+    }
+
+    /// The registered fact of use `i`, and the uses of its inputs.
+    fn registered(&self, i: usize) -> (&'f Registered, Vec<usize>) {
+        let names: Vec<&str> = self.uses[i].path.split('.').collect();
+        let Ok(Resolved {
+            target: Target::Registered(registered),
+            ..
+        }) = self.facts.resolve_fact(self.root, &names, false)
+        else {
+            unreachable!("a registered fact resolves")
+        };
+        let prefix = &names[..names.len() - 1];
+        let inputs = registered
+            .inputs
+            .iter()
+            .map(|input| {
+                let mut path = prefix.join(".");
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(input);
+                self.uses
+                    .iter()
+                    .position(|u| u.path == path)
+                    .expect("an input is read")
+            })
+            .collect();
+        (registered, inputs)
+    }
+
+    /// The types of the primary key's columns.
+    fn key_types(&self) -> Vec<ValueType> {
+        self.root
+            .primary_key()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| {
+                ValueType::of(self.root.field(c).expect("a key column").ty())
+                    .unwrap_or(ValueType::String)
+            })
+            .collect()
+    }
+}
+
+/// The verdict of the conditions evaluated in memory, as CEL's `&&` has
+/// it: false when one is false, an error when one is and none is false.
+fn verdict_of(results: impl Iterator<Item = cel::ResolveResult>) -> Result<bool, String> {
+    let mut error = None;
+    for result in results {
+        match result {
+            Ok(cel::Value::Bool(false)) => return Ok(false),
+            Ok(cel::Value::Bool(true)) => {}
+            Ok(other) => {
+                error
+                    .get_or_insert_with(|| format!("a condition is a bool, and this is {other:?}"));
+            }
+            Err(e) => {
+                error.get_or_insert_with(|| e.to_string());
+            }
+        }
+    }
+    error.map_or(Ok(true), Err)
+}
+
+/// The facts as CEL variables: each path's first name, a map down to its
+/// value.
+fn tree(uses: &[FactUse], values: &[Value]) -> Vec<(String, cel::Value)> {
+    #[derive(Default)]
+    struct Branch {
+        value: Option<cel::Value>,
+        children: BTreeMap<String, Branch>,
+    }
+    fn into_cel(branch: Branch) -> cel::Value {
+        if let Some(value) = branch.value {
+            return value;
+        }
+        let map: HashMap<cel::objects::Key, cel::Value> = branch
+            .children
+            .into_iter()
+            .map(|(k, b)| (cel::objects::Key::String(Arc::new(k)), into_cel(b)))
+            .collect();
+        cel::Value::Map(cel::objects::Map { map: Arc::new(map) })
+    }
+    let mut top = Branch::default();
+    for (u, v) in uses.iter().zip(values) {
+        let mut at = &mut top;
+        for name in u.path.split('.') {
+            at = at.children.entry(name.to_owned()).or_default();
+        }
+        at.value = Some(v.to_cel());
+    }
+    top.children
+        .into_iter()
+        .map(|(k, b)| (k, into_cel(b)))
+        .collect()
+}
+
+fn decode(row: &PgRow, i: usize, ty: ValueType) -> Result<Value, sqlx::Error> {
+    Ok(match ty {
+        ValueType::Bool => row.try_get::<Option<bool>, _>(i)?.map(Value::Bool),
+        ValueType::Int => row.try_get::<Option<i64>, _>(i)?.map(Value::Int),
+        ValueType::Double => row.try_get::<Option<f64>, _>(i)?.map(Value::Double),
+        ValueType::String => row.try_get::<Option<String>, _>(i)?.map(Value::String),
+        ValueType::Timestamp => row
+            .try_get::<Option<DateTime<Utc>>, _>(i)?
+            .map(|t| Value::Timestamp(t.into())),
+    }
+    .unwrap_or(Value::Null))
+}
+
+/// Points a checked node's facts at the query's uses.
+fn remap(node: &mut Node, map: &[usize]) {
+    match &mut node.kind {
+        Kind::Fact(i) => *i = map[*i],
+        Kind::List(items) | Kind::Op(_, items) => items.iter_mut().for_each(|n| remap(n, map)),
+        Kind::Now | Kind::Const(_) => {}
+    }
+}
+
+/// The many-to-one joins from one row, made as paths need them.
+struct Joins<'a> {
+    catalog: &'a crate::Catalog,
+    from: String,
+    prefix: String,
+    made: Vec<(Vec<&'a str>, String)>,
+    text: String,
+}
+
+impl<'a> Joins<'a> {
+    fn new(catalog: &'a crate::Catalog, from: &str, prefix: &str) -> Self {
+        Joins {
+            catalog,
+            from: from.to_owned(),
+            prefix: prefix.to_owned(),
+            made: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    /// The alias of the row `hops` reach, joined if it was not.
+    fn alias(&mut self, hops: &[&'a Relation]) -> String {
+        let mut at = self.from.clone();
+        let mut path = Vec::with_capacity(hops.len());
+        for relation in hops {
+            path.push(relation.name());
+            if let Some((_, alias)) = self.made.iter().find(|(p, _)| *p == path) {
+                at = alias.clone();
+                continue;
+            }
+            let alias = ident(&format!("{}{}", self.prefix, self.made.len()));
+            let target = self
+                .catalog
+                .subject(relation.target())
+                .expect("a relation leads to a subject");
+            self.text.push_str(&format!(
+                " LEFT JOIN {} {alias} ON {}",
+                table(target),
+                on(&alias, relation.target_columns(), &at, relation.columns())
+            ));
+            self.made.push((path.clone(), alias.clone()));
+            at = alias;
+        }
+        at
+    }
+}
+
+/// `a.x = b.y AND …`, column by column.
+fn on(a: &str, a_columns: &[String], b: &str, b_columns: &[String]) -> String {
+    a_columns
+        .iter()
+        .zip(b_columns)
+        .map(|(x, y)| format!("{a}.{} = {b}.{}", ident(x), ident(y)))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// A fact's SQL, in each part of the statement.
+#[derive(Debug, Clone)]
+enum Plan {
+    /// A field: its expression over the root's joins, and its column of
+    /// `base`.
+    Field { base: String, column: String },
+    /// A calculated fact: its expression over `base` and the aggregations.
+    Calculated(String),
+    /// A registered fact, computed in memory.
+    Registered,
+}
+
+/// The statement being written.
+struct Writer<'q, 'f> {
+    query: &'q Query<'f>,
+    at: &'q At,
+    binds: Binds,
+    now: Option<String>,
+    zone: Option<String>,
+    ctes: Vec<String>,
+    aggregation_joins: String,
+    anchors: Vec<String>,
+}
+
+impl<'q, 'f> Writer<'q, 'f> {
+    fn new(query: &'q Query<'f>, at: &'q At) -> Self {
+        Writer {
+            query,
+            at,
+            binds: Binds::default(),
+            now: None,
+            zone: None,
+            ctes: Vec::new(),
+            aggregation_joins: String::new(),
+            anchors: Vec::new(),
+        }
+    }
+
+    fn now(&mut self) -> String {
+        if self.now.is_none() {
+            self.now = Some(self.binds.bind(Bind::Timestamp(self.at.now.into())));
+        }
+        self.now.clone().expect("bound")
+    }
+
+    fn zone(&mut self) -> String {
+        if self.zone.is_none() {
+            self.zone = Some(self.binds.bind(Bind::Text(self.at.time_zone.clone())));
+        }
+        self.zone.clone().expect("bound")
+    }
+
+    fn statement(mut self, scope: &Scope) -> Result<Statement, Error> {
+        let query = self.query;
+        let catalog = query.facts.catalog();
+        let mut context = cel::Context::default();
+        context.add_variable_from_value("now", self.at.cel_now());
+
+        let mut joins = Joins::new(catalog, "\"r\"", "j");
+        let key_types = query.key_types();
+        let mut base_columns: Vec<String> = query
+            .root
+            .primary_key()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let field = query.root.field(c).expect("a key column");
+                format!("{} AS \"k{i}\"", sql::field("\"r\"", field))
+            })
+            .collect();
+        let mut columns: Vec<ValueType> = key_types.clone();
+        let mut select: Vec<String> = (0..key_types.len())
+            .map(|i| format!("\"b\".\"k{i}\""))
+            .collect();
+
+        let mut plans = Vec::with_capacity(query.uses.len());
+        for (i, use_) in query.uses.iter().enumerate() {
+            let names: Vec<&str> = use_.path.split('.').collect();
+            let resolved = query
+                .facts
+                .resolve_fact(query.root, &names, false)
+                .expect("a use resolves");
+            let plan = match resolved.target {
+                Target::Field(field) => {
+                    let base = sql::field(&joins.alias(&resolved.hops), field);
+                    base_columns.push(format!("{base} AS \"f{i}\""));
+                    Plan::Field {
+                        base,
+                        column: format!("\"b\".\"f{i}\""),
+                    }
+                }
+                Target::Calculated(calculated) => {
+                    let alias = joins.alias(&resolved.hops);
+                    Plan::Calculated(self.calculated(
+                        &alias,
+                        resolved.subject,
+                        calculated,
+                        &context,
+                    ))
+                }
+                Target::Registered(_) => Plan::Registered,
+            };
+            match &plan {
+                Plan::Field { column: sql, .. } | Plan::Calculated(sql) => {
+                    select.push(sql.clone());
+                    columns.push(use_.ty);
+                }
+                Plan::Registered => {}
+            }
+            plans.push(plan);
+        }
+        base_columns.extend(self.anchors.iter().cloned());
+        if base_columns.is_empty() {
+            base_columns.push("NULL AS \"none\"".to_owned());
+        }
+
+        let mut base_where = vec![self.scope(scope)?];
+        let mut final_where = Vec::new();
+        for conjunct in query.conjuncts.iter().filter(|c| c.node.sql) {
+            let fields_only = reads(&conjunct.node)
+                .iter()
+                .all(|&i| matches!(plans[i], Plan::Field { .. }));
+            let facts = |i: usize| match &plans[i] {
+                Plan::Field { base, column } => {
+                    if fields_only {
+                        base.clone()
+                    } else {
+                        column.clone()
+                    }
+                }
+                Plan::Calculated(sql) => sql.clone(),
+                Plan::Registered => unreachable!("a registered fact is computed in memory"),
+            };
+            let sql = Render {
+                binds: &mut self.binds,
+                facts: &facts,
+                context: &context,
+            }
+            .node(&conjunct.node);
+            if fields_only {
+                base_where.push(sql);
+            } else {
+                final_where.push(sql);
+            }
+        }
+
+        let mut sql = format!(
+            "WITH \"base\" AS (SELECT {} FROM {} \"r\"{} WHERE {})",
+            base_columns.join(", "),
+            table(query.root),
+            joins.text,
+            and(&base_where),
+        );
+        for cte in &self.ctes {
+            sql.push_str(", ");
+            sql.push_str(cte);
+        }
+        let order: Vec<String> = (0..key_types.len())
+            .map(|i| format!("\"b\".\"k{i}\""))
+            .collect();
+        sql.push_str(&format!(
+            " SELECT {} FROM \"base\" \"b\"{} WHERE {}",
+            if select.is_empty() {
+                "NULL".to_owned()
+            } else {
+                select.join(", ")
+            },
+            self.aggregation_joins,
+            and(&final_where),
+        ));
+        if !order.is_empty() {
+            sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
+        }
+        Ok(Statement {
+            sql,
+            binds: self.binds.binds,
+            columns,
+        })
+    }
+
+    /// The scope's condition on the root.
+    fn scope(&mut self, scope: &Scope) -> Result<String, Error> {
+        let Scope::Keys(keys) = scope else {
+            return Ok("true".to_owned());
+        };
+        let root = self.query.root;
+        let primary = root
+            .primary_key()
+            .ok_or_else(|| Error::NoPrimaryKey(root.name().to_owned()))?;
+        if let Some(key) = keys.iter().find(|k| k.len() != primary.len()) {
+            return Err(Error::KeyLength {
+                subject: root.name().to_owned(),
+                expected: primary.len(),
+                got: key.len(),
+            });
+        }
+        let mut columns = Vec::with_capacity(primary.len());
+        let mut arrays = Vec::with_capacity(primary.len());
+        for (i, name) in primary.iter().enumerate() {
+            let values = keys.iter().map(|k| k[i].key_text()).collect();
+            let array = self.binds.bind(Bind::Texts(values));
+            let column = format!("\"r\".{}", ident(name));
+            let cast = match root.field(name).expect("a key column").ty() {
+                FieldType::Integer => Some("int8"),
+                FieldType::Decimal => Some("numeric"),
+                FieldType::Boolean => Some("bool"),
+                FieldType::Timestamp => Some("timestamptz"),
+                FieldType::Date => Some("date"),
+                FieldType::Uuid => Some("uuid"),
+                FieldType::Text => Some("text"),
+                _ => None,
+            };
+            match cast {
+                Some(ty) => {
+                    columns.push(column);
+                    arrays.push(format!("{array}::{ty}[]"));
+                }
+                None => {
+                    columns.push(format!("{column}::text"));
+                    arrays.push(array);
+                }
+            }
+        }
+        Ok(if columns.len() == 1 {
+            format!("{} = ANY({})", columns[0], arrays[0])
+        } else {
+            format!(
+                "({}) IN (SELECT * FROM unnest({}))",
+                columns.join(", "),
+                arrays.join(", ")
+            )
+        })
+    }
+
+    /// The SQL of a calculated fact of the row `alias`, a `subject`: each
+    /// aggregation a grouped subquery of the rows `base` reaches.
+    fn calculated(
+        &mut self,
+        alias: &str,
+        subject: &'f Subject,
+        calculated: &'f Calculated,
+        context: &cel::Context,
+    ) -> String {
+        let mut filters = calculated.filters.iter();
+        self.formula(alias, subject, &calculated.formula, &mut filters, context)
+    }
+
+    fn formula(
+        &mut self,
+        alias: &str,
+        subject: &'f Subject,
+        formula: &'f Formula,
+        filters: &mut std::slice::Iter<'f, Option<expr::Checked>>,
+        context: &cel::Context,
+    ) -> String {
+        let mut operation = |this: &mut Self, l: &'f Formula, r: &'f Formula, op: &str| {
+            let l = this.formula(alias, subject, l, filters, context);
+            let r = this.formula(alias, subject, r, filters, context);
+            match op {
+                "/" => format!("({l}::float8 / NULLIF({r}::float8, 0))"),
+                op => format!("({l}::float8 {op} {r}::float8)"),
+            }
+        };
+        match formula {
+            Formula::Aggregate(a) => {
+                let filter = filters.next().expect("a filter per aggregation");
+                self.aggregation(alias, subject, a, filter.as_ref(), context)
+            }
+            Formula::Number(n) => self.binds.bind(Bind::Double(*n)),
+            Formula::Add(l, r) => operation(self, l, r, "+"),
+            Formula::Subtract(l, r) => operation(self, l, r, "-"),
+            Formula::Multiply(l, r) => operation(self, l, r, "*"),
+            Formula::Divide(l, r) => operation(self, l, r, "/"),
+        }
+    }
+
+    fn aggregation(
+        &mut self,
+        alias: &str,
+        subject: &'f Subject,
+        aggregation: &'f Aggregation,
+        filter: Option<&'f expr::Checked>,
+        context: &cel::Context,
+    ) -> String {
+        let facts = self.query.facts;
+        let catalog = facts.catalog();
+        let n = self.ctes.len();
+        let walk = catalog
+            .walk(subject.name(), aggregation.list())
+            .expect("a checked list");
+        let hops = walk.hops();
+        let first = hops[0];
+
+        let anchors: Vec<String> = (0..first.columns().len())
+            .map(|j| format!("\"n{n}_{j}\""))
+            .collect();
+        for (j, column) in first.columns().iter().enumerate() {
+            self.anchors
+                .push(format!("{alias}.{} AS \"n{n}_{j}\"", ident(column)));
+        }
+
+        let mut from = String::new();
+        let mut previous = String::new();
+        for (i, relation) in hops.iter().enumerate() {
+            let target = catalog.subject(relation.target()).expect("a subject");
+            let h = ident(&format!("a{n}h{i}"));
+            if i == 0 {
+                from = format!("{} {h}", table(target));
+            } else {
+                from.push_str(&format!(
+                    " JOIN {} {h} ON {}",
+                    table(target),
+                    on(&h, relation.target_columns(), &previous, relation.columns())
+                ));
+            }
+            previous = h;
+        }
+        let element = walk.subject();
+        let mut joins = Joins::new(catalog, &previous, &format!("a{n}e"));
+        let value = aggregation
+            .field()
+            .map(|path| element_field(facts, element, &mut joins, path));
+        let time = aggregation.time().map(|path| {
+            let (field, alias) = element_field(facts, element, &mut joins, path);
+            let column = format!("{alias}.{}", ident(field.name()));
+            match field.ty() {
+                FieldType::Date => (column, true),
+                _ => (format!("{column}::timestamptz"), false),
+            }
+        });
+
+        let group: Vec<String> = first
+            .target_columns()
+            .iter()
+            .map(|c| format!("{}.{}", ident(&format!("a{n}h0")), ident(c)))
+            .collect();
+        let mut conditions = vec![format!(
+            "({}) IN (SELECT {} FROM \"base\")",
+            group.join(", "),
+            anchors.join(", ")
+        )];
+
+        if let (Some(window), Some((t, date))) = (aggregation.window(), &time) {
+            let (now, zone) = (self.now(), self.zone());
+            let count = self.binds.bind(Bind::Int4(
+                i32::try_from(window.count()).expect("a window fits an int4"),
+            ));
+            conditions.push(window::condition(window, t, *date, &now, &zone, &count));
+        }
+        if let Some(filter) = filter {
+            let uses: Vec<String> = filter
+                .facts
+                .iter()
+                .map(|u| {
+                    let (field, alias) = element_field(facts, element, &mut joins, &u.path);
+                    sql::field(&alias, field)
+                })
+                .collect();
+            let facts = |i: usize| uses[i].clone();
+            for conjunct in &filter.conjuncts {
+                let sql = Render {
+                    binds: &mut self.binds,
+                    facts: &facts,
+                    context,
+                }
+                .node(&conjunct.node);
+                conditions.push(sql);
+            }
+        }
+
+        let ty = value
+            .as_ref()
+            .map(|(field, _)| ValueType::of(field.ty()).expect("usable"));
+        let x = value
+            .as_ref()
+            .map(|(field, alias)| sql::field(alias, field))
+            .unwrap_or_default();
+        let aggregate = match (aggregation.function(), ty) {
+            (Function::Count, _) => "count(*)".to_owned(),
+            (Function::Sum, Some(ValueType::Int)) => format!("sum({x})::int8"),
+            (Function::Sum, _) => format!("sum({x})::float8"),
+            (Function::Avg, _) => format!("avg({x})::float8"),
+            (Function::Min, Some(ValueType::String)) => format!("min({x} COLLATE \"C\")"),
+            (Function::Max, Some(ValueType::String)) => format!("max({x} COLLATE \"C\")"),
+            (Function::Min, Some(ValueType::Bool)) => format!("bool_and({x})"),
+            (Function::Max, Some(ValueType::Bool)) => format!("bool_or({x})"),
+            (Function::Min, _) => format!("min({x})"),
+            (Function::Max, _) => format!("max({x})"),
+            (Function::Last, _) => {
+                let (t, _) = time.as_ref().expect("last has a time");
+                let mut order = vec![format!("{t} DESC NULLS LAST")];
+                for column in element.primary_key().unwrap_or_default() {
+                    order.push(format!("{previous}.{} DESC", ident(column)));
+                }
+                format!("(array_agg({x} ORDER BY {}))[1]", order.join(", "))
+            }
+        };
+
+        let name = ident(&format!("a{n}"));
+        let keys: Vec<String> = group
+            .iter()
+            .enumerate()
+            .map(|(j, g)| format!("{g} AS \"k{j}\""))
+            .collect();
+        let by: Vec<String> = (1..=group.len()).map(|j| j.to_string()).collect();
+        self.ctes.push(format!(
+            "{name} AS (SELECT {}, {aggregate} AS \"v\" FROM {from}{} WHERE {} GROUP BY {})",
+            keys.join(", "),
+            joins.text,
+            and(&conditions),
+            by.join(", "),
+        ));
+        let join: Vec<String> = anchors
+            .iter()
+            .enumerate()
+            .map(|(j, a)| format!("{name}.\"k{j}\" = \"b\".{a}"))
+            .collect();
+        self.aggregation_joins
+            .push_str(&format!(" LEFT JOIN {name} ON {}", join.join(" AND ")));
+        match aggregation.function() {
+            Function::Count | Function::Sum => format!("COALESCE({name}.\"v\", 0)"),
+            _ => format!("{name}.\"v\""),
+        }
+    }
+}
+
+/// A field of a row of an aggregation's list, and the alias of the row
+/// that holds it.
+fn element_field<'a>(
+    facts: &'a Facts,
+    element: &'a Subject,
+    joins: &mut Joins<'a>,
+    path: &str,
+) -> (&'a crate::model::Field, String) {
+    let names: Vec<&str> = path.split('.').collect();
+    let resolved = facts
+        .resolve_fact(element, &names, true)
+        .expect("a checked fact");
+    let Target::Field(field) = resolved.target else {
+        unreachable!("an aggregation reads fields")
+    };
+    (field, joins.alias(&resolved.hops))
+}
+
+/// The facts a node reads.
+fn reads(node: &Node) -> Vec<usize> {
+    let mut found = Vec::new();
+    fn walk(node: &Node, found: &mut Vec<usize>) {
+        match &node.kind {
+            Kind::Fact(i) => found.push(*i),
+            Kind::List(items) | Kind::Op(_, items) => items.iter().for_each(|n| walk(n, found)),
+            Kind::Now | Kind::Const(_) => {}
+        }
+    }
+    walk(node, &mut found);
+    found
+}
+
+fn and(conditions: &[String]) -> String {
+    if conditions.is_empty() {
+        "true".to_owned()
+    } else {
+        conditions.join(" AND ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::tests::sample;
+    use crate::Window;
+    use chrono::TimeZone;
+
+    fn at() -> At {
+        At::new(Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap().into())
+    }
+
+    fn facts() -> Facts {
+        let mut facts = Facts::new(sample());
+        let month = |a: Aggregation| a.within(Window::Days(30), "placed_at");
+        facts
+            .define(
+                "customers",
+                "spent_30d",
+                month(Aggregation::sum("orders_by_customer", "total")).into(),
+            )
+            .unwrap();
+        facts
+            .define(
+                "customers",
+                "paid_30d",
+                month(Aggregation::count("orders_by_customer").filter("status == 'paid'")).into(),
+            )
+            .unwrap();
+        facts
+            .register_fact(
+                "customers",
+                "band",
+                ValueType::String,
+                &["spent_30d", "name"],
+                |args| match &args[0] {
+                    Value::Double(d) if *d >= 1000.0 => Value::from("high"),
+                    Value::Double(_) => Value::from("low"),
+                    _ => Value::Null,
+                },
+            )
+            .unwrap();
+        facts
+    }
+
+    #[test]
+    fn what_the_database_computes_as_cel_does_is_pushed_into_the_query() {
+        let facts = facts();
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .filter(
+                "customer.district.name == 'North' && total * 2.0 > 100.0 && \
+                 status in ['paid', 'shipped'] && customer.band == 'high' && \
+                 (customer.name.startsWith('A') || customer.vip) && \
+                 placed_at > now - duration('24h') && customer.paid_30d >= 2",
+            )
+            .unwrap();
+        assert_eq!(
+            query.in_database(),
+            [
+                "customer.district.name == 'North'",
+                "status in ['paid', 'shipped']",
+                "(customer.name.startsWith('A') || customer.vip)",
+                "placed_at > now - duration('24h')",
+                "customer.paid_30d >= 2",
+            ]
+        );
+        assert_eq!(
+            query.in_memory(),
+            ["total * 2.0 > 100.0", "customer.band == 'high'"]
+        );
+    }
+
+    #[test]
+    fn every_value_is_bound_and_every_identifier_is_the_catalogues() {
+        let facts = facts();
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .filter("customer.name == 'O\\'Brien\"; DROP TABLE orders; --' && status == 'paid'")
+            .unwrap();
+        let statement = query.statement(&Scope::All, &at()).unwrap();
+        let sql = statement.sql();
+        assert!(!sql.contains("Brien"), "{sql}");
+        assert!(!sql.contains("'paid'"), "{sql}");
+        assert!(sql.contains("\"public\".\"orders\" \"r\""), "{sql}");
+        assert!(sql.contains("IS NOT DISTINCT FROM $1::text"), "{sql}");
+        assert_eq!(statement.parameters(), 2);
+    }
+
+    #[test]
+    fn a_condition_on_fields_alone_filters_the_rows_before_the_aggregations() {
+        let facts = facts();
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .filter("vip && spent_30d > 100.0")
+            .unwrap();
+        let sql = query.statement(&Scope::All, &at()).unwrap().sql;
+        let (base, rest) = sql
+            .split_once("), \"a0\"")
+            .expect("base, then the aggregations");
+        assert!(base.contains("WHERE true AND \"r\".\"vip\""), "{base}");
+        let (_, main) = rest.rsplit_once(" SELECT ").unwrap();
+        assert!(
+            main.contains("WHERE (COALESCE(\"a0\".\"v\", 0) > $"),
+            "{main}"
+        );
+    }
+
+    #[test]
+    fn aggregations_over_many_rows_are_grouped_subqueries_of_one_statement() {
+        let facts = facts();
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .select("spent_30d")
+            .unwrap()
+            .select("paid_30d")
+            .unwrap()
+            .select("district.name")
+            .unwrap();
+        let sql = query.statement(&Scope::All, &at()).unwrap().sql;
+        assert_eq!(sql.matches("WITH ").count(), 1, "{sql}");
+        assert_eq!(sql.matches(" GROUP BY ").count(), 2, "{sql}");
+        assert!(
+            sql.contains("sum(\"a0h0\".\"total\"::float8)::float8"),
+            "{sql}"
+        );
+        assert!(sql.contains("count(*)"), "{sql}");
+        assert!(
+            sql.contains("(\"a0h0\".\"customer_id\") IN (SELECT \"n0_0\" FROM \"base\")"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("LEFT JOIN \"a1\" ON \"a1\".\"k0\" = \"b\".\"n1_0\""),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_scope_of_keys_binds_them_cast_to_the_key() {
+        let facts = facts();
+        let query = facts.query("customers").unwrap().select("name").unwrap();
+        let statement = query.statement(&Scope::keys([1_i64, 2]), &at()).unwrap();
+        assert!(
+            statement
+                .sql()
+                .contains("\"r\".\"id\" = ANY($1::text[]::int8[])"),
+            "{}",
+            statement.sql()
+        );
+        assert_eq!(
+            statement.binds[0],
+            Bind::Texts(vec![Some("1".into()), Some("2".into())])
+        );
+        assert!(matches!(
+            query.statement(&Scope::Keys(vec![vec![]]), &at()),
+            Err(Error::KeyLength {
+                expected: 1,
+                got: 0,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_registered_fact_is_computed_from_its_inputs_in_memory() {
+        let facts = facts();
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .select("customer.band")
+            .unwrap()
+            .filter("customer.band == 'high'")
+            .unwrap();
+        assert_eq!(query.in_memory(), ["customer.band == 'high'"]);
+        let paths: Vec<&str> = query.uses.iter().map(|u| u.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["customer.band", "customer.spent_30d", "customer.name"]
+        );
+
+        let mut context = cel::Context::default();
+        context.add_variable_from_value("now", at().cel_now());
+        let row = |spent: Value| {
+            query.evaluate(
+                vec![Value::from("k")],
+                vec![Value::Null, spent, Value::from("Ann")],
+                &context,
+            )
+        };
+        let high = row(Value::Double(1500.0));
+        assert!(high.holds());
+        assert_eq!(high.fact("customer.band"), Some(&Value::from("high")));
+        assert_eq!(high.facts().len(), 1, "an input is read, not shown");
+        assert_eq!(high.key(), [Value::from("k")]);
+        assert!(!row(Value::Double(10.0)).holds());
+        let none = row(Value::Null);
+        assert!(!none.holds());
+        assert_eq!(none.error(), None);
+    }
+
+    #[test]
+    fn a_registered_fact_of_the_wrong_type_is_an_error_of_the_row() {
+        let mut facts = Facts::new(sample());
+        facts
+            .register_fact("customers", "score", ValueType::Int, &["name"], |_| {
+                Value::from("ten")
+            })
+            .unwrap();
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .filter("score > 1")
+            .unwrap();
+        let row = query.evaluate(
+            vec![],
+            vec![Value::Null, Value::from("Ann")],
+            &cel::Context::default(),
+        );
+        assert!(!row.holds());
+        assert_eq!(
+            row.error(),
+            Some("`score` is a int, and its function returned a string")
+        );
+    }
+
+    #[test]
+    fn memory_evaluates_as_cel_and_an_error_does_not_hold() {
+        let facts = Facts::new(sample());
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .filter("total * 2.0 > 10.0")
+            .unwrap();
+        let context = cel::Context::default();
+        let row = |total: Value| query.evaluate(vec![], vec![total], &context);
+        assert!(row(Value::Double(6.0)).holds());
+        assert!(!row(Value::Double(4.0)).holds());
+        let null = row(Value::Null);
+        assert!(!null.holds());
+        assert!(null.error().is_some());
+    }
+}
