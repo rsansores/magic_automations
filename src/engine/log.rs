@@ -42,11 +42,36 @@ impl LogEntry {
 }
 
 /// A place in a rule's log, the latest first: what [`Engine::rule_log`]
-/// reads from.
+/// reads from. Written as text (`Display`) and read back (`FromStr`), for a
+/// caller that pages across requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogCursor {
     at: SystemTime,
     id: i64,
+}
+
+/// Text that is no [`LogCursor`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is no place in a log")]
+pub struct LogCursorError(String);
+
+impl std::fmt::Display for LogCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", crate::value::micros(self.at), self.id)
+    }
+}
+
+impl std::str::FromStr for LogCursor {
+    type Err = LogCursorError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let error = || LogCursorError(text.to_owned());
+        let (at, id) = text.split_once(':').ok_or_else(error)?;
+        Ok(LogCursor {
+            at: crate::value::from_micros(at.parse().map_err(|_| error())?),
+            id: id.parse().map_err(|_| error())?,
+        })
+    }
 }
 
 /// What happened, in a run or to a job of it.
@@ -87,8 +112,9 @@ pub enum Entry {
         /// What it cost.
         cost: Cost,
     },
-    /// The AI was asked of the row in this window by an earlier run: its
-    /// answer stands, at no cost.
+    /// What the AI answered of the row in this window to another run
+    /// stands: this run asked nothing, or what it was answered — logged
+    /// before — came second and does not count.
     AskedBefore {
         /// Whether it held.
         holds: bool,
@@ -283,6 +309,9 @@ pub enum RunOutcome {
     /// The engine stopped while it ran: the rows it had not decided are
     /// decided by the next run.
     Stopped,
+    /// A sweep that began reading later applied what it found first: what
+    /// this one read is older than the state, and it decided nothing.
+    Overtaken,
     /// It could not finish.
     Failed {
         /// Why.
@@ -419,17 +448,33 @@ impl Engine {
         after: Option<LogCursor>,
         limit: u32,
     ) -> Result<Vec<LogEntry>, Error> {
-        let rows: Vec<Read> = sqlx::query_as(&format!(
-            "SELECT {COLUMNS} FROM magic_automations.log \
-             WHERE rule_id = $1 AND ($2::timestamptz IS NULL OR (at, id) < ($2, $3)) \
-             ORDER BY at DESC, id DESC LIMIT $4"
-        ))
-        .bind(rule.0)
-        .bind(after.map(|c| crate::value::clamped(c.at)))
-        .bind(after.map_or(0, |c| c.id))
-        .bind(i64::from(limit))
-        .fetch_all(self.pool())
-        .await?;
+        // Two statements, so that each plan uses the index whatever the
+        // parameters.
+        let rows: Vec<Read> = match after {
+            Some(after) => {
+                sqlx::query_as(&format!(
+                    "SELECT {COLUMNS} FROM magic_automations.log \
+                     WHERE rule_id = $1 AND (at, id) < ($2, $3) \
+                     ORDER BY at DESC, id DESC LIMIT $4"
+                ))
+                .bind(rule.0)
+                .bind(crate::value::clamped(after.at))
+                .bind(after.id)
+                .bind(i64::from(limit))
+                .fetch_all(self.pool())
+                .await?
+            }
+            None => {
+                sqlx::query_as(&format!(
+                    "SELECT {COLUMNS} FROM magic_automations.log WHERE rule_id = $1 \
+                     ORDER BY at DESC, id DESC LIMIT $2"
+                ))
+                .bind(rule.0)
+                .bind(i64::from(limit))
+                .fetch_all(self.pool())
+                .await?
+            }
+        };
         Ok(rows.into_iter().map(LogEntry::from).collect())
     }
 }
@@ -445,6 +490,24 @@ mod tests {
         assert_eq!(text, r#"[42,"north"]"#);
         assert_eq!(key_of(&text), key);
         assert_eq!(key_of("not json"), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn a_cursor_is_written_and_read_back() {
+        let cursor = LogCursor {
+            at: std::time::UNIX_EPOCH + std::time::Duration::from_micros(1_700_000_000_123_456),
+            id: 42,
+        };
+        assert_eq!(cursor.to_string(), "1700000000123456:42");
+        assert_eq!(cursor.to_string().parse(), Ok(cursor));
+        let before = LogCursor {
+            at: std::time::UNIX_EPOCH - std::time::Duration::from_micros(5),
+            id: 1,
+        };
+        assert_eq!(before.to_string().parse(), Ok(before));
+        for refused in ["", "1", "a:1", "1:b", "1:2:3"] {
+            assert!(refused.parse::<LogCursor>().is_err(), "{refused}");
+        }
     }
 
     #[test]

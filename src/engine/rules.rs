@@ -346,16 +346,15 @@ impl Engine {
             .collect())
     }
 
-    /// The active rules a trigger of `kind` runs — of the event `ty`, for an
-    /// event — unless their kill switch, or every rule's, is on.
-    pub(crate) async fn listening(&self, kind: &str, ty: Option<&str>) -> Result<Vec<Rule>, Error> {
+    /// The active rules that listen to events of type `ty`, unless their
+    /// kill switch, or every rule's, is on.
+    pub(crate) async fn listening(&self, ty: &str) -> Result<Vec<Rule>, Error> {
         let rows: Vec<RuleRow> = sqlx::query_as(&format!(
-            "{RULE} WHERE r.active AND NOT r.halted AND v.trigger = $1 \
-               AND ($2::text IS NULL OR v.event_types @> ARRAY[$2::text]) \
+            "{RULE} WHERE r.active AND NOT r.halted \
                AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
+               AND v.trigger = 'event' AND v.event_types @> ARRAY[$1::text] \
              ORDER BY r.id"
         ))
-        .bind(kind)
         .bind(ty)
         .fetch_all(self.pool())
         .await?;

@@ -28,6 +28,9 @@ CREATE TABLE magic_automations.rules (
     activated_at timestamptz,
     -- A sweep rule's next tick, claimed by one process.
     next_tick    timestamptz,
+    -- When the read of the sweep that last applied what it found began, by
+    -- the database's clock: a sweep whose read is older changes nothing.
+    swept_from   timestamptz,
     created_at   timestamptz NOT NULL,
     UNIQUE (owner, name)
 );
@@ -79,8 +82,6 @@ CREATE INDEX decisions_at ON magic_automations.decisions (at);
 CREATE TABLE magic_automations.holding (
     rule_id bigint NOT NULL REFERENCES magic_automations.rules (id),
     subject text NOT NULL,
-    -- The database's clock, which a sweep compares with the start of its
-    -- read: a row another sweep recorded since is not one it saw leave.
     since   timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (rule_id, subject)
 );

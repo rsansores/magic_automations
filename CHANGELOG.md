@@ -29,7 +29,8 @@ unchanged; the facts' API is unchanged but for documentation.
   condition asked of the rows the condition holds of alone, once per row
   and window, through the `Ai` trait (`Question`, `Decision`, `Reply`,
   `Cost`); guards: cooldown, most per hour, most per run, quiet hours
-  (`QuietHours`, `TimeOfDay`). Each row is decided under its rule's lock.
+  (`QuietHours`, `TimeOfDay`). Each row is decided under its rule's lock,
+  and a sweep overtaken by a later one decides nothing.
 - **Jobs.** Every action of a firing is a job (`Job`, `JobState`), run by
   `Engine::work` or `Engine::start` (`Running`, `Builder::poll`), once per
   rule version, row, window and step. A transient `Failure` — a
@@ -46,7 +47,8 @@ unchanged; the facts' API is unchanged but for documentation.
   idempotency key; `{{fact}}`, `{{ai.…}}` and `{{document.…}}` in their
   text.
 - **The log.** `Engine::log` and `Engine::rule_log` (paged by
-  `LogEntry::cursor`, a `LogCursor`) read `LogEntry`s: what
+  `LogEntry::cursor`, a `LogCursor` written and read as text) read
+  `LogEntry`s: what
   set a run off (`Cause`), each row's facts and verdict, the AI's answer
   and cost, the `Guard` that held a row back, what fired, each job's
   `Outcome`, and how the run ended (`RunOutcome`).

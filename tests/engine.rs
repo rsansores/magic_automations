@@ -1998,3 +1998,219 @@ async fn an_inactive_rule_is_not_swept_and_an_event_rule_needs_a_history(pool: P
         "the shop's own engine has a past; this one has none"
     );
 }
+
+/// The mirror: a sweep whose read began before another sweep saw a row
+/// leave the state does not take the row for one that entered. It decides
+/// nothing: a later read applied its findings first.
+#[sqlx::test]
+async fn a_sweep_overtaken_by_a_later_one_decides_nothing(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    shop.owes("Ann", 1).await;
+    shop.engine.sweep(rule.id).await.unwrap();
+    let slow = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .session(Slow)
+    .build();
+    let behind = tokio::spawn({
+        let slow = slow.clone();
+        async move { slow.sweep(rule.id).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.owes("Ann", 0).await;
+    let later = Clock(Arc::new(Mutex::new(
+        shop.clock.now() + Duration::from_secs(15 * 60),
+    )));
+    shop.another(pool, later)
+        .await
+        .sweep(rule.id)
+        .await
+        .unwrap();
+    let run = behind.await.unwrap().unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (0, 0, RunOutcome::Overtaken)
+    );
+    let fired: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.fired")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(fired, 1, "Ann's one stay fired once");
+}
+
+/// A running engine stopped in a sweep ends it between rows, with its last
+/// entry; the rows it had not decided enter at the next tick.
+#[sqlx::test]
+async fn a_sweep_stops_between_rows(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5)),
+    )
+    .await;
+    for name in ["Ann", "Bob", "Cid"] {
+        shop.owes(name, 1).await;
+    }
+    *shop.oracle.delay.lock().unwrap() = Duration::from_millis(300);
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0).unwrap());
+    let running = shop.engine.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    running.stop().await;
+    let log = shop.engine.rule_log(rule.id, None, 100).await.unwrap();
+    let (evaluated, fired, stopped) = outcome(&log);
+    assert_eq!(stopped, RunOutcome::Stopped);
+    assert_eq!((evaluated, fired), (1, 1));
+    assert_eq!(shop.oracle.asked(), 1);
+    let costs = log
+        .iter()
+        .filter(|e| matches!(e.entry, Entry::Asked { .. }))
+        .count();
+    assert_eq!(costs, 1, "the answer under way is logged");
+
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2026, 12, 4, 9, 0, 0).unwrap());
+    *shop.oracle.delay.lock().unwrap() = Duration::ZERO;
+    assert_eq!(shop.engine.sweep_due().await.unwrap().len(), 1);
+    let fired: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.fired")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(fired, 3, "the two left enter at the next tick");
+}
+
+/// Reads as the shop's role, except once, when it panics.
+struct Panics(Arc<std::sync::atomic::AtomicBool>);
+
+#[async_trait]
+impl engine::Session for Panics {
+    async fn begin(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        _: &engine::Rule,
+    ) -> Result<(), sqlx::Error> {
+        assert!(
+            !self.0.swap(false, std::sync::atomic::Ordering::SeqCst),
+            "a session that panics once"
+        );
+        sqlx::query("SET LOCAL ROLE automations_reader")
+            .execute(conn)
+            .await
+            .map(drop)
+    }
+}
+
+/// A sweep that panics is logged, and the next tick is swept.
+#[sqlx::test]
+async fn the_engine_sweeps_on_after_a_sweep_panics(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let mut every = overdue();
+    every.trigger = Trigger::Sweep {
+        schedule: "every 1m".parse().unwrap(),
+    };
+    active(&shop, "Overdue", every).await;
+    shop.owes("Ann", 1).await;
+    let clock = Clock(Arc::new(Mutex::new(
+        shop.clock.now() + Duration::from_secs(60),
+    )));
+    let panicking = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .session(Panics(Arc::new(std::sync::atomic::AtomicBool::new(true))))
+    .notifier(shop.notices.clone())
+    .clock({
+        let clock = clock.clone();
+        move || clock.now()
+    })
+    .poll(Duration::from_millis(20))
+    .build();
+    let running = panicking.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock.advance(Duration::from_secs(60));
+    for _ in 0..100 {
+        if !shop.notices.titles().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    running.stop().await;
+    assert_eq!(shop.notices.titles(), ["Ann is overdue"]);
+}
+
+/// A message retried by hand in quiet hours waits for them to end.
+#[sqlx::test]
+async fn a_message_retried_by_hand_keeps_the_quiet_hours(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Thanks",
+        paid()
+            .action(whatsapp("Thanks"))
+            .guards(Guards::default().quiet_hours(QuietHours {
+                from: "13:00".parse().unwrap(),
+                to: "14:00".parse().unwrap(),
+            })),
+    )
+    .await;
+    shop.outbox
+        .fail("whatsapp", Some(SendError::Refused("no".into())));
+    shop.engine
+        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .await
+        .unwrap();
+    shop.work().await;
+    let dead = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap();
+    shop.clock.advance(Duration::from_secs(60 * 60));
+    shop.engine.retry(dead[0].id).await.unwrap();
+    let pending = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Pending), 10)
+        .await
+        .unwrap();
+    let two: SystemTime = Utc.with_ymd_and_hms(2026, 12, 2, 14, 0, 0).unwrap().into();
+    assert_eq!((pending[0].run_at, pending[0].attempts), (two, 0));
+}
+
+/// Two runs of one window that both ask: the first answer stored decides
+/// for the second, and its log says so.
+#[sqlx::test]
+async fn the_first_answer_stored_decides_a_window(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Paid",
+        paid().ask(AiCondition::new("Is {{name}} happy?", ["name"], 0.5)),
+    )
+    .await;
+    // Another run stores its no while this one asks.
+    *shop.oracle.meanwhile.lock().unwrap() = Some((
+        pool,
+        format!(
+            "INSERT INTO magic_automations.decisions \
+                 (rule_id, version, subject, window_key, holds, fields, at) \
+             VALUES ({}, 1, '[1]', 'event:a', false, '{{}}', now())",
+            rule.id
+        ),
+    ));
+    let run = shop
+        .engine
+        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .await
+        .unwrap()[0];
+    let log = shop.engine.log(run).await.unwrap();
+    assert!(log
+        .iter()
+        .any(|e| matches!(e.entry, Entry::Asked { holds: true, .. })));
+    assert!(log
+        .iter()
+        .any(|e| e.entry == Entry::AskedBefore { holds: false }));
+    assert_eq!(outcome(&log).1, 0);
+}

@@ -192,7 +192,7 @@ impl Engine {
     pub async fn handle(&self, event: &Event) -> Result<Vec<RunId>, Error> {
         let mut runs = Vec::new();
         let mut failed = None;
-        for rule in self.listening("event", Some(&event.ty)).await? {
+        for rule in self.listening(&event.ty).await? {
             let cause = Cause::Event {
                 id: event.id.clone(),
                 ty: event.ty.clone(),
@@ -412,32 +412,16 @@ impl Engine {
             return Ok(RunOutcome::Halted);
         }
         let definition = &rule.definition;
-        let scope = match rows {
-            Rows::Keys { keys, .. } => Scope::Keys(keys.clone()),
-            Rows::Sweep { .. } => Scope::All,
-        };
-        // Before the read, by the database's clock: a row another sweep
-        // records as holding after it is not one this read saw leave.
-        let started: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(self.pool())
-            .await?;
-        let read = self
-            .read(
-                rule,
-                definition,
-                definition.condition.as_deref(),
-                &scope,
-                now,
-            )
-            .await?;
-
-        let (candidates, window, left): (Vec<&Row>, String, Vec<String>) = match rows {
+        let condition = definition.condition.as_deref();
+        let (candidates, window): (Vec<Row>, String) = match rows {
             Rows::Keys { keys, window } => {
+                let scope = Scope::Keys(keys.clone());
+                let read = self.read(rule, definition, condition, &scope, now).await?;
                 let mut conn = self.pool().acquire().await?;
                 let mut holding = Vec::new();
                 for key in keys {
                     match read.iter().find(|r| same_key(r.key(), key)) {
-                        Some(row) if row.holds() => holding.push(row),
+                        Some(row) if row.holds() => holding.push(row.clone()),
                         found => {
                             decided.evaluated += 1;
                             let entry = Entry::Evaluated {
@@ -446,51 +430,31 @@ impl Engine {
                                 error: found.and_then(Row::error).map(str::to_owned),
                             };
                             let subject = key_text(found.map_or(key.as_slice(), Row::key));
-                            log::write(&mut conn, now, place_of(run, rule, Some(&subject)), &entry)
-                                .await?;
+                            let place = place_of(run, rule, Some(&subject));
+                            log::write(&mut conn, self.now(), place, &entry).await?;
                         }
                     }
                 }
-                (holding, window.clone(), Vec::new())
+                (holding, window.clone())
             }
             Rows::Sweep { tick } => {
-                let before: Vec<String> = sqlx::query_scalar(
-                    "SELECT subject FROM magic_automations.holding WHERE rule_id = $1",
-                )
-                .bind(rule.id.0)
-                .fetch_all(self.pool())
-                .await?;
-                let before: BTreeSet<String> = before.into_iter().collect();
-                let holds: Vec<&Row> = read.iter().filter(|r| r.holds()).collect();
-                let now_holding: BTreeSet<String> =
-                    holds.iter().map(|r| key_text(r.key())).collect();
-                let entered = holds
-                    .into_iter()
-                    .filter(|r| !before.contains(&key_text(r.key())))
-                    .collect();
-                let left = before.difference(&now_holding).cloned().collect();
-                (
-                    entered,
-                    format!("sweep:{}", crate::value::rfc3339(*tick)),
-                    left,
-                )
+                // The read begins after this moment, by the database's clock.
+                let started: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                    .fetch_one(self.pool())
+                    .await?;
+                let read = self
+                    .read(rule, definition, condition, &Scope::All, now)
+                    .await?;
+                let Some(entered) = self.transitions(rule, started, read).await? else {
+                    return Ok(RunOutcome::Overtaken);
+                };
+                (entered, format!("sweep:{}", crate::value::rfc3339(*tick)))
             }
         };
         let sweep = matches!(rows, Rows::Sweep { .. });
-        if !left.is_empty() {
-            sqlx::query(
-                "DELETE FROM magic_automations.holding \
-                 WHERE rule_id = $1 AND subject = ANY ($2) AND since < $3",
-            )
-            .bind(rule.id.0)
-            .bind(&left)
-            .bind(started)
-            .execute(self.pool())
-            .await?;
-        }
 
         let mut outcome = RunOutcome::Completed;
-        for row in candidates {
+        for row in &candidates {
             if stop.requested() {
                 outcome = RunOutcome::Stopped;
                 break;
@@ -503,7 +467,13 @@ impl Engine {
                 error: None,
             };
             let place = place_of(run, rule, Some(&subject));
-            log::write(&mut *self.pool().acquire().await?, now, place, &evaluated).await?;
+            log::write(
+                &mut *self.pool().acquire().await?,
+                self.now(),
+                place,
+                &evaluated,
+            )
+            .await?;
             if definition
                 .guards
                 .max_per_run
@@ -524,8 +494,9 @@ impl Engine {
                 // What fired already, or a guard holds back, is not worth
                 // the AI's time.
                 let mut conn = self.pool().acquire().await?;
-                if let Some(gate) = gate(&mut conn, definition, firing, now, sweep).await? {
-                    gate.log(&mut conn, place, now, sweep).await?;
+                let at = self.now();
+                if let Some(gate) = gate(&mut conn, definition, firing, at, sweep).await? {
+                    gate.log(&mut conn, place, at, sweep).await?;
                     continue;
                 }
                 drop(conn);
@@ -557,7 +528,7 @@ impl Engine {
                     }
                 }
             }
-            match self.fire(definition, firing, &bindings, now, sweep).await? {
+            match self.fire(definition, firing, &bindings, sweep).await? {
                 Fate::Fired => decided.fired += 1,
                 Fate::Passed => {}
                 Fate::Stopped(stopped) => {
@@ -567,6 +538,57 @@ impl Engine {
             }
         }
         Ok(outcome)
+    }
+
+    /// What a sweep that began reading at `started` found changed: the rows
+    /// that entered the state since the last sweep, and those that left it,
+    /// which are no longer held. None when a sweep that began reading later
+    /// applied its own already: what this one read is older than what the
+    /// state says, and it changes nothing.
+    async fn transitions(
+        &self,
+        rule: &Rule,
+        started: DateTime<Utc>,
+        read: Vec<Row>,
+    ) -> Result<Option<Vec<Row>>, Error> {
+        let mut tx = self.pool().begin().await?;
+        let newest = sqlx::query(
+            "UPDATE magic_automations.rules SET swept_from = $2 \
+             WHERE id = $1 AND (swept_from IS NULL OR swept_from <= $2)",
+        )
+        .bind(rule.id.0)
+        .bind(started)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if newest == 0 {
+            return Ok(None);
+        }
+        let before: Vec<String> =
+            sqlx::query_scalar("SELECT subject FROM magic_automations.holding WHERE rule_id = $1")
+                .bind(rule.id.0)
+                .fetch_all(&mut *tx)
+                .await?;
+        let before: BTreeSet<String> = before.into_iter().collect();
+        let holds: Vec<Row> = read.into_iter().filter(Row::holds).collect();
+        let now: BTreeSet<String> = holds.iter().map(|r| key_text(r.key())).collect();
+        let left: Vec<&String> = before.difference(&now).collect();
+        if !left.is_empty() {
+            sqlx::query(
+                "DELETE FROM magic_automations.holding WHERE rule_id = $1 AND subject = ANY ($2)",
+            )
+            .bind(rule.id.0)
+            .bind(left)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(Some(
+            holds
+                .into_iter()
+                .filter(|r| !before.contains(&key_text(r.key())))
+                .collect(),
+        ))
     }
 
     /// The AI condition's decision of a row in a window: asked once, and the
@@ -612,10 +634,9 @@ impl Engine {
                 return Ok(Err(failure));
             }
         };
-        log::write(&mut conn, self.now(), place, &entry).await?;
         // Two runs of one window at once both ask; the first to store its
-        // answer decides for both.
-        let (holds, fields): (bool, sqlx::types::Json<BTreeMap<String, String>>) = sqlx::query_as(
+        // answer decides for both, and the log says so.
+        let (stored, fields): (bool, sqlx::types::Json<BTreeMap<String, String>>) = sqlx::query_as(
             "INSERT INTO magic_automations.decisions \
                  (rule_id, version, subject, window_key, holds, fields, at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7) \
@@ -632,7 +653,12 @@ impl Engine {
         .bind(clamped(self.now()))
         .fetch_one(&mut *conn)
         .await?;
-        Ok(Ok((holds, fields.0)))
+        log::write(&mut conn, self.now(), place, &entry).await?;
+        if stored != holds {
+            let decided = Entry::AskedBefore { holds: stored };
+            log::write(&mut conn, self.now(), place, &decided).await?;
+        }
+        Ok(Ok((stored, fields.0)))
     }
 
     /// Asks the AI condition of a row: the entry that says what it
@@ -671,16 +697,15 @@ impl Engine {
         Ok((entry, holds, fields))
     }
 
-    /// Fires `definition` for a row, one firing of a rule at a time: its
-    /// actions become jobs — unless the rule stopped since the run began,
-    /// the row fired in this window already, entered the state in another
-    /// sweep, or a guard holds it back.
+    /// Fires `definition` for a row, one firing of a rule at a time, at the
+    /// moment it is decided: its actions become jobs — unless the rule
+    /// stopped since the run began, the row fired in this window already,
+    /// entered the state in another sweep, or a guard holds it back.
     async fn fire(
         &self,
         definition: &Definition,
         firing: Firing<'_>,
         bindings: &Bindings,
-        now: SystemTime,
         sweep: bool,
     ) -> Result<Fate, Error> {
         let place = Place {
@@ -695,6 +720,7 @@ impl Engine {
             .bind(firing.rule.0)
             .execute(&mut *tx)
             .await?;
+        let now = self.now();
         let state: Option<(bool, bool, i32, bool)> = sqlx::query_as(
             "SELECT active, halted, version, \
                     (SELECT halted FROM magic_automations.engine WHERE id = 1) \

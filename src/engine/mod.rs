@@ -72,7 +72,7 @@ pub use hooks::{
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState};
-pub use log::{Cause, Entry, Guard, LogCursor, LogEntry, Outcome, RunOutcome};
+pub use log::{Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome};
 pub use schema::{install, migration, SCHEMA_VERSION};
 
 use crate::Facts;
