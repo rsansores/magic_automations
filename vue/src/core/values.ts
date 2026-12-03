@@ -101,7 +101,7 @@ export function momentToInput(moment: string | undefined, zone: string): string 
 /** A length of time as typed, read for its field: its number (NaN when
  * there is none) and its unit, whether or not it is one the crate takes. */
 export function readLength(text: string | null | undefined): { n: number; unit: Unit } {
-  const match = /^([0-9.]*)([smhd])$/.exec(text ?? '')
+  const match = /^(-?[0-9.]*)([smhd])$/.exec(text ?? '')
   return match
     ? { n: match[1] === '' ? Number.NaN : Number(match[1]), unit: match[2] as Unit }
     : { n: Number.NaN, unit: 'd' }

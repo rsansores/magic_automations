@@ -76,6 +76,7 @@ const isNumber = (clause: Clause) =>
           </select>
           <NumberInput
             v-else-if="isNumber(clause) && !['contains', 'starts_with', 'ends_with'].includes(clause.op)"
+            :step="condition.factOf(clause.fact)?.valueType === 'int' ? 1 : 'any'"
             :aria-label="t('condition.value')"
             :model-value="clause.value"
             @update:model-value="condition.setValue(index, $event)"

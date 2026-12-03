@@ -59,6 +59,10 @@ describe('what a person types', () => {
     expect(readLength('m')).toEqual({ n: Number.NaN, unit: 'm' })
     expect(readLength('0h')).toEqual({ n: 0, unit: 'h' })
     expect(readLength('x')).toEqual({ n: Number.NaN, unit: 'd' })
+    // A number the crate refuses keeps its unit and its text: the check names it.
+    expect(readLength('-5h')).toEqual({ n: -5, unit: 'h' })
+    expect(readLength('-h')).toEqual({ n: Number.NaN, unit: 'h' })
+    expect(readWhen('every -5h')).toEqual({ kind: 'every', n: -5, unit: 'h' })
     expect(lengthText(Number.NaN, 'm')).toBe('m')
     expect(lengthText(3, 'd')).toBe('3d')
     expect(readWhen('every 0m')).toEqual({ kind: 'every', n: 0, unit: 'm' })
