@@ -35,9 +35,14 @@ export function useBacktest(options: BacktestOptions = {}) {
   /** Why the last run failed. */
   const error = ref<string | null>(null)
   const definition = computed(() => toValue(options.definition) ?? undefined)
+  /** Counts the definitions tested: a run that answers after the
+   * definition changed is of another version, and is dropped. */
+  let generation = 0
   watch(definition, () => {
+    generation++
     ran.value = null
     error.value = null
+    running.value = false
   })
   const result = computed(() => toValue(options.backtest) ?? ran.value)
   const summary = computed(() => (result.value ? backtestSummary(result.value, definition.value) : null))
@@ -47,14 +52,16 @@ export function useBacktest(options: BacktestOptions = {}) {
   async function start(): Promise<void> {
     const run = options.run
     if (!run || !canRun.value || running.value) return
+    const asked = generation
     running.value = true
     error.value = null
     try {
-      ran.value = await run(toValue(options.days) ?? 30)
+      const result = await run(toValue(options.days) ?? 30)
+      if (asked === generation) ran.value = result
     } catch (e) {
-      error.value = e instanceof Error ? e.message : String(e)
+      if (asked === generation) error.value = e instanceof Error ? e.message : String(e)
     } finally {
-      running.value = false
+      if (asked === generation) running.value = false
     }
   }
 

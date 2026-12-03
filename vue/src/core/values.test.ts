@@ -8,7 +8,9 @@ import {
   parseList,
   parseLiteral,
   readLength,
+  numberOf,
   readWhen,
+  showsNumber,
 } from './values.js'
 
 describe('what a person types', () => {
@@ -24,6 +26,20 @@ describe('what a person types', () => {
     expect(parseList('1, x, ,3', 'int')).toEqual([1, 'x', 3])
     expect(literalText(9007199254740993n)).toBe('9007199254740993')
     expect(literalText(undefined)).toBe('')
+  })
+
+  it('leaves a number field as typed while it shows the value', () => {
+    expect(showsNumber('1.0', 1)).toBe(true)
+    expect(showsNumber('1.05', 1.05)).toBe(true)
+    expect(showsNumber('0.0', 0)).toBe(true)
+    expect(showsNumber('', Number.NaN)).toBe(true)
+    expect(showsNumber('-', undefined)).toBe(true)
+    expect(showsNumber('9007199254740993', 9007199254740993n)).toBe(true)
+    expect(showsNumber('1', 2)).toBe(false)
+    expect(showsNumber('', 3)).toBe(false)
+    expect(showsNumber('4', undefined)).toBe(false)
+    expect(numberOf(' ')).toBeNaN()
+    expect(numberOf('0.05')).toBe(0.05)
   })
 
   it('reads a wall time in the rule’s time zone, and shows a moment in it', () => {

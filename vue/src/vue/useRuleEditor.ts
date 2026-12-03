@@ -50,6 +50,7 @@ import {
   STEPS,
   actionAt,
   addAction,
+  holdsThen,
   moveAction,
   newAction,
   newTrigger,
@@ -96,13 +97,28 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const { t, locale, names, say } = useSpeech(options, catalogue)
   const draft = ref<Definition>(clone(toValue(options.definition)))
   const saved = computed(() => toValue(options.definition))
-  /** The follow-ups' conditions, by the place of their action. */
-  const rechecks = new Map<string, { scope: EffectScope; editor: ConditionEditor; custom: Ref<boolean> }>()
-  /** Counts what `rechecks` holds changing: what reads it is told so. */
+  /** The follow-ups' conditions, each at the place of its action, which an
+   * add, a move or a remove moves with the action. */
+  type Recheck = { at: Ref<number[]>; scope: EffectScope; editor: ConditionEditor; custom: Ref<boolean> }
+  let rechecks: Recheck[] = []
+  /** Counts `rechecks` changing: what reads it is told so. */
   const rechecksChanged = ref(0)
   const forgetRechecks = () => {
-    for (const { scope } of rechecks.values()) scope.stop()
-    rechecks.clear()
+    for (const { scope } of rechecks) scope.stop()
+    rechecks = []
+    rechecksChanged.value++
+  }
+  /** Each follow-up's condition under `parent` moved as its action is: the
+   * one at index `i` to `place(i)`, dropped when that is none. */
+  const reindex = (parent: ActionPath, place: (index: number) => number | undefined) => {
+    rechecks = rechecks.filter((r) => {
+      const at = r.at.value
+      if (at.length <= parent.length || parent.some((index, i) => at[i] !== index)) return true
+      const to = place(at[parent.length]!)
+      if (to === undefined) r.scope.stop()
+      else r.at.value = [...parent, to, ...at.slice(parent.length + 1)]
+      return to !== undefined
+    })
     rechecksChanged.value++
   }
   onScopeDispose(forgetRechecks)
@@ -159,6 +175,10 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const rest = now.types.filter((x) => x !== type)
     setEvents(on ? [...rest, type] : rest)
   }
+  /** Where an event names its rows: its subject, or a JSON pointer into its
+   * body, which starts at the key's column (`/customer_id`). */
+  const setKeyKind = (kind: 'subject' | 'body') =>
+    setEventKey(kind === 'subject' ? 'subject' : { body: `/${subject.value?.key?.[0] ?? 'id'}` })
   const setEventKey = (key: EventKey) => {
     const now = draft.value.trigger
     if (now.on === 'event') change({ trigger: { ...now, key } })
@@ -176,10 +196,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** A daily sweep at the times typed, by spaces or commas: in order when
    * they read, as typed when they do not. */
   const setDailyTimes = (text: string) => {
+    if (draft.value.trigger.on !== 'sweep') return
     const times = text.split(/[\s,]+/).filter(Boolean)
     if (times.every((x) => parseTimeOfDay(x) != null)) setSchedule(['daily', ...times].join(' '))
     else change({ trigger: { on: 'sweep', schedule: ['daily', ...times].join(' ') } })
   }
+  /** A sweep of `kind`, as it starts: daily at 09:00, or every 15 minutes. */
+  const setScheduleKind = (kind: 'daily' | 'every') =>
+    setSchedule(kind === 'daily' ? 'daily 09:00' : 'every 15m')
   /** A sweep every `n` `unit`s; the unit kept when there is no number. */
   const setEvery = (n: number, unit: Unit) => setSchedule(`every ${lengthText(n, unit)}`)
   const setTimeZone = (zone: string) => change({ time_zone: zone })
@@ -213,10 +237,18 @@ export function useRuleEditor(options: RuleEditorOptions) {
 
   // ------------------------------------------------------------ do this
   const action = (path: ActionPath) => actionAt(draft.value, path)
-  /** Adds an action of `kind` under `parent` (`[]` for the rule's own). */
+  /** The actions under `parent`: the rule's own for `[]`. */
+  const under = (parent: ActionPath) => {
+    if (parent.length === 0) return draft.value.actions
+    const at = action(parent)
+    return at && holdsThen(at) ? at.then : []
+  }
+  /** Adds an action of `kind` under `parent` (`[]` for the rule's own), at
+   * `index` or last. */
   const add = (parent: ActionPath, kind: ActionKind, index?: number) => {
-    forgetRechecks()
-    draft.value = addAction(draft.value, parent, newAction(kind), index)
+    const at = index ?? under(parent).length
+    reindex(parent, (i) => (i >= at ? i + 1 : i))
+    draft.value = addAction(draft.value, parent, newAction(kind), at)
   }
   const replace = (path: ActionPath, next: Action) => (draft.value = replaceAction(draft.value, path, next))
   /** The action at `path`, some of its fields changed. */
@@ -225,11 +257,21 @@ export function useRuleEditor(options: RuleEditorOptions) {
     if (old) replace(path, { ...old, ...fields } as Action)
   }
   const remove = (path: ActionPath) => {
-    forgetRechecks()
+    const k = path[path.length - 1]
+    if (k === undefined) return
+    reindex(path.slice(0, -1), (i) => (i === k ? undefined : i > k ? i - 1 : i))
     draft.value = removeAction(draft.value, path)
   }
+  /** The action at `path` moved `by` places among its siblings, as far as
+   * they go. */
   const move = (path: ActionPath, by: number) => {
-    forgetRechecks()
+    const k = path[path.length - 1]
+    if (k === undefined) return
+    const parent = path.slice(0, -1)
+    const to = Math.max(0, Math.min(under(parent).length - 1, k + by))
+    reindex(parent, (i) =>
+      i === k ? to : k < to && i > k && i <= to ? i - 1 : to < k && i >= to && i < k ? i + 1 : i,
+    )
     draft.value = moveAction(draft.value, path, by)
   }
   /** What a text of the action at `path` may name: the facts, and what the
@@ -253,6 +295,18 @@ export function useRuleEditor(options: RuleEditorOptions) {
       content: kind === 'text' ? { text: { text: '' } } : { template: { name: '', variables: [] } },
     })
   const setContent = (path: ActionPath, content: Content) => patch(path, { content })
+  /** The value of a message template's `index`th variable. */
+  const setVariable = (path: ActionPath, index: number, value: string) => {
+    const now = action(path)
+    if (now?.do !== 'send' || !('template' in now.content)) return
+    const template = now.content.template
+    setContent(path, {
+      template: {
+        ...template,
+        variables: template.variables.map((v, i) => (i === index ? { ...v, value } : v)),
+      },
+    })
+  }
   /** A message's template, picked: its language, and a variable for each of
    * its own, each keeping the value it had. */
   const setTemplate = (path: ActionPath, name: string) => {
@@ -284,6 +338,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
     else input[field] = value
     patch(path, { input })
   }
+  /** A number field of an operation's input, as typed: absent when empty. */
+  const setInputNumber = (path: ActionPath, field: string, text: string) =>
+    setInputField(path, field, text.trim() === '' ? undefined : Number(text))
   /** A field of an operation's input, typed as JSON: kept as text when it
    * does not read. */
   const setInputJson = (path: ActionPath, field: string, text: string) => {
@@ -308,45 +365,47 @@ export function useRuleEditor(options: RuleEditorOptions) {
    * soon as a person asks for one, before its first clause holds a value. */
   const recheck = (path: ActionPath) => {
     void rechecksChanged.value
-    const key = path.join('.')
-    let found = rechecks.get(key)
+    let found = rechecks.find((r) => r.at.value.join('.') === path.join('.'))
     if (!found) {
+      const at = ref([...path])
       const scope = effectScope(true)
-      const custom = ref(false)
       const editor = scope.run(() =>
         useCondition({
           condition: () => {
-            const now = action(path)
+            const now = action(at.value)
             return now?.do === 'follow_up' ? now.recheck : null
           },
-          set: (text) => patch(path, { recheck: text }),
+          set: (text) => patch(at.value, { recheck: text }),
           facts,
           factOf,
           timeZone: () => draft.value.time_zone,
         }),
       )!
-      found = { scope, editor, custom }
-      rechecks.set(key, found)
+      found = { at, scope, editor, custom: ref(false) }
+      rechecks.push(found)
       rechecksChanged.value++
     }
-    const { editor, custom } = found
+    const entry = found
     return {
-      editor,
+      editor: entry.editor,
       /** Whether it looks at a condition of its own. */
-      own: () => {
-        const now = action(path)
-        return custom.value || (now?.do === 'follow_up' && now.recheck != null)
-      },
+      own: () => hasOwn(entry),
       /** It looks at a condition of its own, starting from the rule's or
        * from one empty clause; or at the rule's. */
       setOwn(on: boolean) {
-        custom.value = on
-        if (!on) return patch(path, { recheck: null })
-        if (draft.value.condition) return patch(path, { recheck: draft.value.condition })
-        editor.setText('')
-        editor.add()
+        entry.custom.value = on
+        if (!on) return patch(entry.at.value, { recheck: null })
+        if (draft.value.condition) return patch(entry.at.value, { recheck: draft.value.condition })
+        entry.editor.setText('')
+        entry.editor.add()
       },
     }
+  }
+  /** Whether a follow-up looks at a condition of its own: asked for, or
+   * written. */
+  const hasOwn = (r: Recheck) => {
+    const now = action(r.at.value)
+    return r.custom.value || (now?.do === 'follow_up' && now.recheck != null)
   }
 
   // ------------------------------------------------------------ limits
@@ -354,6 +413,16 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const guards: Guards = { ...draft.value.guards, ...patch }
     for (const key of Object.keys(guards) as (keyof Guards)[]) if (guards[key] == null) delete guards[key]
     change({ guards })
+  }
+  /** A cooldown, or none: it starts at 7 days. */
+  const setCooldown = (on: boolean) => setGuards({ cooldown: on ? '7d' : null })
+  /** Quiet hours, or none: they start from 21:00 to 08:00. */
+  const setQuietHours = (on: boolean) =>
+    setGuards({ quiet_hours: on ? { from: '21:00', to: '08:00' } : null })
+  /** When the quiet hours start or end. */
+  const setQuietTime = (end: 'from' | 'to', time: string) => {
+    const quiet = draft.value.guards.quiet_hours
+    if (quiet) setGuards({ quiet_hours: { ...quiet, [end]: time } })
   }
   /** A most, as typed: none when empty; a check names one that is no whole
    * number of 1 or more. */
@@ -372,12 +441,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     }
     incomplete('condition', condition)
     void rechecksChanged.value
-    for (const [key, { editor, custom }] of rechecks) {
-      const path = key.split('.').map(Number)
-      const now = action(path)
-      if (custom.value || (now?.do === 'follow_up' && now.recheck != null))
-        incomplete(`${partOf(path)}.recheck`, editor)
-    }
+    for (const r of rechecks) if (hasOwn(r)) incomplete(`${partOf(r.at.value)}.recheck`, r.editor)
     return found
   })
   /** The server's refusal of the last save: the host clears it as it sees
@@ -428,7 +492,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
     setEvents,
     toggleEvent,
     setEventKey,
+    setKeyKind,
     schedule,
+    setScheduleKind,
     setSchedule,
     setDailyTimes,
     setEvery,
@@ -458,14 +524,19 @@ export function useRuleEditor(options: RuleEditorOptions) {
     audiences,
     setContentKind,
     setContent,
+    setVariable,
     setTemplate,
     setOperation,
     setInputField,
+    setInputNumber,
     setInputJson,
     toggleActionFact,
     recheck,
     // limits
     setGuards,
+    setCooldown,
+    setQuietHours,
+    setQuietTime,
     setMost,
     // what is wrong
     problems,

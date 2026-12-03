@@ -321,8 +321,7 @@ function clause(ts: Token[]): Clause | null {
     const tok = peek()
     if (tok?.t === 'op' && tok.v === '-' && peek(1)?.t === 'number') {
       i += 2
-      const n = (ts[i - 1] as { v: number | bigint }).v
-      return typeof n === 'bigint' ? -n : -n
+      return -(ts[i - 1] as { v: number | bigint }).v
     }
     if (tok?.t === 'string' || tok?.t === 'number') {
       i++

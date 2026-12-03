@@ -6,6 +6,7 @@ import { computed } from 'vue'
 import ProblemList from './ProblemList.vue'
 import TextField from './TextField.vue'
 import type { RuleEditor } from './useRuleEditor.js'
+import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{ editor: RuleEditor }>()
 const e = props.editor
@@ -49,13 +50,12 @@ const SHOWN = ['ask.question', 'ask.threshold']
       </label>
       <label class="ma-field" :data-invalid="e.problemAt('ask.threshold') ? '' : undefined">
         <span class="ma-label">{{ e.t('ask.threshold') }}</span>
-        <input
-          type="number"
+        <NumberInput
           min="0"
           max="1"
           step="0.05"
-          :value="Number.isNaN(ask.threshold) ? '' : ask.threshold"
-          @input="e.setThreshold(($event.target as HTMLInputElement).value)"
+          :model-value="ask.threshold"
+          @update:model-value="e.setThreshold($event)"
         />
         <span v-if="e.problemAt('ask.threshold')" class="ma-problem" role="alert">
           {{ e.problemAt('ask.threshold') }}

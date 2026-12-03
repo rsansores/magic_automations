@@ -173,6 +173,78 @@ describe('useRuleEditor', () => {
     scope.stop()
   })
 
+  it('starts each optional part as a field turns it on', () => {
+    const { e, scope } = editor()
+    e.setDailyTimes('25:00')
+    expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'daily 25:00' })
+    e.setScheduleKind('every')
+    expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'every 15m' })
+    e.setTrigger('event')
+    e.setKeyKind('body')
+    expect(e.draft.value.trigger).toMatchObject({ key: { body: '/id' } })
+    e.setKeyKind('subject')
+    expect(e.draft.value.trigger).toMatchObject({ key: 'subject' })
+    e.setTrigger('manual')
+    e.setDailyTimes('10:00')
+    expect(e.draft.value.trigger).toEqual({ on: 'manual' })
+    e.setCooldown(false)
+    e.setQuietHours(false)
+    expect(e.draft.value.guards).toEqual({ max_per_run: 500 })
+    e.setQuietTime('to', '07:00')
+    e.setCooldown(true)
+    e.setQuietHours(true)
+    e.setQuietTime('to', '07:00')
+    expect(e.draft.value.guards).toEqual({
+      max_per_run: 500,
+      cooldown: '7d',
+      quiet_hours: { from: '21:00', to: '07:00' },
+    })
+    e.add([], 'send')
+    e.patch([2], { channel: 'whatsapp' })
+    e.setContentKind([2], 'template')
+    e.setTemplate([2], 'reminder')
+    e.setVariable([2], 1, '{{name}}')
+    expect(e.action([2])).toMatchObject({
+      content: {
+        template: {
+          variables: [
+            { name: '1', value: '' },
+            { name: '2', value: '{{name}}' },
+          ],
+        },
+      },
+    })
+    e.add([], 'execute')
+    e.setInputNumber([3], 'days', '0.05')
+    expect(e.action([3])).toMatchObject({ input: { days: 0.05 } })
+    e.setInputNumber([3], 'days', '')
+    expect(e.action([3])).toMatchObject({ input: {} })
+    scope.stop()
+  })
+
+  it('keeps a follow-up’s own condition with its action as actions are added, moved and removed', () => {
+    const { e, scope } = editor(ref({ ...(rules[0]!.definition as Definition), condition: null }))
+    e.add([], 'follow_up', 0)
+    const recheck = e.recheck([0])
+    recheck.setOwn(true)
+    expect(recheck.editor.clauses.value).toHaveLength(1)
+    // Its own "then", an action before it, a move: the clause stays with it.
+    e.add([0], 'notify')
+    e.add([], 'notify', 0)
+    expect(e.recheck([1]).own()).toBe(true)
+    expect(e.recheck([1]).editor.clauses.value).toHaveLength(1)
+    e.move([1], 5)
+    expect(e.action([3])?.do).toBe('follow_up')
+    expect(e.recheck([3]).own()).toBe(true)
+    expect(e.recheck([2]).own()).toBe(true) // the fixture's own follow-up, with its recheck
+    e.remove([0])
+    expect(e.recheck([2]).own()).toBe(true)
+    expect(e.problemAt('actions[2].recheck')).toMatch(/a value of its type/)
+    e.remove([2])
+    expect(e.problems.value.some((p) => p.part.endsWith('.recheck'))).toBe(false)
+    scope.stop()
+  })
+
   it('gives a follow-up a condition of its own, from one empty clause, kept with its action', () => {
     const { e, scope } = editor(ref({ ...(rules[0]!.definition as Definition), condition: null }))
     const recheck = e.recheck([1])

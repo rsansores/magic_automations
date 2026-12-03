@@ -121,3 +121,18 @@ export function readWhen(
   const [word, ...rest] = schedule.trim().split(/\s+/)
   return word === 'every' ? { kind: 'every', ...readLength(rest.join('')) } : { kind: 'daily', times: rest }
 }
+
+/** Whether a number field showing `text` already shows `value`, so it is
+ * left as typed: `1.0` while typing `1.05` shows 1, and `''` or `-` show
+ * no number. */
+export function showsNumber(text: string, value: unknown): boolean {
+  if (value === undefined || value === null || (typeof value === 'number' && Number.isNaN(value)))
+    return text.trim() === '' || !Number.isFinite(Number(text))
+  if (typeof value === 'bigint') return text.trim() === String(value)
+  return text.trim() !== '' && Number(text) === value
+}
+
+/** The number a field's text says; NaN for none. */
+export function numberOf(text: string): number {
+  return text.trim() === '' ? Number.NaN : Number(text)
+}

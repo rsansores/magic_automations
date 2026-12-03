@@ -36,6 +36,24 @@ describe('useBacktest', () => {
     scope.stop()
   })
 
+  it('drops a run that answers after the version changed', async () => {
+    const definition = ref<Definition>(rules[0]!.definition as Definition)
+    let answer!: (b: Backtest) => void
+    const scope = effectScope()
+    const panel = scope.run(() =>
+      useBacktest({ definition, run: () => new Promise<Backtest>((resolve) => (answer = resolve)) }),
+    )!
+    const started = panel.start()
+    expect(panel.running.value).toBe(true)
+    definition.value = rules[2]!.definition as Definition
+    await nextTick()
+    answer(backtest as Backtest)
+    await started
+    expect(panel.result.value).toBeNull()
+    expect(panel.running.value).toBe(false)
+    scope.stop()
+  })
+
   it('says why a run failed', async () => {
     const scope = effectScope()
     const panel = scope.run(() =>

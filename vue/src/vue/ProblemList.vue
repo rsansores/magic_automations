@@ -7,6 +7,6 @@ defineProps<{ problems: Said[] }>()
 
 <template>
   <ul v-if="problems.length > 0" class="ma-problems" role="alert">
-    <li v-for="p in problems" :key="p.part" :data-part="p.part">{{ p.message }}</li>
+    <li v-for="(p, i) in problems" :key="i" :data-part="p.part">{{ p.message }}</li>
   </ul>
 </template>

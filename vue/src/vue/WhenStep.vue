@@ -5,8 +5,10 @@
 import { computed, useId } from 'vue'
 import { UNITS, type Unit } from '../core/durations.js'
 import type { TriggerKind } from '../core/rule.js'
+import { numberOf } from '../core/values.js'
 import ProblemList from './ProblemList.vue'
 import type { RuleEditor } from './useRuleEditor.js'
+import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{ editor: RuleEditor }>()
 const e = props.editor
@@ -79,7 +81,7 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
             type="radio"
             :name="`${group}-key`"
             :checked="keyBody === null"
-            @change="e.setEventKey('subject')"
+            @change="e.setKeyKind('subject')"
           />
           {{ t('trigger.key.subject') }}
         </label>
@@ -88,7 +90,7 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
             type="radio"
             :name="`${group}-key`"
             :checked="keyBody !== null"
-            @change="e.setEventKey({ body: '/id' })"
+            @change="e.setKeyKind('body')"
           />
           {{ t('trigger.key.body') }}
         </label>
@@ -116,7 +118,7 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
             type="radio"
             :name="`${group}-schedule`"
             :checked="when.kind === 'daily'"
-            @change="e.setSchedule('daily 09:00')"
+            @change="e.setScheduleKind('daily')"
           />
           {{ t('trigger.schedule.daily') }}
         </label>
@@ -125,7 +127,7 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
             type="radio"
             :name="`${group}-schedule`"
             :checked="when.kind === 'every'"
-            @change="e.setSchedule('every 15m')"
+            @change="e.setScheduleKind('every')"
           />
           {{ t('trigger.schedule.every') }}
         </label>
@@ -138,12 +140,11 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
         @change="e.setDailyTimes(($event.target as HTMLInputElement).value)"
       />
       <span v-else class="ma-interval">
-        <input
-          type="number"
+        <NumberInput
           min="1"
           :aria-label="t('trigger.schedule.every')"
-          :value="Number.isNaN(when.n) ? '' : when.n"
-          @input="e.setEvery(($event.target as HTMLInputElement).valueAsNumber, when.unit)"
+          :model-value="when.n"
+          @update:model-value="e.setEvery(numberOf($event), when.unit)"
         />
         <select
           :value="when.unit"

@@ -10,6 +10,7 @@ import type { Names } from '../core/names.js'
 import { literalText } from '../core/values.js'
 import IntervalInput from './IntervalInput.vue'
 import type { ConditionEditor } from './useCondition.js'
+import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{
   condition: ConditionEditor
@@ -73,13 +74,15 @@ const isNumber = (clause: Clause) =>
               {{ names.value(subject, clause.fact, v) }}
             </option>
           </select>
+          <NumberInput
+            v-else-if="isNumber(clause) && !['contains', 'starts_with', 'ends_with'].includes(clause.op)"
+            :aria-label="t('condition.value')"
+            :model-value="clause.value"
+            @update:model-value="condition.setValue(index, $event)"
+          />
           <input
             v-else
-            :type="
-              isNumber(clause) && !['contains', 'starts_with', 'ends_with'].includes(clause.op)
-                ? 'number'
-                : 'text'
-            "
+            type="text"
             :aria-label="t('condition.value')"
             :value="literalText(clause.value)"
             @input="condition.setValue(index, ($event.target as HTMLInputElement).value)"

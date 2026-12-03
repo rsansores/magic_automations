@@ -4,7 +4,8 @@
 import { computed } from 'vue'
 import { UNITS, type Unit } from '../core/durations.js'
 import type { Translate } from '../core/i18n.js'
-import { lengthText, readLength } from '../core/values.js'
+import { lengthText, numberOf, readLength } from '../core/values.js'
+import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{ modelValue: string | null | undefined; label?: string; t: Translate }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
@@ -15,13 +16,12 @@ const set = (n: number, unit: Unit) => emit('update:modelValue', lengthText(n, u
 
 <template>
   <span class="ma-interval">
-    <input
-      type="number"
+    <NumberInput
       min="1"
       step="1"
       :aria-label="label"
-      :value="Number.isNaN(length.n) ? '' : length.n"
-      @input="set(($event.target as HTMLInputElement).valueAsNumber, length.unit)"
+      :model-value="length.n"
+      @update:model-value="set(numberOf($event), length.unit)"
     />
     <select :value="length.unit" @change="set(length.n, ($event.target as HTMLSelectElement).value as Unit)">
       <option v-for="unit in UNITS" :key="unit" :value="unit">{{ t(`unit.${unit}`) }}</option>

@@ -14,6 +14,7 @@ import IntervalInput from './IntervalInput.vue'
 import ProblemList from './ProblemList.vue'
 import TextField from './TextField.vue'
 import type { RuleEditor } from './useRuleEditor.js'
+import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{ editor: RuleEditor; path: ActionPath; count: number }>()
 const e = props.editor
@@ -248,14 +249,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           :problem="problem(`content.variables[${i}]`)"
           :t="t"
           :fact-name="factName"
-          @update:model-value="
-            e.setContent(path, {
-              template: {
-                ...template,
-                variables: template.variables.map((v, j) => (j === i ? { ...v, value: $event } : v)),
-              },
-            })
-          "
+          @update:model-value="e.setVariable(path, i, $event)"
         />
       </template>
     </template>
@@ -309,19 +303,10 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           </label>
           <label v-else-if="field.type === 'number' || field.type === 'integer'" class="ma-field">
             <span class="ma-label">{{ field.title ?? field.name }}</span>
-            <input
-              type="number"
+            <NumberInput
               :step="field.type === 'integer' ? 1 : 'any'"
-              :value="fieldValue(field)"
-              @input="
-                e.setInputField(
-                  path,
-                  field.name,
-                  ($event.target as HTMLInputElement).value === ''
-                    ? undefined
-                    : ($event.target as HTMLInputElement).valueAsNumber,
-                )
-              "
+              :model-value="fieldValue(field)"
+              @update:model-value="e.setInputNumber(path, field.name, $event)"
             />
           </label>
           <label v-else-if="field.type === 'json'" class="ma-field">
