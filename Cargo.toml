@@ -1,6 +1,6 @@
 [package]
 name = "magic_automations"
-version = "0.2.0"
+version = "0.3.0"
 description = "Automations over a PostgreSQL application's own facts: the tables a role can read, CEL conditions and aggregations checked against them, and an engine that runs versioned rules on events, sweeps and demand, with guards, durable jobs, a run log and backtests"
 keywords = ["postgres", "automation", "cel", "rules", "sqlx"]
 categories = ["database", "development-tools"]

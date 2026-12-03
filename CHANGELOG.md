@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-03
 
 The engine, in the new module `engine`: rules kept as data, run on
 events, sweeps and demand, with guards, durable jobs, a run log and
