@@ -29,8 +29,8 @@ unchanged; the facts' API is unchanged but for documentation.
   condition asked of the rows the condition holds of alone, once per row
   and window, through the `Ai` trait (`Question`, `Decision`, `Reply`,
   `Cost`); guards: cooldown, most per hour, most per run, quiet hours
-  (`QuietHours`, `TimeOfDay`). Each row is decided under its rule's lock,
-  and a sweep overtaken by a later one decides nothing.
+  (`QuietHours`, `TimeOfDay`). The sweeps of a rule read and apply what
+  they found one at a time; each row is decided under its rule's lock.
 - **Jobs.** Every action of a firing is a job (`Job`, `JobState`), run by
   `Engine::work` or `Engine::start` (`Running`, `Builder::poll`), once per
   rule version, row, window and step. A transient `Failure` — a

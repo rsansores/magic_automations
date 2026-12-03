@@ -357,7 +357,6 @@ pub magic_automations::engine::RunOutcome::Failed
 pub magic_automations::engine::RunOutcome::Failed::reason: alloc::string::String
 pub magic_automations::engine::RunOutcome::Halted
 pub magic_automations::engine::RunOutcome::LimitReached
-pub magic_automations::engine::RunOutcome::Overtaken
 pub magic_automations::engine::RunOutcome::Stopped
 pub magic_automations::engine::RunOutcome::Superseded
 impl core::clone::Clone for magic_automations::engine::RunOutcome

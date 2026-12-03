@@ -309,9 +309,6 @@ pub enum RunOutcome {
     /// The engine stopped while it ran: the rows it had not decided are
     /// decided by the next run.
     Stopped,
-    /// A sweep that began reading later applied what it found first: what
-    /// this one read is older than the state, and it decided nothing.
-    Overtaken,
     /// It could not finish.
     Failed {
         /// Why.
