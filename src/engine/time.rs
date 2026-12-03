@@ -67,6 +67,38 @@ pub(crate) async fn latest_tick(
     Ok(latest.map(Into::into))
 }
 
+/// The first tick of `schedule` after `after`, in `time_zone`.
+pub(crate) async fn next_tick(
+    conn: &mut PgConnection,
+    schedule: &Schedule,
+    time_zone: &str,
+    after: SystemTime,
+) -> Result<SystemTime, sqlx::Error> {
+    if let Some(step) = step(schedule) {
+        return Ok(from_micros(
+            micros(after)
+                .div_euclid(step)
+                .saturating_add(1)
+                .saturating_mul(step),
+        ));
+    }
+    let (z, zone) = zone(3, time_zone);
+    let next: DateTime<Utc> = sqlx::query_scalar(&format!(
+        "SELECT min(t) FROM ( \
+             SELECT ((d + a) AT TIME ZONE {z}) AS t \
+             FROM unnest($2::text[]::time[]) a, \
+                  (SELECT (($1::timestamptz AT TIME ZONE {z})::date + k) AS d \
+                   FROM generate_series(0, 2) k) days) s \
+         WHERE t > $1"
+    ))
+    .bind(clamped(after))
+    .bind(times(schedule))
+    .bind(zone)
+    .fetch_one(conn)
+    .await?;
+    Ok(next.into())
+}
+
 /// The ticks of `schedule` after `from`, up to `to`, in `time_zone`, in
 /// order: `most` of them at most.
 pub(crate) async fn ticks(

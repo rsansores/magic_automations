@@ -190,6 +190,25 @@ impl Listener {
             )
             .await
             .map_err(|e| self.broker("it could not be made", &e))?;
+        // A durable that was there already is taken only if it reads every
+        // message and acknowledges each, as the engine does.
+        let found = &consumer.cached_info().config;
+        if found.ack_policy != AckPolicy::Explicit
+            || !found.filter_subject.is_empty()
+            || !found.filter_subjects.is_empty()
+        {
+            return Err(Error::Broker(format!(
+                "the consumer `{}` of `{}` acknowledges {:?} and reads {:?}, not every message \
+                 acknowledging each: it is another's — delete it, or take another name",
+                self.durable,
+                self.name,
+                found.ack_policy,
+                std::iter::once(&found.filter_subject)
+                    .chain(&found.filter_subjects)
+                    .filter(|f| !f.is_empty())
+                    .collect::<Vec<_>>()
+            )));
+        }
 
         let sources = config.sources.get_or_insert_with(Vec::new);
         let kept = sources

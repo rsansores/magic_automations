@@ -48,15 +48,16 @@ impl JobState {
         }
     }
 
-    fn of(text: &str) -> JobState {
-        match text {
+    fn of(text: &str) -> Option<JobState> {
+        Some(match text {
             "pending" => JobState::Pending,
             "running" => JobState::Running,
             "waiting" => JobState::Waiting,
             "done" => JobState::Done,
             "dead" => JobState::Dead,
-            _ => JobState::Cancelled,
-        }
+            "cancelled" => JobState::Cancelled,
+            _ => return None,
+        })
     }
 }
 
@@ -111,24 +112,47 @@ pub(crate) enum Cancel {
     All,
 }
 
-/// Makes `actions` jobs of `firing`, after `parent` if they run after one:
-/// each once, a follow-up when its wait is over and a message when the
-/// rule's quiet hours are. The jobs made, in order; none for an action that
-/// was a job already.
+/// Where the jobs of some actions go: their firing, the action they run
+/// after if any, what their text is filled with, and whether they are made
+/// cancelled, and why.
+#[derive(Clone, Copy)]
+pub(crate) struct Enqueue<'a> {
+    pub(crate) definition: &'a Definition,
+    pub(crate) firing: Firing<'a>,
+    pub(crate) parent: Option<&'a str>,
+    pub(crate) bindings: &'a Bindings,
+    pub(crate) now: SystemTime,
+    pub(crate) cancelled: Option<&'a str>,
+}
+
+/// Makes `actions` jobs, each once: a follow-up runs when its wait is over
+/// and a message when the rule's quiet hours are; a job made cancelled is
+/// logged so. The jobs made, in order; none for an action that was a job
+/// already.
 pub(crate) async fn enqueue(
     conn: &mut PgConnection,
-    definition: &Definition,
-    firing: Firing<'_>,
+    to: Enqueue<'_>,
     actions: &[Action],
-    parent: Option<&str>,
-    bindings: &Bindings,
-    now: SystemTime,
 ) -> Result<Vec<JobId>, sqlx::Error> {
+    let Enqueue {
+        definition,
+        firing,
+        parent,
+        bindings,
+        now,
+        cancelled,
+    } = to;
     let quiet = match &definition.guards.quiet_hours {
-        Some(quiet) if sends(actions) => {
+        Some(quiet) if cancelled.is_none() && sends(actions) => {
             time::quiet_until(conn, quiet, &definition.time_zone, now).await?
         }
         _ => None,
+    };
+    let place = Place {
+        run: firing.run,
+        rule: firing.rule,
+        version: firing.version,
+        subject: Some(firing.subject),
     };
     let mut jobs = Vec::new();
     for (i, action) in actions.iter().enumerate() {
@@ -141,8 +165,10 @@ pub(crate) async fn enqueue(
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO magic_automations.jobs \
                  (rule_id, version, subject, window_key, step, run, kind, action, variables, \
-                  state, run_at, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11) \
+                  state, run_at, created_at, finished_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
+                     CASE WHEN $12 THEN 'cancelled' ELSE 'pending' END, $10, $11, \
+                     CASE WHEN $12 THEN $11 END) \
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(firing.rule.0)
@@ -156,21 +182,68 @@ pub(crate) async fn enqueue(
         .bind(Json(bindings))
         .bind(clamped(run_at))
         .bind(clamped(now))
+        .bind(cancelled.is_some())
         .fetch_optional(&mut *conn)
         .await?;
         let Some(id) = id.map(JobId) else { continue };
-        if let (Action::Send { .. }, Some(until)) = (action, quiet) {
-            let place = Place {
-                run: firing.run,
-                rule: firing.rule,
-                version: firing.version,
-                subject: Some(firing.subject),
+        if let Some(reason) = cancelled {
+            let entry = Entry::Action {
+                job: id,
+                step,
+                action: action.kind().to_owned(),
+                outcome: Outcome::Cancelled {
+                    reason: reason.to_owned(),
+                },
             };
+            log::write(conn, now, place, &entry).await?;
+        } else if let (Action::Send { .. }, Some(until)) = (action, quiet) {
             log::write(conn, now, place, &Entry::Quiet { job: id, until }).await?;
         }
         jobs.push(id);
     }
     Ok(jobs)
+}
+
+/// Makes what runs after `job` jobs: cancelled when the rule was
+/// deactivated meanwhile, as every job of it that had not run was.
+async fn then_runs(
+    conn: &mut PgConnection,
+    definition: &Definition,
+    job: &Claimed,
+    then: &[Action],
+    bindings: &Bindings,
+    now: SystemTime,
+) -> Result<(), sqlx::Error> {
+    let active: bool =
+        sqlx::query_scalar("SELECT active FROM magic_automations.rules WHERE id = $1 FOR SHARE")
+            .bind(job.rule.0)
+            .fetch_one(&mut *conn)
+            .await?;
+    let to = Enqueue {
+        definition,
+        firing: job.firing(),
+        parent: Some(&job.step),
+        bindings,
+        now,
+        cancelled: (!active).then_some("the rule was deactivated"),
+    };
+    enqueue(conn, to, then).await.map(drop)
+}
+
+/// The definition of `rule`'s `version`.
+pub(crate) async fn definition(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    version: i32,
+) -> Result<Option<Definition>, sqlx::Error> {
+    let definition: Option<Json<Definition>> = sqlx::query_scalar(
+        "SELECT definition FROM magic_automations.versions WHERE rule_id = $1 AND version = $2",
+    )
+    .bind(rule.0)
+    .bind(version)
+    .fetch_optional(conn)
+    .await?;
+    Ok(definition.map(|d| d.0))
 }
 
 /// The columns of a job as [`Claimed`] reads them.
@@ -436,7 +509,12 @@ impl Engine {
 
     /// Runs one job, and records what became of it.
     async fn run_job(&self, job: Claimed) -> Result<(), Error> {
-        let ran = match tokio::time::timeout(self.0.settings.lease, self.execute(&job)).await {
+        // Read before the transaction below: a job holds one connection at
+        // a time.
+        let definition = self.version_of(job.rule, job.version).await?;
+        let ran = match tokio::time::timeout(self.0.settings.lease, self.execute(&job, &definition))
+            .await
+        {
             Ok(ran) => ran,
             Err(_) => Err(Failure::permanent(
                 "it ran longer than its lease: whether it took effect is not known",
@@ -444,13 +522,13 @@ impl Engine {
         };
         let now = self.now();
         let mut tx = self.pool().begin().await?;
-        match ran {
+        let (updated, outcome) = match ran {
             Ok(ran) => {
                 let (state, run_at) = match ran.waits {
                     Some(until) => ("waiting", until),
                     None => ("done", now),
                 };
-                sqlx::query(
+                let updated = sqlx::query(
                     "UPDATE magic_automations.jobs SET state = $2, run_at = $3, error = NULL, \
                          finished_at = CASE WHEN $2 = 'done' THEN $4 END \
                      WHERE id = $1 AND state = 'running'",
@@ -460,25 +538,25 @@ impl Engine {
                 .bind(clamped(run_at))
                 .bind(clamped(now))
                 .execute(&mut *tx)
-                .await?;
-                log::write(&mut tx, now, job.place(), &job.entry(ran.outcome)).await?;
-                if let Some((then, bindings)) = ran.then {
-                    let definition = self.version_of(job.rule, job.version).await?;
-                    enqueue(
-                        &mut tx,
-                        &definition,
-                        job.firing(),
-                        &then,
-                        Some(&job.step),
-                        &bindings,
-                        now,
-                    )
-                    .await?;
+                .await?
+                .rows_affected();
+                if updated > 0 {
+                    if let Some((then, bindings)) = &ran.then {
+                        then_runs(&mut tx, &definition, &job, then, bindings, now).await?;
+                    }
                 }
+                (updated, ran.outcome)
             }
             Err(failure) if failure.is_transient() && job.attempts < self.0.settings.attempts => {
-                let at = now + self.backoff(job.attempts);
-                sqlx::query(
+                let mut at = now + self.backoff(job.attempts);
+                if let (Action::Send { .. }, Some(quiet)) =
+                    (&job.action, &definition.guards.quiet_hours)
+                {
+                    at = time::quiet_until(&mut tx, quiet, &definition.time_zone, at)
+                        .await?
+                        .unwrap_or(at);
+                }
+                let updated = sqlx::query(
                     "UPDATE magic_automations.jobs SET state = 'pending', run_at = $2, error = $3 \
                      WHERE id = $1 AND state = 'running'",
                 )
@@ -486,16 +564,17 @@ impl Engine {
                 .bind(clamped(at))
                 .bind(failure.reason())
                 .execute(&mut *tx)
-                .await?;
+                .await?
+                .rows_affected();
                 let outcome = Outcome::Retrying {
                     attempt: job.attempts,
                     at,
                     reason: failure.reason().to_owned(),
                 };
-                log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
+                (updated, outcome)
             }
             Err(failure) => {
-                sqlx::query(
+                let updated = sqlx::query(
                     "UPDATE magic_automations.jobs SET state = 'dead', error = $2, finished_at = $3 \
                      WHERE id = $1 AND state = 'running'",
                 )
@@ -503,13 +582,20 @@ impl Engine {
                 .bind(failure.reason())
                 .bind(clamped(now))
                 .execute(&mut *tx)
-                .await?;
+                .await?
+                .rows_affected();
                 let outcome = Outcome::Dead {
                     reason: failure.reason().to_owned(),
                 };
-                log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
+                (updated, outcome)
             }
+        };
+        if updated == 0 {
+            // Given up meanwhile, as interrupted: that is what the log says.
+            tracing::warn!(job = %job.id, "automations: a job ended after it was given up: {outcome:?}");
+            return Ok(());
         }
+        log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -528,11 +614,7 @@ impl Engine {
     }
 
     /// Does what `job` says.
-    async fn execute(&self, job: &Claimed) -> Result<Ran, Failure> {
-        let definition = self
-            .version_of(job.rule, job.version)
-            .await
-            .map_err(|e| Failure::transient(e.to_string()))?;
+    async fn execute(&self, job: &Claimed, definition: &Definition) -> Result<Ran, Failure> {
         let variables = job.bindings.variables();
         let fill = |text: &str| template::fill(text, &variables).map_err(Failure::permanent);
         let origin = job.origin(&definition.subject);
@@ -590,9 +672,11 @@ impl Engine {
                 };
                 let channels = &self.0.channels;
                 match channel {
-                    Channel::Email => channels.mailer(&job.owner).await.send(&message).await?,
-                    Channel::WhatsApp => channels.whatsapp(&job.owner).await.send(&message).await?,
-                    Channel::Chat => channels.chat(&job.owner).await.post(&message).await?,
+                    Channel::Email => channels.mailer(&job.owner).await?.send(&message).await?,
+                    Channel::WhatsApp => {
+                        channels.whatsapp(&job.owner).await?.send(&message).await?
+                    }
+                    Channel::Chat => channels.chat(&job.owner).await?.post(&message).await?,
                 }
                 Ok(Ran::done(None))
             }
@@ -668,7 +752,7 @@ impl Engine {
                 let rows = self
                     .read(
                         &rule,
-                        &definition,
+                        definition,
                         condition,
                         &crate::Scope::Keys(vec![key]),
                         self.now(),
@@ -697,6 +781,7 @@ impl Engine {
             }
             Action::Approval {
                 audience,
+                title,
                 message,
                 expires,
                 ..
@@ -709,7 +794,7 @@ impl Engine {
                 let notice = Notice {
                     origin,
                     audience: fill(audience)?,
-                    title: fill(message)?,
+                    title: fill(title)?,
                     body: fill(message)?,
                     approval: Some(job.id),
                 };
@@ -765,13 +850,14 @@ impl Engine {
         };
         log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
         if approved {
-            let definition = self.version_of(job.rule, job.version).await?;
-            enqueue(
+            let definition = definition(&mut tx, job.rule, job.version)
+                .await?
+                .ok_or(Error::UnknownRule(job.rule))?;
+            then_runs(
                 &mut tx,
                 &definition,
-                job.firing(),
+                &job,
                 job.action.then(),
-                Some(&job.step),
                 &job.bindings,
                 now,
             )
@@ -791,7 +877,7 @@ impl Engine {
         let mut tx = self.pool().begin().await?;
         let row: Option<Named> = sqlx::query_as(
             "UPDATE magic_automations.jobs SET state = 'pending', run_at = $2, error = NULL, \
-                 finished_at = NULL \
+                 finished_at = NULL, attempts = 0 \
              WHERE id = $1 AND state = 'dead' \
              RETURNING id, rule_id, version, run, subject, step, kind",
         )
@@ -884,10 +970,9 @@ impl Engine {
         .bind(i64::from(limit))
         .fetch_all(self.pool())
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
+        rows.into_iter()
+            .map(|row| {
+                let (
                     id,
                     version,
                     run,
@@ -899,24 +984,26 @@ impl Engine {
                     attempts,
                     run_at,
                     error,
-                )| {
-                    Job {
-                        id: JobId(id),
-                        rule,
-                        version,
-                        run: RunId(run),
-                        key: key_of(&subject),
-                        window,
-                        step,
-                        action: action.0,
-                        state: JobState::of(&state),
-                        attempts,
-                        run_at: run_at.into(),
-                        error,
-                    }
-                },
-            )
-            .collect())
+                ) = row;
+                let state = JobState::of(&state).ok_or_else(|| {
+                    Error::Schema(format!("job {id} is in a state no build knows: `{state}`"))
+                })?;
+                Ok(Job {
+                    id: JobId(id),
+                    rule,
+                    version,
+                    run: RunId(run),
+                    key: key_of(&subject),
+                    window,
+                    step,
+                    action: action.0,
+                    state,
+                    attempts,
+                    run_at: run_at.into(),
+                    error,
+                })
+            })
+            .collect()
     }
 }
 

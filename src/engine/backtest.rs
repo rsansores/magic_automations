@@ -25,6 +25,10 @@ pub struct Backtest {
     /// firing is a row the AI would have been asked about, and fired only
     /// on its yes.
     pub asks_ai: bool,
+    /// Whether rows were read as they were at each moment
+    /// ([`History::table_at`](super::History::table_at)); otherwise as they
+    /// are now, aggregations alone by their time.
+    pub as_of: bool,
 }
 
 /// A row a rule would have fired for.
@@ -108,13 +112,14 @@ impl Engine {
                 .await?;
             let holds: Vec<_> = rows.iter().filter(|r| r.holds()).collect();
             let candidates: Vec<_> = if sweep {
+                // The rows still in the state stay; those that entered join
+                // them as they are decided, as a sweep records them.
                 let now: BTreeSet<String> = holds.iter().map(|r| key_text(r.key())).collect();
-                let entered = holds
+                holding.retain(|k| now.contains(k));
+                holds
                     .into_iter()
                     .filter(|r| !holding.contains(&key_text(r.key())))
-                    .collect();
-                holding = now;
-                entered
+                    .collect()
             } else {
                 holds
             };
@@ -131,10 +136,15 @@ impl Engine {
                 }
                 let key = key_text(row.key());
                 let in_last_hour = i64::try_from(hour.len()).unwrap_or(i64::MAX);
-                if held(guards, last.get(&key).copied(), in_last_hour, moment.at).is_some() {
+                if let Some(guard) = held(guards, last.get(&key).copied(), in_last_hour, moment.at)
+                {
+                    if guard.keeps_state() {
+                        holding.insert(key);
+                    }
                     continue;
                 }
-                last.insert(key, moment.at);
+                last.insert(key.clone(), moment.at);
+                holding.insert(key);
                 hour.push_back(moment.at);
                 fired += 1;
                 firings.push(Firing {
@@ -150,6 +160,7 @@ impl Engine {
             moments: moments.len(),
             firings,
             asks_ai: definition.ask.is_some(),
+            as_of: past.is_some(),
         })
     }
 

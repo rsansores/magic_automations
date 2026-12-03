@@ -424,8 +424,8 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 | `Sweep { schedule }` | at each tick: `every 15m`, `daily 09:00 18:30`, in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it |
 | `Manual` | only when asked | — |
 
-Any rule runs when asked, too: `Engine::run(rule, keys, request, by)`, once
-per request id.
+Any active rule runs when asked, too: `Engine::run(rule, keys, request,
+by)`, once per request id.
 
 With the `jetstream` feature, `engine::jetstream::Listener` hands the
 engine the events of a stream — the CloudEvents a
@@ -443,9 +443,11 @@ may. The condition decides; for the rows it holds of, and only those, the
 AI condition (`AiCondition`: a question, the facts the AI is told, the
 fields it extracts, a least confidence) asks the application's `Ai`, whose
 yes or no, confidence, fields and cost are logged. Then the guards: a
-cooldown per row, a most per hour, a most per run (the rest fire at the
-next sweep), and quiet hours, during which a message waits rather than
-goes. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
+cooldown per row, a most per hour and a most per run (the rows of a sweep
+they defer fire at the next one), and quiet hours, during which a message
+waits rather than goes. A row is decided under its rule's lock, so two
+sweeps at once fire an entry once, and a rule deactivated or edited while
+it runs fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
 every rule's: nothing fires and no job runs until it is off.
 
 ### Actions

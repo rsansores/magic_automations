@@ -146,14 +146,16 @@ pub enum EventKey {
     Body(String),
 }
 
-/// When a sweep runs, in the rule's time zone.
+/// When a sweep runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Schedule {
-    /// Every interval, from midnight UTC of 1 January 1970: `every 15m`.
-    /// One minute at least.
+    /// Every interval, counted from midnight UTC of 1 January 1970 whatever
+    /// the rule's time zone: `every 15m`. One minute at least. `every 24h`
+    /// is midnight UTC; a time of day of the rule's zone is `daily`.
     Every(Interval),
-    /// At these times of each day: `daily 09:00`, `daily 08:00 14:00`.
+    /// At these times of each day, in the rule's time zone: `daily 09:00`,
+    /// `daily 08:00 14:00`.
     Daily(Vec<TimeOfDay>),
 }
 
@@ -506,6 +508,8 @@ pub enum Action {
     Approval {
         /// Who may approve.
         audience: String,
+        /// The request's title.
+        title: String,
         /// What they are asked.
         message: String,
         /// How long it waits for an answer.

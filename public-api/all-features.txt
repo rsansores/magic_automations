@@ -25,6 +25,7 @@ pub magic_automations::engine::Action::Approval::audience: alloc::string::String
 pub magic_automations::engine::Action::Approval::expires: magic_automations::engine::Interval
 pub magic_automations::engine::Action::Approval::message: alloc::string::String
 pub magic_automations::engine::Action::Approval::then: alloc::vec::Vec<magic_automations::engine::Action>
+pub magic_automations::engine::Action::Approval::title: alloc::string::String
 pub magic_automations::engine::Action::Ask
 pub magic_automations::engine::Action::Ask::facts: alloc::vec::Vec<alloc::string::String>
 pub magic_automations::engine::Action::Ask::question: alloc::string::String
@@ -162,6 +163,9 @@ pub magic_automations::engine::Entry::Asked::cost: magic_automations::engine::Co
 pub magic_automations::engine::Entry::Asked::fields: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub magic_automations::engine::Entry::Asked::holds: bool
 pub magic_automations::engine::Entry::Asked::threshold: f64
+pub magic_automations::engine::Entry::AskedBefore
+pub magic_automations::engine::Entry::AskedBefore::holds: bool
+pub magic_automations::engine::Entry::Entered
 pub magic_automations::engine::Entry::Evaluated
 pub magic_automations::engine::Entry::Evaluated::error: core::option::Option<alloc::string::String>
 pub magic_automations::engine::Entry::Evaluated::facts: alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>
@@ -205,6 +209,7 @@ pub magic_automations::engine::Error::Broker(alloc::string::String)
 pub magic_automations::engine::Error::Database(sqlx_core::error::Error)
 pub magic_automations::engine::Error::Facts(magic_automations::Error)
 pub magic_automations::engine::Error::Failure(magic_automations::engine::Failure)
+pub magic_automations::engine::Error::Inactive(magic_automations::engine::RuleId)
 pub magic_automations::engine::Error::Invalid(magic_automations::engine::Invalid)
 pub magic_automations::engine::Error::Job(magic_automations::engine::JobId, &'static str)
 pub magic_automations::engine::Error::NameTaken
@@ -346,10 +351,12 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Outc
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Outcome
 #[non_exhaustive] pub enum magic_automations::engine::RunOutcome
 pub magic_automations::engine::RunOutcome::Completed
+pub magic_automations::engine::RunOutcome::Deactivated
 pub magic_automations::engine::RunOutcome::Failed
 pub magic_automations::engine::RunOutcome::Failed::reason: alloc::string::String
 pub magic_automations::engine::RunOutcome::Halted
 pub magic_automations::engine::RunOutcome::LimitReached
+pub magic_automations::engine::RunOutcome::Superseded
 impl core::clone::Clone for magic_automations::engine::RunOutcome
 pub fn magic_automations::engine::RunOutcome::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::engine::RunOutcome
@@ -462,6 +469,7 @@ impl core::marker::UnsafeUnpin for magic_automations::engine::AsRole
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::AsRole
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::AsRole
 #[non_exhaustive] pub struct magic_automations::engine::Backtest
+pub magic_automations::engine::Backtest::as_of: bool
 pub magic_automations::engine::Backtest::asks_ai: bool
 pub magic_automations::engine::Backtest::firings: alloc::vec::Vec<magic_automations::engine::Firing>
 pub magic_automations::engine::Backtest::moments: usize
@@ -659,7 +667,7 @@ pub async fn magic_automations::engine::Engine::sweep(&self, magic_automations::
 pub async fn magic_automations::engine::Engine::sweep_due(&self) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RunId>, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::log(&self, magic_automations::engine::RunId) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
-pub async fn magic_automations::engine::Engine::rule_log(&self, magic_automations::engine::RuleId, core::option::Option<std::time::SystemTime>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::rule_log(&self, magic_automations::engine::RuleId, core::option::Option<i64>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
 impl core::clone::Clone for magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::clone(&self) -> Self
 impl core::fmt::Debug for magic_automations::engine::Engine
@@ -928,6 +936,7 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::JobId
 #[non_exhaustive] pub struct magic_automations::engine::LogEntry
 pub magic_automations::engine::LogEntry::at: std::time::SystemTime
 pub magic_automations::engine::LogEntry::entry: magic_automations::engine::Entry
+pub magic_automations::engine::LogEntry::id: i64
 pub magic_automations::engine::LogEntry::key: core::option::Option<alloc::vec::Vec<magic_automations::Value>>
 pub magic_automations::engine::LogEntry::rule: magic_automations::engine::RuleId
 pub magic_automations::engine::LogEntry::run: magic_automations::engine::RunId
@@ -936,8 +945,8 @@ impl core::clone::Clone for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::eq(&self, &Self) -> bool
-impl core::convert::From<(chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<magic_automations::engine::Entry>)> for magic_automations::engine::LogEntry
-pub fn magic_automations::engine::LogEntry::from((chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<magic_automations::engine::Entry>)) -> Self
+impl core::convert::From<(i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<magic_automations::engine::Entry>)> for magic_automations::engine::LogEntry
+pub fn magic_automations::engine::LogEntry::from((i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<magic_automations::engine::Entry>)) -> Self
 impl core::fmt::Debug for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for magic_automations::engine::LogEntry
@@ -1272,9 +1281,9 @@ pub trait magic_automations::engine::Ai: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Ai::answer<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Question) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<magic_automations::engine::Reply, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn magic_automations::engine::Ai::decide<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Question) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<magic_automations::engine::Decision, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::Channels: core::marker::Send + core::marker::Sync
-pub fn magic_automations::engine::Channels::chat<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = alloc::rcs::arc::Arc<dyn magic_channels::Chat>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
-pub fn magic_automations::engine::Channels::mailer<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = alloc::rcs::arc::Arc<dyn magic_channels::Mailer>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
-pub fn magic_automations::engine::Channels::whatsapp<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = alloc::rcs::arc::Arc<dyn magic_channels::WhatsApp>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn magic_automations::engine::Channels::chat<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::rcs::arc::Arc<dyn magic_channels::Chat>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn magic_automations::engine::Channels::mailer<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::rcs::arc::Arc<dyn magic_channels::Mailer>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn magic_automations::engine::Channels::whatsapp<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::rcs::arc::Arc<dyn magic_channels::WhatsApp>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::Documents: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Documents::generate<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::DocumentRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<magic_automations::engine::Document, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::History: core::marker::Send + core::marker::Sync

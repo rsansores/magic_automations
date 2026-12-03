@@ -13,6 +13,9 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LogEntry {
+    /// Its id: entries are in the order of their ids, and
+    /// [`Engine::rule_log`] pages by it.
+    pub id: i64,
     /// When.
     pub at: SystemTime,
     /// The run it belongs to: a job's entries belong to the run that fired it.
@@ -66,6 +69,12 @@ pub enum Entry {
         /// What it cost.
         cost: Cost,
     },
+    /// The AI was asked of the row in this window by an earlier run: its
+    /// answer stands, at no cost.
+    AskedBefore {
+        /// Whether it held.
+        holds: bool,
+    },
     /// The AI could not be asked: the row does not fire this time.
     AskFailed {
         /// Why.
@@ -83,6 +92,9 @@ pub enum Entry {
         /// The jobs, one per action.
         jobs: Vec<JobId>,
     },
+    /// Another sweep, at the same time, found the row entered the state: it
+    /// fires there, not here.
+    Entered,
     /// The row fired already in this window: nothing runs again.
     Repeated {
         /// The window.
@@ -158,11 +170,21 @@ pub enum Guard {
         #[serde(with = "moment")]
         until: SystemTime,
     },
-    /// The rule fired its most in the last hour.
+    /// The rule fired its most in the last hour: a row a sweep holds back
+    /// so enters again at the next sweep.
     MaxPerHour {
         /// The most.
         most: u32,
     },
+}
+
+impl Guard {
+    /// Whether a row a sweep found entered stays in the state when the
+    /// guard holds it back: once the cooldown is over, it fires only when
+    /// it enters again; past the most per hour, at the next sweep.
+    pub(crate) fn keeps_state(&self) -> bool {
+        matches!(self, Guard::Cooldown { .. })
+    }
 }
 
 /// What became of a job.
@@ -233,8 +255,13 @@ pub enum RunOutcome {
     Completed,
     /// It fired its most per run, and stopped: the rest wait for the next.
     LimitReached,
-    /// The rule, or every rule, is halted: nothing was read.
+    /// The rule, or every rule, is halted: nothing more fires.
     Halted,
+    /// The rule was deactivated while it ran: nothing more fires.
+    Deactivated,
+    /// A new version of the rule was saved while it ran: nothing more fires
+    /// of this one.
+    Superseded,
     /// It could not finish.
     Failed {
         /// Why.
@@ -315,6 +342,7 @@ pub(crate) async fn write(
 
 /// A row of the log as read.
 pub(crate) type Read = (
+    i64,
     chrono::DateTime<chrono::Utc>,
     i64,
     i64,
@@ -324,11 +352,12 @@ pub(crate) type Read = (
 );
 
 /// The columns a [`Read`] reads, in its order.
-pub(crate) const COLUMNS: &str = "at, run, rule_id, version, subject, entry";
+pub(crate) const COLUMNS: &str = "id, at, run, rule_id, version, subject, entry";
 
 impl From<Read> for LogEntry {
-    fn from((at, run, rule, version, subject, entry): Read) -> Self {
+    fn from((id, at, run, rule, version, subject, entry): Read) -> Self {
         LogEntry {
+            id,
             at: at.into(),
             run: RunId(run),
             rule: RuleId(rule),
@@ -356,8 +385,9 @@ impl Engine {
         Ok(rows.into_iter().map(LogEntry::from).collect())
     }
 
-    /// The log of `rule` before `before` — every entry, when none — the
-    /// latest first, `limit` entries at most.
+    /// The log of `rule`, the latest first, `limit` entries at most: those
+    /// before the entry `before` (by [`LogEntry::id`]) when it is given, the
+    /// next page after the last entry of the one before.
     ///
     /// # Errors
     ///
@@ -365,16 +395,16 @@ impl Engine {
     pub async fn rule_log(
         &self,
         rule: RuleId,
-        before: Option<SystemTime>,
+        before: Option<i64>,
         limit: u32,
     ) -> Result<Vec<LogEntry>, Error> {
         let rows: Vec<Read> = sqlx::query_as(&format!(
             "SELECT {COLUMNS} FROM magic_automations.log \
-             WHERE rule_id = $1 AND ($2::timestamptz IS NULL OR at < $2) \
-             ORDER BY at DESC, id DESC LIMIT $3"
+             WHERE rule_id = $1 AND ($2::int8 IS NULL OR id < $2) \
+             ORDER BY id DESC LIMIT $3"
         ))
         .bind(rule.0)
-        .bind(before.map(crate::value::clamped))
+        .bind(before)
         .bind(i64::from(limit))
         .fetch_all(self.pool())
         .await?;

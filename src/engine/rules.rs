@@ -2,7 +2,7 @@
 //! saves a version, and the switches that start and stop it.
 
 use super::jobs::{self, Cancel};
-use super::{Definition, Engine, Error, Invalid, Rule, RuleId, Trigger, Version};
+use super::{time, Definition, Engine, Error, Invalid, Rule, RuleId, Trigger, Version};
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
 use sqlx::types::Json;
@@ -141,11 +141,16 @@ impl Engine {
         let (version, previous) = previous.ok_or(Error::UnknownRule(rule))?;
         let version = version + 1;
         insert_version(&mut tx, rule.0, version, &definition, by, now).await?;
-        sqlx::query("UPDATE magic_automations.rules SET version = $2 WHERE id = $1")
-            .bind(rule.0)
-            .bind(version)
-            .execute(&mut *tx)
-            .await?;
+        let next = first_tick(&mut tx, &definition, self.now()).await?;
+        sqlx::query(
+            "UPDATE magic_automations.rules \
+             SET version = $2, next_tick = CASE WHEN active THEN $3 END WHERE id = $1",
+        )
+        .bind(rule.0)
+        .bind(version)
+        .bind(next)
+        .execute(&mut *tx)
+        .await?;
         // What a sweep found held of another subject holds of no row of this one.
         if previous.0.subject != definition.subject {
             sqlx::query("DELETE FROM magic_automations.holding WHERE rule_id = $1")
@@ -171,15 +176,29 @@ impl Engine {
     ///
     /// [`Error::UnknownRule`].
     pub async fn activate(&self, rule: RuleId) -> Result<(), Error> {
+        let now = self.now();
+        let mut tx = self.pool().begin().await?;
+        let row: Option<RuleRow> =
+            sqlx::query_as(&format!("{RULE} WHERE r.id = $1 FOR UPDATE OF r"))
+                .bind(rule.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let current = row.map(Rule::from).ok_or(Error::UnknownRule(rule))?;
+        if current.active {
+            return Ok(());
+        }
+        let next = first_tick(&mut tx, &current.definition, now).await?;
         sqlx::query(
-            "UPDATE magic_automations.rules SET active = true, activated_at = $2, last_tick = NULL \
-             WHERE id = $1 AND NOT active",
+            "UPDATE magic_automations.rules SET active = true, activated_at = $2, next_tick = $3 \
+             WHERE id = $1",
         )
         .bind(rule.0)
-        .bind(clamped(self.now()))
-        .execute(self.pool())
+        .bind(clamped(now))
+        .bind(next)
+        .execute(&mut *tx)
         .await?;
-        self.rule(rule).await.map(drop)
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Stops the rule: no trigger runs it, and every job of it that has not
@@ -191,7 +210,9 @@ impl Engine {
     pub async fn deactivate(&self, rule: RuleId) -> Result<(), Error> {
         let mut tx = self.pool().begin().await?;
         let found = sqlx::query(
-            "UPDATE magic_automations.rules SET active = false, activated_at = NULL WHERE id = $1",
+            "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
+                 next_tick = NULL \
+             WHERE id = $1",
         )
         .bind(rule.0)
         .execute(&mut *tx)
@@ -327,14 +348,9 @@ impl Engine {
 
     /// The rule's version `version`.
     pub(crate) async fn version_of(&self, rule: RuleId, version: i32) -> Result<Definition, Error> {
-        let definition: Option<Json<Definition>> = sqlx::query_scalar(
-            "SELECT definition FROM magic_automations.versions WHERE rule_id = $1 AND version = $2",
-        )
-        .bind(rule.0)
-        .bind(version)
-        .fetch_optional(self.pool())
-        .await?;
-        definition.map(|d| d.0).ok_or(Error::UnknownRule(rule))
+        jobs::definition(&mut *self.pool().acquire().await?, rule, version)
+            .await?
+            .ok_or(Error::UnknownRule(rule))
     }
 
     /// The active rules a trigger of `kind` runs — of the event `ty`, for an
@@ -351,6 +367,22 @@ impl Engine {
         .fetch_all(self.pool())
         .await?;
         Ok(rows.into_iter().map(Rule::from).collect())
+    }
+}
+
+/// A sweep rule's first tick after `after`; none for a rule of another
+/// trigger.
+async fn first_tick(
+    conn: &mut PgConnection,
+    definition: &Definition,
+    after: std::time::SystemTime,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    match &definition.trigger {
+        Trigger::Sweep { schedule } => {
+            let next = time::next_tick(conn, schedule, &definition.time_zone, after).await?;
+            Ok(Some(clamped(next)))
+        }
+        _ => Ok(None),
     }
 }
 

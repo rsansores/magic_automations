@@ -222,6 +222,9 @@ pub enum Error {
     /// No rule has this id.
     #[error("no rule has the id {0}")]
     UnknownRule(RuleId),
+    /// The rule is not active: it runs only once activated.
+    #[error("rule {0} is not active")]
+    Inactive(RuleId),
     /// The owner has a rule of that name already.
     #[error("`{owner}` has a rule named `{name}` already")]
     NameTaken {
@@ -389,37 +392,68 @@ impl Engine {
     pub async fn start(&self) -> Result<Running, Error> {
         schema::check(&mut *self.pool().acquire().await?).await?;
         let (stop, stopped) = watch::channel(false);
-        let engine = self.clone();
-        let task = tokio::spawn(async move {
-            let mut stopped = stopped;
-            loop {
-                if let Err(e) = engine.sweep_due().await {
+        // A sweep stopped half-way loses nothing: what it had not decided
+        // enters at the next tick. A batch of jobs is let finish, so that
+        // none is left running, to be given up as interrupted.
+        let sweeper = self.every_poll(stopped.clone(), true, |engine| async move {
+            if let Err(e) = engine.sweep_due().await {
+                tracing::warn!("automations: a sweep failed, and runs again at its next tick: {e}");
+            }
+            false
+        });
+        let worker = self.every_poll(stopped, false, |engine| async move {
+            match engine.work().await {
+                Ok(ran) => ran > 0,
+                Err(e) => {
                     tracing::warn!(
-                        "automations: a sweep failed, and runs again at its next tick: {e}"
+                        "automations: the jobs could not be run, and are tried again: {e}"
                     );
+                    false
                 }
-                loop {
-                    match engine.work().await {
-                        Ok(0) => break,
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(
-                                "automations: the jobs could not be run, and are tried again: {e}"
-                            );
-                            break;
-                        }
+            }
+        });
+        Ok(Running {
+            stop,
+            tasks: vec![sweeper, worker],
+        })
+    }
+
+    /// Runs `pass` every poll — at once again when it says there may be
+    /// more — apart from the other loop, until stopped: a pass under way is
+    /// dropped where it is when `drop_pass`, let finish otherwise.
+    fn every_poll<F, P>(
+        &self,
+        mut stopped: watch::Receiver<bool>,
+        drop_pass: bool,
+        pass: P,
+    ) -> JoinHandle<()>
+    where
+        P: Fn(Engine) -> F + Send + 'static,
+        F: std::future::Future<Output = bool> + Send,
+    {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let more = if drop_pass {
+                    tokio::select! {
+                        _ = stopped.changed() => return,
+                        more = pass(engine.clone()) => more,
                     }
-                    if *stopped.borrow() {
-                        return;
-                    }
+                } else {
+                    pass(engine.clone()).await
+                };
+                if *stopped.borrow() {
+                    return;
+                }
+                if more {
+                    continue;
                 }
                 tokio::select! {
                     _ = stopped.changed() => return,
                     () = tokio::time::sleep(engine.0.settings.poll) => {}
                 }
             }
-        });
-        Ok(Running { stop, task })
+        })
     }
 }
 
@@ -427,14 +461,21 @@ impl Engine {
 #[derive(Debug)]
 pub struct Running {
     stop: watch::Sender<bool>,
-    task: JoinHandle<()>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl Running {
-    /// Stops once the job at hand, if any, is done.
+    /// Stops: a sweep under way at once — what it had not decided enters at
+    /// the next tick — and the jobs once the batch under way is done.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
-        let _ = self.task.await;
+        for task in self.tasks {
+            if let Err(e) = task.await {
+                if e.is_panic() {
+                    tracing::error!("automations: the engine's loop panicked: {e}");
+                }
+            }
+        }
     }
 }
 

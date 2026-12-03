@@ -26,11 +26,12 @@ CREATE TABLE magic_automations.rules (
     -- Its kill switch: nothing fires and no job runs while it is on.
     halted       boolean NOT NULL DEFAULT false,
     activated_at timestamptz,
-    -- The latest sweep claimed, so that one process runs each.
-    last_tick    timestamptz,
+    -- A sweep rule's next tick, claimed by one process.
+    next_tick    timestamptz,
     created_at   timestamptz NOT NULL,
     UNIQUE (owner, name)
 );
+CREATE INDEX rules_due ON magic_automations.rules (next_tick) WHERE active AND NOT halted;
 
 CREATE TABLE magic_automations.versions (
     rule_id     bigint NOT NULL REFERENCES magic_automations.rules (id),
@@ -43,6 +44,7 @@ CREATE TABLE magic_automations.versions (
     created_at  timestamptz NOT NULL,
     PRIMARY KEY (rule_id, version)
 );
+CREATE INDEX versions_event_types ON magic_automations.versions USING gin (event_types);
 
 -- Each firing, once: the idempotency key of its actions.
 CREATE TABLE magic_automations.fired (
@@ -57,6 +59,21 @@ CREATE TABLE magic_automations.fired (
 -- The cooldown's read, and the most per hour's.
 CREATE INDEX fired_subject ON magic_automations.fired (rule_id, subject, at DESC);
 CREATE INDEX fired_at ON magic_automations.fired (rule_id, at);
+CREATE INDEX fired_pruned ON magic_automations.fired (at);
+
+-- What the AI answered of a row in a window: a run handed again asks it
+-- once.
+CREATE TABLE magic_automations.decisions (
+    rule_id    bigint NOT NULL REFERENCES magic_automations.rules (id),
+    version    int NOT NULL,
+    subject    text NOT NULL,
+    window_key text NOT NULL,
+    holds      boolean NOT NULL,
+    fields     jsonb NOT NULL,
+    at         timestamptz NOT NULL,
+    PRIMARY KEY (rule_id, version, subject, window_key)
+);
+CREATE INDEX decisions_at ON magic_automations.decisions (at);
 
 -- The rows a sweep rule's condition held of at its last sweep.
 CREATE TABLE magic_automations.holding (
@@ -110,7 +127,7 @@ CREATE TABLE magic_automations.log (
     entry   jsonb NOT NULL
 );
 CREATE INDEX log_run ON magic_automations.log (run, id);
-CREATE INDEX log_rule ON magic_automations.log (rule_id, at DESC);
+CREATE INDEX log_rule ON magic_automations.log (rule_id, id DESC);
 
 -- With TimescaleDB, the log is a hypertable kept 12 months and compressed
 -- after a week; without it, a plain table.

@@ -153,8 +153,15 @@ pub(crate) fn texts(action: &Action) -> Vec<(&'static str, String)> {
         }
         Action::Ask { question, .. } => vec![("question", question.clone())],
         Action::Approval {
-            audience, message, ..
-        } => vec![("audience", audience.clone()), ("message", message.clone())],
+            audience,
+            title,
+            message,
+            ..
+        } => vec![
+            ("audience", audience.clone()),
+            ("title", title.clone()),
+            ("message", message.clone()),
+        ],
         Action::Document { .. } | Action::FollowUp { .. } => Vec::new(),
     }
 }

@@ -14,7 +14,7 @@ use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 /// The rows a run is about.
@@ -184,7 +184,7 @@ impl Engine {
             let rows = match keys_of(&rule.definition, event) {
                 Ok(keys) => Rows::Keys {
                     keys,
-                    window: event.id.clone(),
+                    window: format!("event:{}", event.id),
                 },
                 Err(reason) => {
                     runs.push(self.refuse(&rule, cause, reason).await?);
@@ -201,14 +201,15 @@ impl Engine {
         failed.map_or(Ok(runs), Err)
     }
 
-    /// Runs `rule` now for the rows of `keys`, whether it is active or not,
-    /// unless its kill switch is on: `request` is the window of its
-    /// idempotency key, so a request made twice fires once. `by` is who
-    /// asked, as the application names them.
+    /// Runs the active `rule` now for the rows of `keys`, unless its kill
+    /// switch is on: `request` is the window of its idempotency key, so a
+    /// request made twice fires once. `by` is who asked, as the application
+    /// names them.
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownRule`]; and as [`Engine::handle`].
+    /// [`Error::UnknownRule`], [`Error::Inactive`]; and as
+    /// [`Engine::handle`].
     pub async fn run(
         &self,
         rule: RuleId,
@@ -217,6 +218,9 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
+        if !rule.active {
+            return Err(Error::Inactive(rule.id));
+        }
         let cause = Cause::Manual {
             request: request.to_owned(),
             by: by.map(str::to_owned),
@@ -245,40 +249,50 @@ impl Engine {
             .await
     }
 
-    /// Sweeps every active sweep rule whose tick is due, once each tick in
-    /// however many processes: a tick missed while nothing ran is swept
-    /// once, at the latest.
+    /// Sweeps every active sweep rule whose tick is due, each tick once in
+    /// however many processes: ticks missed while nothing ran are swept
+    /// once, at the latest of them.
     ///
     /// # Errors
     ///
     /// The first error of a sweep, once every due rule was swept.
     pub async fn sweep_due(&self) -> Result<Vec<RunId>, Error> {
         let now = self.now();
+        let due: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM magic_automations.rules \
+             WHERE active AND NOT halted AND next_tick <= $1 \
+               AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
+             ORDER BY next_tick",
+        )
+        .bind(clamped(now))
+        .fetch_all(self.pool())
+        .await?;
         let mut runs = Vec::new();
         let mut failed = None;
-        for rule in self.listening("sweep", None).await? {
+        for id in due {
+            let rule = self.rule(RuleId(id)).await?;
             let Trigger::Sweep { schedule } = &rule.definition.trigger else {
                 continue;
             };
+            let zone = &rule.definition.time_zone;
             let mut conn = self.pool().acquire().await?;
-            let Some(tick) =
-                time::latest_tick(&mut conn, schedule, &rule.definition.time_zone, now).await?
-            else {
-                continue;
-            };
+            let tick = time::latest_tick(&mut conn, schedule, zone, now).await?;
+            let next = time::next_tick(&mut conn, schedule, zone, now).await?;
             let claimed = sqlx::query(
-                "UPDATE magic_automations.rules SET last_tick = $2 \
-                 WHERE id = $1 AND active AND COALESCE(last_tick, activated_at) < $2",
+                "UPDATE magic_automations.rules SET next_tick = $2 \
+                 WHERE id = $1 AND active AND version = $3 AND next_tick <= $4",
             )
-            .bind(rule.id.0)
-            .bind(clamped(tick))
+            .bind(id)
+            .bind(clamped(next))
+            .bind(rule.version)
+            .bind(clamped(now))
             .execute(&mut *conn)
             .await?
             .rows_affected();
             drop(conn);
-            if claimed == 0 {
+            let Some(tick) = tick.filter(|_| claimed > 0) else {
                 continue;
-            }
+            };
             match self
                 .go(&rule, Cause::Sweep { tick }, Rows::Sweep { tick })
                 .await
@@ -435,21 +449,14 @@ impl Engine {
         let mut outcome = RunOutcome::Completed;
         for row in candidates {
             let subject = key_text(row.key());
-            let mut conn = self.pool().acquire().await?;
             decided.evaluated += 1;
             let evaluated = Entry::Evaluated {
                 holds: true,
                 facts: facts_of(row),
                 error: None,
             };
-            log::write(
-                &mut conn,
-                now,
-                place_of(run, rule, Some(&subject)),
-                &evaluated,
-            )
-            .await?;
-            drop(conn);
+            let place = place_of(run, rule, Some(&subject));
+            log::write(&mut *self.pool().acquire().await?, now, place, &evaluated).await?;
             if definition
                 .guards
                 .max_per_run
@@ -458,30 +465,37 @@ impl Engine {
                 outcome = RunOutcome::LimitReached;
                 break;
             }
-            let origin = Origin {
+            let firing = Firing {
                 rule: rule.id,
                 version: rule.version,
-                owner: rule.owner.clone(),
-                subject: definition.subject.clone(),
-                key: row.key().to_vec(),
-                idempotency_key: format!("{}:{}:{subject}:{window}", rule.id, rule.version),
+                subject: &subject,
+                window: &window,
+                run,
             };
             let mut bindings = Bindings::of(row.facts());
             if let Some(ask) = &definition.ask {
-                match self.ask(ask, origin.clone(), &bindings).await {
-                    Ok((entry, fields)) => {
-                        let holds = matches!(entry, Entry::Asked { holds: true, .. });
-                        let mut conn = self.pool().acquire().await?;
-                        log::write(
-                            &mut conn,
-                            self.now(),
-                            place_of(run, rule, Some(&subject)),
-                            &entry,
-                        )
-                        .await?;
+                // What fired already, or a guard holds back, is not worth
+                // the AI's time.
+                let mut conn = self.pool().acquire().await?;
+                if let Some(gate) = gate(&mut conn, definition, firing, now, sweep).await? {
+                    gate.log(&mut conn, place, now, sweep).await?;
+                    continue;
+                }
+                drop(conn);
+                let origin = Origin {
+                    rule: rule.id,
+                    version: rule.version,
+                    owner: rule.owner.clone(),
+                    subject: definition.subject.clone(),
+                    key: row.key().to_vec(),
+                    idempotency_key: format!("{}:{}:{subject}:{window}", rule.id, rule.version),
+                };
+                match self.decision(ask, origin, firing, &bindings).await? {
+                    Ok((holds, fields)) => {
                         if !holds {
                             if sweep {
-                                hold(&mut conn, rule.id, &subject, now).await?;
+                                hold(&mut *self.pool().acquire().await?, rule.id, &subject, now)
+                                    .await?;
                             }
                             continue;
                         }
@@ -490,17 +504,6 @@ impl Engine {
                         }
                     }
                     Err(failure) => {
-                        let mut conn = self.pool().acquire().await?;
-                        let entry = Entry::AskFailed {
-                            reason: failure.reason().to_owned(),
-                        };
-                        log::write(
-                            &mut conn,
-                            self.now(),
-                            place_of(run, rule, Some(&subject)),
-                            &entry,
-                        )
-                        .await?;
                         if failure.is_transient() {
                             decided.failure.get_or_insert(failure);
                         }
@@ -508,28 +511,87 @@ impl Engine {
                     }
                 }
             }
-            let firing = Firing {
-                rule: rule.id,
-                version: rule.version,
-                subject: &subject,
-                window: &window,
-                run,
-            };
-            if self.fire(definition, firing, &bindings, now, sweep).await? {
-                decided.fired += 1;
+            match self.fire(definition, firing, &bindings, now, sweep).await? {
+                Fate::Fired => decided.fired += 1,
+                Fate::Passed => {}
+                Fate::Stopped(stopped) => {
+                    outcome = stopped;
+                    break;
+                }
             }
         }
         Ok(outcome)
     }
 
+    /// The AI condition's decision of a row in a window: asked once, and the
+    /// same for a run handed the window again. Its fields when it holds; a
+    /// failure, logged, when the AI could not be asked.
+    async fn decision(
+        &self,
+        ask: &super::AiCondition,
+        origin: Origin,
+        firing: Firing<'_>,
+        bindings: &Bindings,
+    ) -> Result<Result<(bool, BTreeMap<String, String>), super::Failure>, Error> {
+        let place = Place {
+            run: firing.run,
+            rule: firing.rule,
+            version: firing.version,
+            subject: Some(firing.subject),
+        };
+        let known: Option<(bool, sqlx::types::Json<BTreeMap<String, String>>)> = sqlx::query_as(
+            "SELECT holds, fields FROM magic_automations.decisions \
+             WHERE rule_id = $1 AND version = $2 AND subject = $3 AND window_key = $4",
+        )
+        .bind(firing.rule.0)
+        .bind(firing.version)
+        .bind(firing.subject)
+        .bind(firing.window)
+        .fetch_optional(self.pool())
+        .await?;
+        if let Some((holds, fields)) = known {
+            let mut conn = self.pool().acquire().await?;
+            log::write(&mut conn, self.now(), place, &Entry::AskedBefore { holds }).await?;
+            return Ok(Ok((holds, fields.0)));
+        }
+        let asked = self.ask(ask, origin, bindings).await;
+        let mut conn = self.pool().acquire().await?;
+        let (entry, holds, fields) = match asked {
+            Ok(answer) => answer,
+            Err(failure) => {
+                let entry = Entry::AskFailed {
+                    reason: failure.reason().to_owned(),
+                };
+                log::write(&mut conn, self.now(), place, &entry).await?;
+                return Ok(Err(failure));
+            }
+        };
+        log::write(&mut conn, self.now(), place, &entry).await?;
+        sqlx::query(
+            "INSERT INTO magic_automations.decisions \
+                 (rule_id, version, subject, window_key, holds, fields, at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+        )
+        .bind(firing.rule.0)
+        .bind(firing.version)
+        .bind(firing.subject)
+        .bind(firing.window)
+        .bind(holds)
+        .bind(sqlx::types::Json(&fields))
+        .bind(clamped(self.now()))
+        .execute(&mut *conn)
+        .await?;
+        Ok(Ok((holds, fields)))
+    }
+
     /// Asks the AI condition of a row: the entry that says what it
-    /// answered, and the fields of a yes that holds.
+    /// answered, whether it holds, and the fields of a yes that holds.
     async fn ask(
         &self,
         ask: &super::AiCondition,
         origin: Origin,
         bindings: &Bindings,
-    ) -> Result<(Entry, std::collections::BTreeMap<String, String>), super::Failure> {
+    ) -> Result<(Entry, bool, BTreeMap<String, String>), super::Failure> {
         let ai = self.0.ai.as_ref().ok_or_else(|| {
             super::Failure::permanent("the rule asks the AI, and the engine has no AI")
         })?;
@@ -545,7 +607,7 @@ impl Engine {
         let fields = if holds {
             decision.fields.clone()
         } else {
-            Default::default()
+            BTreeMap::new()
         };
         let entry = Entry::Asked {
             holds,
@@ -555,12 +617,13 @@ impl Engine {
             fields: decision.fields,
             cost: decision.cost,
         };
-        Ok((entry, fields))
+        Ok((entry, holds, fields))
     }
 
-    /// Fires `definition` for a row, unless a guard holds it back or it
-    /// fired in this window already: its actions become jobs. Whether it
-    /// fired.
+    /// Fires `definition` for a row, one firing of a rule at a time: its
+    /// actions become jobs — unless the rule stopped since the run began,
+    /// the row fired in this window already, entered the state in another
+    /// sweep, or a guard holds it back.
     async fn fire(
         &self,
         definition: &Definition,
@@ -568,7 +631,7 @@ impl Engine {
         bindings: &Bindings,
         now: SystemTime,
         sweep: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<Fate, Error> {
         let place = Place {
             run: firing.run,
             rule: firing.rule,
@@ -581,26 +644,32 @@ impl Engine {
             .bind(firing.rule.0)
             .execute(&mut *tx)
             .await?;
-        if sweep {
-            hold(&mut tx, firing.rule, firing.subject, now).await?;
-        }
-        let (last, in_last_hour): (Option<DateTime<Utc>>, i64) = sqlx::query_as(
-            "SELECT (SELECT max(at) FROM magic_automations.fired WHERE rule_id = $1 AND subject = $2), \
-                    (SELECT count(*) FROM magic_automations.fired WHERE rule_id = $1 AND at > $3)",
+        let state: Option<(bool, bool, i32, bool)> = sqlx::query_as(
+            "SELECT active, halted, version, \
+                    (SELECT halted FROM magic_automations.engine WHERE id = 1) \
+             FROM magic_automations.rules WHERE id = $1 FOR SHARE",
         )
         .bind(firing.rule.0)
-        .bind(firing.subject)
-        .bind(clamped(now - Duration::from_secs(60 * 60)))
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if let Some(guard) = held(&definition.guards, last.map(Into::into), in_last_hour, now) {
-            log::write(&mut tx, now, place, &Entry::Held { guard }).await?;
-            tx.commit().await?;
-            return Ok(false);
+        let stopped = match state {
+            None => Some(RunOutcome::Deactivated),
+            Some((_, halted, _, all)) if halted || all => Some(RunOutcome::Halted),
+            Some((false, ..)) => Some(RunOutcome::Deactivated),
+            Some((_, _, version, _)) if version != firing.version => Some(RunOutcome::Superseded),
+            Some(_) => None,
+        };
+        if let Some(stopped) = stopped {
+            return Ok(Fate::Stopped(stopped));
         }
-        let new = sqlx::query(
+        if let Some(gate) = gate(&mut tx, definition, firing, now, sweep).await? {
+            gate.log(&mut tx, place, now, sweep).await?;
+            tx.commit().await?;
+            return Ok(Fate::Passed);
+        }
+        sqlx::query(
             "INSERT INTO magic_automations.fired (rule_id, version, subject, window_key, run, at) \
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(firing.rule.0)
         .bind(firing.version)
@@ -609,34 +678,114 @@ impl Engine {
         .bind(firing.run.0)
         .bind(clamped(now))
         .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if new == 0 {
-            let entry = Entry::Repeated {
-                window: firing.window.to_owned(),
-            };
-            log::write(&mut tx, now, place, &entry).await?;
-            tx.commit().await?;
-            return Ok(false);
+        .await?;
+        if sweep {
+            hold(&mut tx, firing.rule, firing.subject, now).await?;
         }
-        let jobs = jobs::enqueue(
-            &mut tx,
+        let to = jobs::Enqueue {
             definition,
             firing,
-            &definition.actions,
-            None,
+            parent: None,
             bindings,
             now,
-        )
-        .await?;
+            cancelled: None,
+        };
+        let jobs = jobs::enqueue(&mut tx, to, &definition.actions).await?;
         let entry = Entry::Fired {
             window: firing.window.to_owned(),
             jobs,
         };
         log::write(&mut tx, now, place, &entry).await?;
         tx.commit().await?;
-        Ok(true)
+        Ok(Fate::Fired)
     }
+}
+
+/// What became of a row the condition held of.
+enum Fate {
+    /// It fired.
+    Fired,
+    /// It did not fire, for a reason the log says.
+    Passed,
+    /// The rule stopped since the run began: no more rows fire.
+    Stopped(RunOutcome),
+}
+
+/// Why a row does not fire, found before it does.
+enum Gate {
+    /// It fired in this window already.
+    Repeated(String),
+    /// Another sweep found it entered the state.
+    Holding,
+    /// A guard holds it back.
+    Held(Guard),
+}
+
+impl Gate {
+    /// Logs it, and records a row a sweep found as holding unless what held
+    /// it back passes — the most per hour — so that it enters at the next
+    /// sweep.
+    async fn log(
+        self,
+        conn: &mut PgConnection,
+        place: Place<'_>,
+        now: SystemTime,
+        sweep: bool,
+    ) -> Result<(), sqlx::Error> {
+        let (entry, keeps) = match self {
+            Gate::Repeated(window) => (Entry::Repeated { window }, true),
+            Gate::Holding => (Entry::Entered, true),
+            Gate::Held(guard) => {
+                let keeps = guard.keeps_state();
+                (Entry::Held { guard }, keeps)
+            }
+        };
+        if sweep && keeps {
+            hold(conn, place.rule, place.subject.unwrap_or_default(), now).await?;
+        }
+        log::write(conn, now, place, &entry).await
+    }
+}
+
+/// Why `firing` does not fire, if it does not: it fired in its window
+/// already, another sweep found it entered, or a guard holds it back.
+async fn gate(
+    conn: &mut PgConnection,
+    definition: &Definition,
+    firing: Firing<'_>,
+    now: SystemTime,
+    sweep: bool,
+) -> Result<Option<Gate>, sqlx::Error> {
+    let guards = &definition.guards;
+    let (fired, holding, last, in_last_hour): (bool, bool, Option<DateTime<Utc>>, i64) =
+        sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM magic_automations.fired \
+                            WHERE rule_id = $1 AND version = $2 AND subject = $3 \
+                              AND window_key = $4), \
+                    $5 AND EXISTS (SELECT 1 FROM magic_automations.holding \
+                                   WHERE rule_id = $1 AND subject = $3), \
+                    CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
+                                       WHERE rule_id = $1 AND subject = $3) END, \
+                    (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \
+                                           WHERE rule_id = $1 AND at > $7 LIMIT $8) f)",
+        )
+        .bind(firing.rule.0)
+        .bind(firing.version)
+        .bind(firing.subject)
+        .bind(firing.window)
+        .bind(sweep)
+        .bind(guards.cooldown.is_some())
+        .bind(clamped(now - Duration::from_secs(60 * 60)))
+        .bind(guards.max_per_hour.map_or(0, i64::from))
+        .fetch_one(conn)
+        .await?;
+    if fired {
+        return Ok(Some(Gate::Repeated(firing.window.to_owned())));
+    }
+    if holding {
+        return Ok(Some(Gate::Holding));
+    }
+    Ok(held(guards, last.map(Into::into), in_last_hour, now).map(Gate::Held))
 }
 
 /// Whether a run that failed so may succeed if run again: not a rule that

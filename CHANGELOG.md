@@ -20,15 +20,16 @@ unchanged; the facts' API is unchanged but for documentation.
   `EventKey`, once per event id), `Trigger::Sweep` (`Schedule`: `every
   15m`, `daily 09:00`; `Engine::sweep_due` and `Engine::sweep` fire once
   each time a row enters the state), `Trigger::Manual`, and `Engine::run`
-  for any rule, once per request.
+  for any active rule, once per request.
 - **JetStream** (the `jetstream` feature): `engine::jetstream::Listener`
   reads events through a stream of the engine's own, of interest retention
   and a `max_age`, sourcing the events' stream, by a durable consumer.
 - **Evaluation.** The facts a rule uses read in one statement, as its
   `Session` sets the transaction up (`AsRole` by default); an optional AI
-  condition asked of the rows the condition holds of alone, through the
-  `Ai` trait (`Question`, `Decision`, `Reply`, `Cost`); guards: cooldown,
-  most per hour, most per run, quiet hours (`QuietHours`, `TimeOfDay`).
+  condition asked of the rows the condition holds of alone, once per row
+  and window, through the `Ai` trait (`Question`, `Decision`, `Reply`,
+  `Cost`); guards: cooldown, most per hour, most per run, quiet hours
+  (`QuietHours`, `TimeOfDay`). Each row is decided under its rule's lock.
 - **Jobs.** Every action of a firing is a job (`Job`, `JobState`), run by
   `Engine::work` or `Engine::start` (`Running`, `Builder::poll`), once per
   rule version, row, window and step. A transient `Failure` — a
@@ -44,14 +45,16 @@ unchanged; the facts' API is unchanged but for documentation.
   (`Engine::approve`, `Engine::reject`), each told its `Origin` and
   idempotency key; `{{fact}}`, `{{ai.…}}` and `{{document.…}}` in their
   text.
-- **The log.** `Engine::log` and `Engine::rule_log` read `LogEntry`s: what
+- **The log.** `Engine::log` and `Engine::rule_log` (paged by
+  `LogEntry::id`) read `LogEntry`s: what
   set a run off (`Cause`), each row's facts and verdict, the AI's answer
   and cost, the `Guard` that held a row back, what fired, each job's
   `Outcome`, and how the run ended (`RunOutcome`).
 - **Backtests.** `Engine::backtest` returns the rows a rule would have
   fired for over a past period (`Backtest`, `Firing`), at its sweep's ticks
   or the events a `History` has, rows read as they were where
-  `History::table_at` says how; it runs no action and asks no AI.
+  `History::table_at` says how (`Backtest::as_of`); it runs no action and
+  asks no AI.
 - **The schema.** `engine::install`, `engine::migration` and
   `engine::SCHEMA_VERSION` (1), in the schema `magic_automations`. With
   TimescaleDB installed, the run log is a hypertable kept 12 months

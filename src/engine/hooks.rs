@@ -306,25 +306,27 @@ pub trait Documents: Send + Sync {
 
 /// The channels a rule's owner sends through, as the application has them
 /// set: each a [`magic_channels`] provider. One the owner has not set is
-/// [`Disabled`], so its messages fail for good, saying so.
+/// [`Disabled`], so its messages fail for good, saying so; a channel whose
+/// settings cannot be read now is a transient [`Failure`], and its message
+/// is sent later.
 #[async_trait]
 pub trait Channels: Send + Sync {
     /// The owner's email.
-    async fn mailer(&self, owner: &str) -> Arc<dyn Mailer> {
+    async fn mailer(&self, owner: &str) -> Result<Arc<dyn Mailer>, Failure> {
         let _ = owner;
-        Arc::new(Disabled)
+        Ok(Arc::new(Disabled))
     }
 
     /// The owner's WhatsApp.
-    async fn whatsapp(&self, owner: &str) -> Arc<dyn WhatsApp> {
+    async fn whatsapp(&self, owner: &str) -> Result<Arc<dyn WhatsApp>, Failure> {
         let _ = owner;
-        Arc::new(Disabled)
+        Ok(Arc::new(Disabled))
     }
 
     /// The owner's chat.
-    async fn chat(&self, owner: &str) -> Arc<dyn Chat> {
+    async fn chat(&self, owner: &str) -> Result<Arc<dyn Chat>, Failure> {
         let _ = owner;
-        Arc::new(Disabled)
+        Ok(Arc::new(Disabled))
     }
 }
 
@@ -334,12 +336,11 @@ pub trait Channels: Send + Sync {
 pub trait History: Send + Sync {
     /// SQL of a `SELECT` of the rows of `subject` as they were at the
     /// moment `current_setting('magic_automations.at')::timestamptz`, with
-    /// the columns of its table; `None` reads its table as it is. A
-    /// backtest reads every subject so, joins and aggregations too.
-    fn table_at(&self, subject: &Subject) -> Option<String> {
-        let _ = subject;
-        None
-    }
+    /// the columns of its table; `None` when the application keeps no past
+    /// of it, and its table is read as it is now
+    /// ([`Backtest::as_of`](super::Backtest::as_of) says so). A backtest
+    /// reads every subject so, joins and aggregations too.
+    fn table_at(&self, subject: &Subject) -> Option<String>;
 
     /// The events of `types` from `from` up to `to`, in order, each with its
     /// time: what an event rule is tested against.
@@ -348,10 +349,7 @@ pub trait History: Send + Sync {
         types: &[String],
         from: SystemTime,
         to: SystemTime,
-    ) -> Result<Vec<Event>, Failure> {
-        let _ = (types, from, to);
-        Ok(Vec::new())
-    }
+    ) -> Result<Vec<Event>, Failure>;
 }
 
 #[cfg(test)]

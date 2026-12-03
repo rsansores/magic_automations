@@ -133,14 +133,14 @@ impl Chat for Pipe {
 
 #[async_trait]
 impl Channels for Outbox {
-    async fn mailer(&self, _: &str) -> Arc<dyn Mailer> {
-        Arc::new(Pipe("email", self.clone()))
+    async fn mailer(&self, _: &str) -> Result<Arc<dyn Mailer>, Failure> {
+        Ok(Arc::new(Pipe("email", self.clone())))
     }
-    async fn whatsapp(&self, _: &str) -> Arc<dyn WhatsApp> {
-        Arc::new(Pipe("whatsapp", self.clone()))
+    async fn whatsapp(&self, _: &str) -> Result<Arc<dyn WhatsApp>, Failure> {
+        Ok(Arc::new(Pipe("whatsapp", self.clone())))
     }
-    async fn chat(&self, _: &str) -> Arc<dyn Chat> {
-        Arc::new(Pipe("chat", self.clone()))
+    async fn chat(&self, _: &str) -> Result<Arc<dyn Chat>, Failure> {
+        Ok(Arc::new(Pipe("chat", self.clone())))
     }
 }
 
@@ -149,6 +149,10 @@ impl Channels for Outbox {
 struct Oracle {
     decision: Arc<Mutex<Result<Decision, Failure>>>,
     asked: Arc<Mutex<Vec<Question>>>,
+    /// How long it thinks.
+    delay: Arc<Mutex<Duration>>,
+    /// A statement it runs as it is asked: the world changing meanwhile.
+    meanwhile: Arc<Mutex<Option<(PgPool, String)>>>,
 }
 
 impl Default for Oracle {
@@ -156,6 +160,8 @@ impl Default for Oracle {
         Oracle {
             decision: Arc::new(Mutex::new(Ok(Decision::new(true, 1.0, Cost::default())))),
             asked: Arc::default(),
+            delay: Arc::default(),
+            meanwhile: Arc::default(),
         }
     }
 }
@@ -164,12 +170,22 @@ impl Oracle {
     fn answers(&self, decision: Result<Decision, Failure>) {
         *self.decision.lock().unwrap() = decision;
     }
+
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
 }
 
 #[async_trait]
 impl Ai for Oracle {
     async fn decide(&self, question: &Question) -> Result<Decision, Failure> {
         self.asked.lock().unwrap().push(question.clone());
+        let meanwhile = self.meanwhile.lock().unwrap().clone();
+        if let Some((pool, sql)) = meanwhile {
+            sqlx::raw_sql(&sql).execute(&pool).await.unwrap();
+        }
+        let delay = *self.delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         self.decision.lock().unwrap().clone()
     }
 
@@ -295,37 +311,41 @@ async fn shop(pool: PgPool) -> Shop {
     .await
     .unwrap();
     engine::install(&pool).await.unwrap();
-    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
     let clock = Clock(Arc::new(Mutex::new(noon().into())));
-    let (notices, outbox, oracle, writes) = (
-        Notices::default(),
-        Outbox::default(),
-        Oracle::default(),
-        Writes::default(),
-    );
-    let ticking = clock.clone();
-    let engine = Engine::builder(pool.clone(), facts)
-        .clock(move || ticking.now())
-        .notifier(notices.clone())
-        .channels(outbox.clone())
-        .ai(oracle.clone())
-        .executor(writes.clone())
-        .documents(Statements)
-        .history(Past)
-        .retries(3, Duration::from_secs(30), Duration::from_secs(60))
-        .build();
-    Shop {
-        pool,
-        engine,
-        clock,
-        notices,
-        outbox,
-        oracle,
-        writes,
-    }
+    let mut shop = Shop {
+        engine: Engine::builder(
+            pool.clone(),
+            Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+        )
+        .build(),
+        pool: pool.clone(),
+        clock: clock.clone(),
+        notices: Notices::default(),
+        outbox: Outbox::default(),
+        oracle: Oracle::default(),
+        writes: Writes::default(),
+    };
+    shop.engine = shop.another(pool, clock).await;
+    shop
 }
 
 impl Shop {
+    /// An engine of the shop, through `pool`, reading `clock`: another
+    /// process.
+    async fn another(&self, pool: PgPool, clock: Clock) -> Engine {
+        let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+        Engine::builder(pool, facts)
+            .clock(move || clock.now())
+            .notifier(self.notices.clone())
+            .channels(self.outbox.clone())
+            .ai(self.oracle.clone())
+            .executor(self.writes.clone())
+            .documents(Statements)
+            .history(Past)
+            .retries(3, Duration::from_secs(30), Duration::from_secs(60))
+            .build()
+    }
+
     async fn owes(&self, name: &str, days: i32) {
         sqlx::query("UPDATE customers SET overdue_days = $2 WHERE name = $1")
             .bind(name)
@@ -657,7 +677,7 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     let log = shop.engine.log(again[0]).await.unwrap();
     assert!(log
         .iter()
-        .any(|e| matches!(&e.entry, Entry::Repeated { window } if window == "e-1")));
+        .any(|e| matches!(&e.entry, Entry::Repeated { window } if window == "event:e-1")));
     shop.work().await;
     assert_eq!(shop.notices.titles(), ["Bob paid"]);
 
@@ -702,6 +722,11 @@ async fn a_request_runs_a_rule_once(pool: PgPool) {
         .await
         .unwrap();
     let keys = vec![vec![Value::Int(1)], vec![Value::Int(3)]];
+    assert!(matches!(
+        shop.engine.run(rule.id, keys.clone(), "r-0", None).await,
+        Err(Error::Inactive(_))
+    ));
+    shop.engine.activate(rule.id).await.unwrap();
     let run = shop
         .engine
         .run(rule.id, keys.clone(), "r-1", Some("ann"))
@@ -1057,7 +1082,8 @@ async fn an_approval_runs_what_it_approves_once_approved(pool: PgPool) {
     let shop = shop(pool).await;
     let approve = |title: &str| Action::Approval {
         audience: "managers".into(),
-        message: "Block {{name}}?".into(),
+        title: "Block {{name}}?".into(),
+        message: "{{name}} owes for {{overdue_days}} days.".into(),
         expires: Interval::hours(72),
         then: vec![Action::Execute {
             operation: "block_customer".into(),
@@ -1078,13 +1104,14 @@ async fn an_approval_runs_what_it_approves_once_approved(pool: PgPool) {
     shop.engine.run(rule.id, keys, "r", None).await.unwrap();
     shop.work().await;
     let asked: Vec<_> = shop.notices.0.lock().unwrap().clone();
-    assert_eq!(asked.len(), 3);
+    assert_eq!(asked.len(), 3, "{asked:?}");
     let approval = |name: &str| {
         let notice = asked
             .iter()
             .find(|n| n.title == format!("Block {name}?"))
             .unwrap();
         assert_eq!(notice.audience, "managers");
+        assert!(notice.body.ends_with("owes for 0 days."));
         notice.approval.unwrap()
     };
 
@@ -1368,7 +1395,7 @@ async fn the_log_says_what_set_a_run_off_what_it_read_decided_and_did(pool: PgPo
     let Entry::Fired { window, jobs } = &log[2].entry else {
         panic!("{:?}", log[2]);
     };
-    assert_eq!((window.as_str(), jobs.len()), ("a", 2));
+    assert_eq!((window.as_str(), jobs.len()), ("event:a", 2));
     assert!(log[4..].iter().all(|e| matches!(
         e.entry,
         Entry::Action {
@@ -1379,6 +1406,17 @@ async fn the_log_says_what_set_a_run_off_what_it_read_decided_and_did(pool: PgPo
     let latest = shop.engine.rule_log(rule.id, None, 2).await.unwrap();
     assert_eq!(latest.len(), 2);
     assert!(latest.iter().all(|e| e.run == run));
+    // Paged by id, every entry once, though many share their moment.
+    let mut paged = Vec::new();
+    let mut before = None;
+    loop {
+        let page = shop.engine.rule_log(rule.id, before, 2).await.unwrap();
+        let Some(last) = page.last() else { break };
+        before = Some(last.id);
+        paged.extend(page);
+    }
+    paged.reverse();
+    assert_eq!(paged, log);
 }
 
 // The backtest.
@@ -1598,4 +1636,263 @@ async fn the_log_is_a_hypertable_where_timescaledb_is(pool: PgPool) {
         "{jobs:?}"
     );
     assert_eq!(jobs[1].1["drop_after"], "1 year");
+}
+
+// Round-trips the review asked for.
+
+/// Two sweeps of one rule at once — two processes, a slow AI — decide each
+/// row under the rule's lock: a row that entered fires in one of them.
+#[sqlx::test]
+async fn two_sweeps_at_once_fire_an_entry_once(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5)),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    *shop.oracle.delay.lock().unwrap() = Duration::from_millis(300);
+    let later = Clock(Arc::new(Mutex::new(
+        shop.clock.now() + Duration::from_secs(15 * 60),
+    )));
+    let other = shop.another(pool, later).await;
+    let (a, b) = tokio::join!(shop.engine.sweep(rule.id), other.sweep(rule.id));
+    let mut fired = 0;
+    for run in [a.unwrap(), b.unwrap()] {
+        fired += outcome(&shop.engine.log(run).await.unwrap()).1;
+    }
+    assert_eq!(fired, 1);
+    shop.work().await;
+    assert_eq!(shop.notices.titles(), ["Ann is overdue"]);
+}
+
+/// A row the most per hour holds back enters again at the next sweep, as
+/// one past the most per run does; one the cooldown holds back waits until
+/// it enters again.
+#[sqlx::test]
+async fn a_row_past_the_most_per_hour_fires_at_the_next_sweep(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().guards(Guards::default().max_per_hour(1)),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    shop.owes("Bob", 1).await;
+    let first = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(outcome(&shop.engine.log(first).await.unwrap()).1, 1);
+    shop.clock.advance(Duration::from_secs(60 * 60));
+    let second = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(second).await.unwrap()),
+        (1, 1, RunOutcome::Completed)
+    );
+    shop.work().await;
+    assert_eq!(shop.notices.sorted(), ["Ann is overdue", "Bob is overdue"]);
+}
+
+/// What the AI answered of a row in a window stands: an event handed again
+/// asks it no more, and a later yes does not fire what a no did not.
+#[sqlx::test]
+async fn the_ai_is_asked_once_of_a_row_in_a_window(pool: PgPool) {
+    let shop = shop(pool).await;
+    active(
+        &shop,
+        "Paid",
+        paid().ask(AiCondition::new("Is {{name}} happy?", ["name"], 0.5)),
+    )
+    .await;
+    shop.oracle
+        .answers(Ok(Decision::new(false, 0.9, Cost::new(10, 1, 0.01))));
+    let event = Event::new("a", "customer.paid.v1", json!({"id": 1}));
+    shop.engine.handle(&event).await.unwrap();
+    shop.oracle
+        .answers(Ok(Decision::new(true, 0.9, Cost::new(10, 1, 0.01))));
+    let again = shop.engine.handle(&event).await.unwrap()[0];
+    assert_eq!(shop.oracle.asked(), 1);
+    let log = shop.engine.log(again).await.unwrap();
+    assert!(log
+        .iter()
+        .any(|e| e.entry == Entry::AskedBefore { holds: false }));
+    assert_eq!(outcome(&log).1, 0);
+
+    // A row that fired in its window is not asked of again.
+    let other = Event::new("b", "customer.paid.v1", json!({"id": 2}));
+    shop.engine.handle(&other).await.unwrap();
+    shop.engine.handle(&other).await.unwrap();
+    assert_eq!(shop.oracle.asked(), 2);
+}
+
+/// A run that is deciding when its rule is deactivated, or edited, fires
+/// no more.
+#[sqlx::test]
+async fn a_run_stops_firing_once_its_rule_is_deactivated(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5)),
+    )
+    .await;
+    for name in ["Ann", "Bob"] {
+        shop.owes(name, 1).await;
+    }
+    *shop.oracle.meanwhile.lock().unwrap() = Some((
+        pool,
+        "UPDATE magic_automations.rules SET active = false".to_owned(),
+    ));
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (1, 0, RunOutcome::Deactivated));
+    assert!(shop
+        .engine
+        .jobs(rule.id, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// The backtest defers the rows past the most per run to the next tick,
+/// as a sweep does.
+#[sqlx::test]
+async fn a_backtest_fires_what_the_most_per_run_defers_at_the_next_tick(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().guards(Guards::default().max_per_run(1)),
+    )
+    .await;
+    sqlx::raw_sql(
+        "INSERT INTO customers_history (id, district_id, name, created_at, tags, overdue_days, valid_from)
+         SELECT id, district_id, name, created_at, tags, CASE WHEN name = 'Cid' THEN 0 ELSE 2 END,
+                '2026-11-05 10:00Z'
+         FROM customers;",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+    let from = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
+    let to = Utc.with_ymd_and_hms(2026, 11, 10, 0, 0, 0).unwrap().into();
+    let test = shop.engine.backtest(rule.id, from, to).await.unwrap();
+    assert!(test.as_of);
+    let fired: Vec<(DateTime<Utc>, Vec<Value>)> = test
+        .firings
+        .iter()
+        .map(|f| (f.at.into(), f.key.clone()))
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            (
+                Utc.with_ymd_and_hms(2026, 11, 6, 9, 0, 0).unwrap(),
+                vec![Value::Int(1)]
+            ),
+            (
+                Utc.with_ymd_and_hms(2026, 11, 7, 9, 0, 0).unwrap(),
+                vec![Value::Int(2)]
+            ),
+        ]
+    );
+}
+
+/// Pruning drops the firings and the finished jobs before a moment, and
+/// nothing else.
+#[sqlx::test]
+async fn pruning_drops_what_fired_and_finished_before_a_moment(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Paid",
+        paid().action(Action::FollowUp {
+            after: Interval::days(30),
+            recheck: None,
+            then: vec![notify("again")],
+        }),
+    )
+    .await;
+    shop.outbox
+        .fail("whatsapp", Some(SendError::Refused("no".into())));
+    let rule2 = active(&shop, "Thanks", paid().action(whatsapp("Thanks"))).await;
+    shop.engine
+        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .await
+        .unwrap();
+    shop.work().await;
+    shop.clock.advance(Duration::from_secs(24 * 60 * 60));
+    shop.engine
+        .handle(&Event::new("b", "customer.paid.v1", json!({"id": 2})))
+        .await
+        .unwrap();
+    let counts = || async {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT count(*) FROM magic_automations.fired), \
+                    (SELECT count(*) FROM magic_automations.jobs)",
+        )
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap()
+    };
+    // Each event fired both rules: 4 firings; jobs: 2 notices, 2 sends,
+    // 1 follow-up and 1 notice per event of the first rule.
+    assert_eq!(counts().await, (4, 8));
+    let pruned = shop
+        .engine
+        .prune(shop.clock.now() - Duration::from_secs(60))
+        .await
+        .unwrap();
+    // The first event's firings, and its notices that ran; not its dead
+    // send, nor its follow-up that waits, nor anything of the second.
+    assert_eq!(pruned, 2 + 2);
+    assert_eq!(counts().await, (2, 6));
+    let dead = shop
+        .engine
+        .jobs(rule2.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(
+        kinds(&shop, rule.id, JobState::Pending).await,
+        ["follow_up", "notify", "follow_up"],
+        "both follow-ups wait"
+    );
+}
+
+/// A batch of jobs that run after one another finishes on a pool of two
+/// connections: a job holds one at a time.
+#[sqlx::test]
+async fn a_batch_of_jobs_runs_on_a_small_pool(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let small = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let engine = shop.another(small, shop.clock.clone()).await;
+    let rule = active(
+        &shop,
+        "Statement",
+        Definition::new("customers", Trigger::Manual).action(Action::Document {
+            kind: "statement".into(),
+            then: vec![notify("{{document.url}}")],
+        }),
+    )
+    .await;
+    let keys = vec![
+        vec![Value::Int(1)],
+        vec![Value::Int(2)],
+        vec![Value::Int(3)],
+    ];
+    engine.run(rule.id, keys, "r", None).await.unwrap();
+    while engine.work().await.unwrap() > 0 {}
+    assert_eq!(
+        shop.notices.sorted(),
+        [
+            "https://docs.example/1.pdf",
+            "https://docs.example/2.pdf",
+            "https://docs.example/3.pdf"
+        ]
+    );
 }
