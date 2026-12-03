@@ -2510,3 +2510,70 @@ async fn a_run_that_panics_is_worth_handing_again(pool: PgPool) {
     let run = panicking.handle(&event).await.unwrap()[0];
     assert_eq!(outcome(&shop.engine.log(run).await.unwrap()).1, 1);
 }
+
+/// A sweep whose rule another sweep took while the AI answered no records
+/// nothing: the row's next stay is not hidden.
+#[sqlx::test]
+async fn a_sweep_that_lost_its_rule_holds_no_row(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5)),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    shop.oracle
+        .answers(Ok(Decision::new(false, 0.9, Cost::default())));
+    *shop.oracle.meanwhile.lock().unwrap() = Some((
+        pool,
+        "UPDATE magic_automations.rules SET sweep_run = 0".to_owned(),
+    ));
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (1, 0, RunOutcome::LeaseLost)
+    );
+    let holding: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.holding")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(holding, 0);
+}
+
+/// A caller that stops waiting for a sweep does not cut it short: it ends,
+/// says so, and frees its rule.
+#[sqlx::test]
+async fn a_sweep_its_caller_stops_waiting_for_ends_all_the_same(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5)),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    *shop.oracle.delay.lock().unwrap() = Duration::from_millis(500);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), shop.engine.sweep(rule.id))
+            .await
+            .is_err()
+    );
+    for _ in 0..250 {
+        let free: bool = sqlx::query_scalar(
+            "SELECT sweep_run IS NULL FROM magic_automations.rules WHERE id = $1",
+        )
+        .bind(rule.id.0)
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+        if free {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let log = shop.engine.rule_log(rule.id, None, 20).await.unwrap();
+    assert_eq!(outcome(&log), (1, 1, RunOutcome::Completed));
+    shop.clock.advance(Duration::from_secs(60));
+    shop.engine.sweep(rule.id).await.unwrap();
+}

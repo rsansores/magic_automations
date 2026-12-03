@@ -211,7 +211,10 @@ impl Engine {
                 }
             };
             let run = self.new_run().await?;
-            match self.go(&rule, run, cause, rows, &Stop::default()).await {
+            match self
+                .go(&rule, run, cause, rows, &Stop::default(), Take::Nothing)
+                .await
+            {
                 Ok(run) => runs.push(run),
                 Err(e) => {
                     failed.get_or_insert(e);
@@ -250,7 +253,8 @@ impl Engine {
             window: format!("request:{request}"),
         };
         let run = self.new_run().await?;
-        self.go(&rule, run, cause, rows, &Stop::default()).await
+        self.go(&rule, run, cause, rows, &Stop::default(), Take::Nothing)
+            .await
     }
 
     /// Sweeps the active `rule` now, off its schedule: it fires for the rows
@@ -270,12 +274,10 @@ impl Engine {
             return Err(Error::Inactive(rule.id));
         }
         let run = self.new_run().await?;
-        if !lease::take(&mut *self.pool().acquire().await?, rule.id, run).await? {
-            return Err(Error::Sweeping(rule.id));
-        }
         let tick = self.now();
         let rows = Rows::Sweep { tick };
-        self.go(&rule, run, Cause::Sweep { tick }, rows, &Stop::default())
+        let cause = Cause::Sweep { tick };
+        self.go(&rule, run, cause, rows, &Stop::default(), Take::Rule)
             .await
     }
 
@@ -323,33 +325,23 @@ impl Engine {
             let mut conn = self.pool().acquire().await?;
             let tick = time::latest_tick(&mut conn, schedule, zone, now).await?;
             let next = time::next_tick(&mut conn, schedule, zone, now).await?;
-            // The tick and the rule's sweep lease at once: a tick whose
-            // rule another sweep holds stays due.
             let run = next_run(&mut conn).await?;
-            let claimed = lease::take_tick(
-                &mut conn,
-                rule.id,
-                run,
-                rule.version,
-                clamped(next),
-                clamped(now),
-            )
-            .await?;
             drop(conn);
-            let Some(tick) = tick.filter(|_| claimed) else {
-                continue;
+            let Some(tick) = tick else { continue };
+            // The tick and the rule's sweep lease at once, by the run: a
+            // tick whose rule another sweep holds stays due.
+            let take = Take::Tick {
+                version: rule.version,
+                next: clamped(next),
+                now: clamped(now),
             };
+            let cause = Cause::Sweep { tick };
             match self
-                .go(
-                    &rule,
-                    run,
-                    Cause::Sweep { tick },
-                    Rows::Sweep { tick },
-                    stop,
-                )
+                .go(&rule, run, cause, Rows::Sweep { tick }, stop, take)
                 .await
             {
                 Ok(run) => runs.push(run),
+                Err(Error::Sweeping(_) | Error::Inactive(_)) => {}
                 Err(e) => {
                     failed.get_or_insert(e);
                 }
@@ -396,15 +388,24 @@ impl Engine {
         cause: Cause,
         rows: Rows,
         stop: &Stop,
+        take: Take,
     ) -> Result<RunId, Error> {
         let (engine, rule, stop) = (self.clone(), rule.clone(), stop.clone());
-        tokio::spawn(async move { engine.whole_run(&rule, run, cause, rows, &stop).await })
+        tokio::spawn(async move { engine.whole_run(&rule, run, cause, rows, &stop, take).await })
             .await
-            .unwrap_or_else(|e| Err(Error::Failure(Failure::transient(format!("the run {e}")))))
+            .unwrap_or_else(|e| {
+                let reason = format!(
+                "the run failed before its end was recorded ({e}): its lease, if any, runs out \
+                 by itself"
+            );
+                Err(Error::Failure(Failure::transient(reason)))
+            })
     }
 
-    /// The run `go` spawns: logged from what set it off to how it ended,
-    /// its lease released, on every path.
+    /// The run `go` spawns: its lease taken first, if it takes one, then
+    /// logged from what set it off to how it ended, its lease released on
+    /// every path. [`Error::Sweeping`] when the rule's lease (or its tick)
+    /// could not be taken: nothing ran.
     async fn whole_run(
         &self,
         rule: &Rule,
@@ -412,7 +413,21 @@ impl Engine {
         cause: Cause,
         rows: Rows,
         stop: &Stop,
+        take: Take,
     ) -> Result<RunId, Error> {
+        let taken = {
+            let mut conn = self.pool().acquire().await?;
+            match take {
+                Take::Nothing => true,
+                Take::Rule => lease::take(&mut conn, rule.id, run).await?,
+                Take::Tick { version, next, now } => {
+                    lease::take_tick(&mut conn, rule.id, run, version, next, now).await?
+                }
+            }
+        };
+        if !taken {
+            return Err(Error::Sweeping(rule.id));
+        }
         let now = self.now();
         let place = place_of(run, rule, None);
         let decided = Arc::new(Decided::default());
@@ -449,6 +464,7 @@ impl Engine {
                 )
             }
             Err(e) => {
+                // Not a panic: the runtime shutting down cancelled it.
                 let reason = if e.is_panic() {
                     tracing::error!(rule = %rule.id, %run, "automations: a run panicked: {e}");
                     "it panicked".to_owned()
@@ -584,13 +600,18 @@ impl Engine {
             if let Some(ask) = &definition.ask {
                 // What fired already, or a guard holds back, is not worth
                 // the AI's time.
-                let mut conn = self.pool().acquire().await?;
+                let mut tx = self.pool().begin().await?;
+                if sweep && !lease::fence(&mut tx, rule.id, run).await? {
+                    outcome = RunOutcome::LeaseLost;
+                    break;
+                }
                 let at = self.now();
-                if let Some(gate) = gate(&mut conn, definition, firing, at, sweep).await? {
-                    gate.log(&mut conn, place, at, sweep).await?;
+                if let Some(gate) = gate(&mut tx, definition, firing, at, sweep).await? {
+                    gate.log(&mut tx, place, at, sweep).await?;
+                    tx.commit().await?;
                     continue;
                 }
-                drop(conn);
+                drop(tx);
                 let origin = Origin {
                     rule: rule.id,
                     version: rule.version,
@@ -603,7 +624,13 @@ impl Engine {
                     Ok((holds, fields)) => {
                         if !holds {
                             if sweep {
-                                hold(&mut *self.pool().acquire().await?, rule.id, &subject).await?;
+                                let mut tx = self.pool().begin().await?;
+                                if !lease::fence(&mut tx, rule.id, run).await? {
+                                    outcome = RunOutcome::LeaseLost;
+                                    break;
+                                }
+                                hold(&mut tx, rule.id, &subject).await?;
+                                tx.commit().await?;
                             }
                             continue;
                         }
@@ -823,6 +850,21 @@ impl Engine {
         tx.commit().await?;
         Ok(Fate::Fired)
     }
+}
+
+/// What a run takes before it runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Take {
+    /// Nothing: an event's run, a request's.
+    Nothing,
+    /// Its rule's sweep lease: a sweep asked for.
+    Rule,
+    /// Its rule's sweep lease and its due tick, moved to `next`.
+    Tick {
+        version: i32,
+        next: DateTime<Utc>,
+        now: DateTime<Utc>,
+    },
 }
 
 /// What became of a row the condition held of.

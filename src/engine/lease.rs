@@ -83,15 +83,15 @@ pub(crate) async fn renew(
     Ok(renewed > 0)
 }
 
-/// Whether `run` still holds `rule`, locking the rule row until the
-/// transaction `conn` is in ends, so that no other sweep takes it meanwhile.
+/// Whether `run` still holds `rule`, locking the rule row against a
+/// takeover until the transaction `conn` is in ends.
 pub(crate) async fn fence(
     conn: &mut PgConnection,
     rule: RuleId,
     run: RunId,
 ) -> Result<bool, sqlx::Error> {
     let held: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM magic_automations.rules WHERE id = $1 AND sweep_run = $2 FOR UPDATE",
+        "SELECT 1 FROM magic_automations.rules WHERE id = $1 AND sweep_run = $2 FOR SHARE",
     )
     .bind(rule.0)
     .bind(run.0)
