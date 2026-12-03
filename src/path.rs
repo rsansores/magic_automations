@@ -72,8 +72,9 @@ pub enum PathError {
         /// The segment it has not.
         segment: String,
     },
-    /// A segment is a field, and the path goes on past it.
-    #[error("`{path}`: `{segment}` is a field of `{subject}`, and a path walks only relations before its last name")]
+    /// A segment is a field, and the path goes on past it, or is one of
+    /// relations alone ([`Catalog::walk`]).
+    #[error("`{path}`: `{segment}` is a field of `{subject}`, and the path walks relations there")]
     NotARelation {
         /// The path, as written.
         path: String,
@@ -94,32 +95,66 @@ pub enum PathError {
     },
 }
 
-impl Catalog {
-    /// Resolves `path` — names joined by dots, every one but the last a
-    /// relation, the last a field (`customer.district.name`) — from the
-    /// subject `root`. The names are the catalogue's, each an identifier
-    /// ([`Finding::InvalidName`](crate::Finding::InvalidName) says which
-    /// were left out).
-    ///
-    /// # Errors
-    ///
-    /// A [`PathError`] naming the segment that is not there, or not what
-    /// its place in the path asks for.
-    pub fn resolve(&self, root: &str, path: &str) -> Result<Fact<'_>, PathError> {
-        let root = self
-            .subject(root)
-            .ok_or_else(|| PathError::UnknownSubject(root.to_owned()))?;
-        let segments: Vec<&str> = path.split('.').collect();
-        if segments.iter().any(|s| s.is_empty()) {
-            return Err(PathError::Empty {
-                path: path.to_owned(),
-            });
-        }
-        let (last, walk) = segments
-            .split_last()
-            .expect("split yields one segment at least");
+/// A path of relations resolved: the relations it walks from its root
+/// subject, and the subject it reaches — the list an aggregation runs over,
+/// when one of them is one-to-many.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk<'a> {
+    path: String,
+    root: &'a Subject,
+    hops: Vec<&'a Relation>,
+    subject: &'a Subject,
+}
 
-        let mut subject = root;
+impl<'a> Walk<'a> {
+    /// The path, as written.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The subject the path starts from.
+    pub fn root(&self) -> &'a Subject {
+        self.root
+    }
+
+    /// The relations it walks, in order: one at least.
+    pub fn hops(&self) -> &[&'a Relation] {
+        &self.hops
+    }
+
+    /// The subject it reaches.
+    pub fn subject(&self) -> &'a Subject {
+        self.subject
+    }
+
+    /// Whether it walks a one-to-many relation, and so reaches any number
+    /// of rows rather than at most one.
+    pub fn is_many(&self) -> bool {
+        self.hops
+            .iter()
+            .any(|r| r.cardinality == Cardinality::OneToMany)
+    }
+}
+
+/// The segments of `path`, or the error that one is empty.
+fn segments(path: &str) -> Result<Vec<&str>, PathError> {
+    let segments: Vec<&str> = path.split('.').collect();
+    if segments.iter().any(|s| s.is_empty()) {
+        return Err(PathError::Empty {
+            path: path.to_owned(),
+        });
+    }
+    Ok(segments)
+}
+
+impl Catalog {
+    /// Walks `walk`, relation by relation, from `subject`.
+    fn hops<'a>(
+        &'a self,
+        path: &str,
+        mut subject: &'a Subject,
+        walk: &[&str],
+    ) -> Result<(Vec<&'a Relation>, &'a Subject), PathError> {
         let mut hops = Vec::with_capacity(walk.len());
         for segment in walk {
             let error = |at: &Subject| {
@@ -145,6 +180,28 @@ impl Catalog {
                 .subject(&relation.target)
                 .expect("a relation leads to a subject");
         }
+        Ok((hops, subject))
+    }
+
+    /// Resolves `path` — names joined by dots, every one but the last a
+    /// relation, the last a field (`customer.district.name`) — from the
+    /// subject `root`. The names are the catalogue's, each an identifier
+    /// ([`Finding::InvalidName`](crate::Finding::InvalidName) says which
+    /// were left out).
+    ///
+    /// # Errors
+    ///
+    /// A [`PathError`] naming the segment that is not there, or not what
+    /// its place in the path asks for.
+    pub fn resolve(&self, root: &str, path: &str) -> Result<Fact<'_>, PathError> {
+        let root = self
+            .subject(root)
+            .ok_or_else(|| PathError::UnknownSubject(root.to_owned()))?;
+        let segments = segments(path)?;
+        let (last, walk) = segments
+            .split_last()
+            .expect("split yields one segment at least");
+        let (hops, subject) = self.hops(path, root, walk)?;
 
         let field = subject.field(last).ok_or_else(|| {
             let (path, subject_name, segment) =
@@ -170,6 +227,27 @@ impl Catalog {
             hops,
             subject,
             field,
+        })
+    }
+
+    /// Resolves `path` — relation names joined by dots
+    /// (`customers_by_district.orders_by_customer`) — from the subject
+    /// `root`, to the subject it reaches.
+    ///
+    /// # Errors
+    ///
+    /// A [`PathError`] naming the segment that is not there, or is a field.
+    pub fn walk(&self, root: &str, path: &str) -> Result<Walk<'_>, PathError> {
+        let root = self
+            .subject(root)
+            .ok_or_else(|| PathError::UnknownSubject(root.to_owned()))?;
+        let segments = segments(path)?;
+        let (hops, subject) = self.hops(path, root, &segments)?;
+        Ok(Walk {
+            path: path.to_owned(),
+            root,
+            hops,
+            subject,
         })
     }
 }
@@ -241,6 +319,33 @@ mod tests {
         assert!(
             matches!(err, PathError::Missing { ref segment, ref subject, .. } if segment == "label" && subject == "districts")
         );
+    }
+
+    #[test]
+    fn a_walk_ends_on_a_relation_and_says_whether_it_reaches_many() {
+        let catalog = sample();
+        let walk = catalog
+            .walk("districts", "customers_by_district.orders_by_customer")
+            .unwrap();
+        assert_eq!(walk.subject().name(), "orders");
+        assert_eq!(walk.root().name(), "districts");
+        assert_eq!(walk.hops().len(), 2);
+        assert!(walk.is_many());
+        let walk = catalog.walk("orders", "customer.district").unwrap();
+        assert_eq!(walk.subject().name(), "districts");
+        assert!(!walk.is_many());
+        assert!(matches!(
+            catalog.walk("orders", "customer.name").unwrap_err(),
+            PathError::NotARelation { segment, .. } if segment == "name"
+        ));
+        assert!(matches!(
+            catalog.walk("customers", "orders").unwrap_err(),
+            PathError::Missing { segment, .. } if segment == "orders"
+        ));
+        assert!(matches!(
+            catalog.walk("customers", "").unwrap_err(),
+            PathError::Empty { .. }
+        ));
     }
 
     #[test]

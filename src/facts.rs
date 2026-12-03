@@ -1,0 +1,853 @@
+use crate::catalog::is_name;
+use crate::expr::{self, Cause, Checked, ExpressionError, Scope};
+use crate::model::{Cardinality, Field, FieldType, Relation, Subject};
+use crate::{Aggregation, Catalog, Formula, Function, PathError, Value, ValueType, WindowError};
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+/// A Rust function computing a fact from the values of its inputs.
+pub(crate) type FactFn = dyn Fn(&[Value]) -> Value + Send + Sync;
+
+/// A calculated fact: its formula, checked, and the type of its value.
+#[derive(Debug)]
+pub(crate) struct Calculated {
+    pub(crate) formula: Formula,
+    pub(crate) ty: ValueType,
+    /// Each aggregation's filter, checked, in the formula's order.
+    pub(crate) filters: Vec<Option<Checked>>,
+}
+
+/// A fact a Rust function computes from other facts of its subject.
+pub(crate) struct Registered {
+    pub(crate) ty: ValueType,
+    pub(crate) inputs: Vec<String>,
+    pub(crate) function: Arc<FactFn>,
+}
+
+impl fmt::Debug for Registered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registered")
+            .field("ty", &self.ty)
+            .field("inputs", &self.inputs)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+enum Defined {
+    Calculated(Calculated),
+    Registered(Registered),
+}
+
+/// What a fact path ends on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target<'a> {
+    Field(&'a Field),
+    Calculated(&'a Calculated),
+    Registered(&'a Registered),
+}
+
+/// A fact path resolved: the many-to-one relations it walks, the subject
+/// it reaches and what it ends on there.
+#[derive(Debug, Clone)]
+pub(crate) struct Resolved<'a> {
+    pub(crate) hops: Vec<&'a Relation>,
+    pub(crate) subject: &'a Subject,
+    pub(crate) target: Target<'a>,
+}
+
+/// The facts conditions are written over: a [`Catalog`]'s fields, and the
+/// facts defined on its subjects — calculated facts, aggregations stored
+/// as data ([`Facts::define`]), and the rare fact a Rust function computes
+/// ([`Facts::register_fact`]).
+///
+/// A defined fact is a name on its subject, beside the subject's fields: a
+/// path reaches it as it reaches a field (`customer.spent_30d` from an
+/// order).
+#[derive(Debug)]
+pub struct Facts {
+    catalog: Catalog,
+    defined: HashMap<(String, String), Defined>,
+}
+
+/// Why a fact could not be defined.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DefinitionError {
+    /// The subject is none of the catalogue's.
+    #[error("no subject is named `{0}`")]
+    UnknownSubject(String),
+    /// The name is no name a fact path can say, or `now`, which a
+    /// condition says for the moment of the read.
+    #[error("`{0}` is no name: an ASCII letter or _, then letters, digits and _, and not now")]
+    InvalidName(String),
+    /// The subject has a field, a relation or a fact of that name already.
+    #[error("`{subject}` has a field, relation or fact named `{name}` already")]
+    NameTaken {
+        /// The subject.
+        subject: String,
+        /// The name.
+        name: String,
+    },
+    /// An aggregation's list is no path of relations from the subject.
+    #[error("the list `{list}`: {cause}")]
+    List {
+        /// The list path, as written.
+        list: String,
+        /// Its segment that is not there, or is a field.
+        cause: PathError,
+    },
+    /// An aggregation's list reaches one row at most: it walks no
+    /// one-to-many relation.
+    #[error(
+        "`{0}` reaches one row at most, and an aggregation needs a list: a one-to-many relation"
+    )]
+    NotAList(String),
+    /// The aggregation needs a field, and has none.
+    #[error("{function} over `{list}` needs a field")]
+    MissingField {
+        /// The function.
+        function: Function,
+        /// The list.
+        list: String,
+    },
+    /// A count has a field: it counts rows.
+    #[error("a count over `{0}` counts rows, and takes no field")]
+    UnexpectedField(String),
+    /// The field, or the time, is no fact of a row of the list.
+    #[error("`{path}` of a row of `{list}`: {cause}")]
+    Fact {
+        /// The list.
+        list: String,
+        /// The path, from a row of the list.
+        path: String,
+        /// Why.
+        cause: Box<Cause>,
+    },
+    /// The function does not take values of the field's type: a sum or an
+    /// average takes numbers.
+    #[error("{function} does not take `{field}`, a {ty}")]
+    FieldType {
+        /// The function.
+        function: Function,
+        /// The field's path.
+        field: String,
+        /// Its type.
+        ty: ValueType,
+    },
+    /// A window, or `last`, needs a time ([`Aggregation::by`]), and there is
+    /// none.
+    #[error("a window, or last, over `{0}` needs the time of a row: by(...)")]
+    MissingTime(String),
+    /// The window is of no hours or weeks, or longer than the longest.
+    #[error(transparent)]
+    Window(WindowError),
+    /// The time is no timestamp or date field.
+    #[error("`{0}` is no timestamp or date field")]
+    TimeType(String),
+    /// An aggregation's filter is refused.
+    #[error("the filter over `{list}`, {error}")]
+    Filter {
+        /// The list.
+        list: String,
+        /// Where in the filter, and why.
+        error: Box<ExpressionError>,
+    },
+    /// Arithmetic over an aggregation whose value is no number.
+    #[error("arithmetic takes numbers, and the {function} over `{list}` is a {ty}")]
+    NotANumber {
+        /// The aggregation's function.
+        function: Function,
+        /// Its list.
+        list: String,
+        /// The type of its value.
+        ty: ValueType,
+    },
+    /// A number of the formula is not finite.
+    #[error("{0} is no finite number")]
+    NotFinite(f64),
+    /// An input of a registered fact is no fact of its subject.
+    #[error("the input `{input}`: {cause}")]
+    Input {
+        /// The input's path, as written.
+        input: String,
+        /// Why.
+        cause: Box<Cause>,
+    },
+}
+
+impl Facts {
+    /// The facts of `catalog`, none defined yet.
+    pub fn new(catalog: Catalog) -> Self {
+        Facts {
+            catalog,
+            defined: HashMap::new(),
+        }
+    }
+
+    /// The catalogue.
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    /// The type of the fact defined on `subject` as `name`, if any.
+    pub fn defined(&self, subject: &str, name: &str) -> Option<ValueType> {
+        match self.defined.get(&(subject.to_owned(), name.to_owned()))? {
+            Defined::Calculated(c) => Some(c.ty),
+            Defined::Registered(r) => Some(r.ty),
+        }
+    }
+
+    fn subject(&self, name: &str) -> Result<&Subject, DefinitionError> {
+        self.catalog
+            .subject(name)
+            .ok_or_else(|| DefinitionError::UnknownSubject(name.to_owned()))
+    }
+
+    /// Whether `subject` has a field, a relation or a defined fact `name`.
+    pub(crate) fn names(&self, subject: &Subject, name: &str) -> bool {
+        subject.field(name).is_some()
+            || subject.relation(name).is_some()
+            || self
+                .defined
+                .contains_key(&(subject.name().to_owned(), name.to_owned()))
+    }
+
+    fn free(&self, subject: &Subject, name: &str) -> Result<(), DefinitionError> {
+        if !is_name(name) || name == "now" {
+            return Err(DefinitionError::InvalidName(name.to_owned()));
+        }
+        if self.names(subject, name) {
+            return Err(DefinitionError::NameTaken {
+                subject: subject.name().to_owned(),
+                name: name.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Defines the calculated fact `name` on `subject`, the value of
+    /// `formula` for each of its rows: checked here against the catalogue
+    /// — the lists, the fields and their types, the filters — so a formula
+    /// that is saved is one that can be computed.
+    ///
+    /// # Errors
+    ///
+    /// A [`DefinitionError`] naming the part of the formula refused, or
+    /// the name.
+    pub fn define(
+        &mut self,
+        subject: &str,
+        name: &str,
+        formula: Formula,
+    ) -> Result<(), DefinitionError> {
+        let anchor = self.subject(subject)?;
+        self.free(anchor, name)?;
+        let mut filters = Vec::new();
+        let ty = self.formula(anchor, &formula, &mut filters)?;
+        self.defined.insert(
+            (subject.to_owned(), name.to_owned()),
+            Defined::Calculated(Calculated {
+                formula,
+                ty,
+                filters,
+            }),
+        );
+        Ok(())
+    }
+
+    fn formula(
+        &self,
+        anchor: &Subject,
+        formula: &Formula,
+        filters: &mut Vec<Option<Checked>>,
+    ) -> Result<ValueType, DefinitionError> {
+        let number = |f: &Formula, filters: &mut Vec<Option<Checked>>| {
+            let ty = self.formula(anchor, f, filters)?;
+            match (f, ty) {
+                (_, ValueType::Int | ValueType::Double) => Ok(()),
+                (Formula::Aggregate(a), ty) => Err(DefinitionError::NotANumber {
+                    function: a.function(),
+                    list: a.list().to_owned(),
+                    ty,
+                }),
+                _ => unreachable!("arithmetic is a number"),
+            }
+        };
+        match formula {
+            Formula::Aggregate(a) => {
+                let (ty, filter) = self.aggregation(anchor, a)?;
+                filters.push(filter);
+                Ok(ty)
+            }
+            Formula::Number(n) if n.is_finite() => Ok(ValueType::Double),
+            Formula::Number(n) => Err(DefinitionError::NotFinite(*n)),
+            Formula::Add(l, r)
+            | Formula::Subtract(l, r)
+            | Formula::Multiply(l, r)
+            | Formula::Divide(l, r) => {
+                number(l, filters)?;
+                number(r, filters)?;
+                Ok(ValueType::Double)
+            }
+        }
+    }
+
+    fn aggregation(
+        &self,
+        anchor: &Subject,
+        a: &Aggregation,
+    ) -> Result<(ValueType, Option<Checked>), DefinitionError> {
+        let list = a.list().to_owned();
+        let walk = self
+            .catalog
+            .walk(anchor.name(), a.list())
+            .map_err(|cause| DefinitionError::List {
+                list: list.clone(),
+                cause,
+            })?;
+        if !walk.is_many() {
+            return Err(DefinitionError::NotAList(list));
+        }
+        let element = walk.subject();
+        let fact = |path: &str| -> Result<&Field, DefinitionError> {
+            let names: Vec<&str> = path.split('.').collect();
+            let error = |cause| DefinitionError::Fact {
+                list: list.clone(),
+                path: path.to_owned(),
+                cause: Box::new(cause),
+            };
+            if names.iter().any(|n| n.is_empty()) {
+                return Err(error(Cause::Path(PathError::Empty {
+                    path: path.to_owned(),
+                })));
+            }
+            match self.resolve_fact(element, &names, true) {
+                Ok(Resolved {
+                    target: Target::Field(field),
+                    ..
+                }) => Ok(field),
+                Ok(_) => unreachable!("a filter's facts are fields"),
+                Err((_, cause)) => Err(error(cause)),
+            }
+        };
+
+        let field = match (a.function(), a.field()) {
+            (Function::Count, None) => None,
+            (Function::Count, Some(_)) => return Err(DefinitionError::UnexpectedField(list)),
+            (function, None) => return Err(DefinitionError::MissingField { function, list }),
+            (_, Some(path)) => Some((path, fact(path)?)),
+        };
+        let ty = match (a.function(), field) {
+            (Function::Count, _) => ValueType::Int,
+            (function, Some((path, field))) => {
+                let ty = ValueType::of(field.ty()).expect("a usable field");
+                match (function, ty) {
+                    (Function::Sum, ValueType::Int) => ValueType::Int,
+                    (Function::Sum | Function::Avg, ValueType::Int | ValueType::Double) => {
+                        ValueType::Double
+                    }
+                    (Function::Sum | Function::Avg, ty) => {
+                        return Err(DefinitionError::FieldType {
+                            function,
+                            field: path.to_owned(),
+                            ty,
+                        })
+                    }
+                    (_, ty) => ty,
+                }
+            }
+            (_, None) => unreachable!("a field is required"),
+        };
+
+        if let Some(window) = a.window() {
+            window.check().map_err(DefinitionError::Window)?;
+        }
+        match (
+            a.time(),
+            a.window().is_some() || a.function() == Function::Last,
+        ) {
+            (Some(time), _) => {
+                let field = fact(time)?;
+                if !matches!(field.ty(), FieldType::Timestamp | FieldType::Date) {
+                    return Err(DefinitionError::TimeType(time.to_owned()));
+                }
+            }
+            (None, true) => return Err(DefinitionError::MissingTime(list)),
+            (None, false) => {}
+        }
+
+        let filter = a
+            .condition()
+            .map(|source| expr::check(self, element, Scope::Filter, source))
+            .transpose()
+            .map_err(|error| DefinitionError::Filter {
+                list: list.clone(),
+                error: Box::new(error),
+            })?;
+        Ok((ty, filter))
+    }
+
+    /// Registers `function` as the fact `name` of `subject`, of type `ty`:
+    /// computed, for a row, from the values of `inputs` — fact paths from
+    /// the subject (its fields, through many-to-one relations, and its
+    /// calculated facts), in order. It returns a value of `ty`, or null.
+    ///
+    /// The rare calculation no aggregation makes. The inputs are read in
+    /// the same query as every other fact, and the function runs in memory
+    /// for each row, so a condition over the fact is never computed in the
+    /// database.
+    ///
+    /// # Errors
+    ///
+    /// A [`DefinitionError`] naming the subject, the name or the input
+    /// refused.
+    pub fn register_fact<F>(
+        &mut self,
+        subject: &str,
+        name: &str,
+        ty: ValueType,
+        inputs: &[&str],
+        function: F,
+    ) -> Result<(), DefinitionError>
+    where
+        F: Fn(&[Value]) -> Value + Send + Sync + 'static,
+    {
+        let anchor = self.subject(subject)?;
+        self.free(anchor, name)?;
+        for input in inputs {
+            let names: Vec<&str> = input.split('.').collect();
+            let error = |cause| DefinitionError::Input {
+                input: (*input).to_owned(),
+                cause: Box::new(cause),
+            };
+            if names.iter().any(|n| n.is_empty()) {
+                return Err(error(Cause::Path(PathError::Empty {
+                    path: (*input).to_owned(),
+                })));
+            }
+            match self.resolve_fact(anchor, &names, false) {
+                Ok(Resolved {
+                    target: Target::Registered(_),
+                    ..
+                }) => {
+                    return Err(error(Cause::Unsupported(
+                        "a registered fact, as another's input,",
+                    )))
+                }
+                Ok(_) => {}
+                Err((_, cause)) => return Err(error(cause)),
+            }
+        }
+        self.defined.insert(
+            (subject.to_owned(), name.to_owned()),
+            Defined::Registered(Registered {
+                ty,
+                inputs: inputs.iter().map(|i| (*i).to_owned()).collect(),
+                function: Arc::new(function),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Resolves the fact path `names` from `root`: many-to-one relations,
+    /// then a field or, unless `fields` alone, a defined fact. The error
+    /// names the segment, by index.
+    pub(crate) fn resolve_fact(
+        &self,
+        root: &Subject,
+        names: &[&str],
+        fields: bool,
+    ) -> Result<Resolved<'_>, (usize, Cause)> {
+        let path = names.join(".");
+        let root = self
+            .catalog
+            .subject(root.name())
+            .expect("a subject of the catalogue");
+        let (last, walk) = names.split_last().expect("a path has a name");
+        let mut subject = root;
+        let mut hops = Vec::with_capacity(walk.len());
+        for (i, segment) in walk.iter().enumerate() {
+            let Some(relation) = subject.relation(segment) else {
+                let (p, s, seg) = (
+                    path.clone(),
+                    subject.name().to_owned(),
+                    (*segment).to_owned(),
+                );
+                let cause = if subject.field(segment).is_some()
+                    || self.defined.contains_key(&(s.clone(), seg.clone()))
+                {
+                    PathError::NotARelation {
+                        path: p,
+                        subject: s,
+                        segment: seg,
+                    }
+                } else {
+                    PathError::Missing {
+                        path: p,
+                        subject: s,
+                        segment: seg,
+                    }
+                };
+                return Err((i, Cause::Path(cause)));
+            };
+            if relation.cardinality() == Cardinality::OneToMany {
+                return Err((
+                    i,
+                    Cause::Many {
+                        path,
+                        relation: relation.name().to_owned(),
+                    },
+                ));
+            }
+            hops.push(relation);
+            subject = self
+                .catalog
+                .subject(relation.target())
+                .expect("a relation leads to a subject");
+        }
+
+        let at = names.len() - 1;
+        let target = if let Some(field) = subject.field(last) {
+            if ValueType::of(field.ty()).is_none() {
+                let ty = match field.ty() {
+                    FieldType::Other(t) => t.clone(),
+                    _ => "json".to_owned(),
+                };
+                return Err((at, Cause::Unusable { path, ty }));
+            }
+            Target::Field(field)
+        } else {
+            match self
+                .defined
+                .get(&(subject.name().to_owned(), (*last).to_owned()))
+            {
+                Some(Defined::Calculated(c)) if !fields => Target::Calculated(c),
+                Some(Defined::Registered(r)) if !fields => Target::Registered(r),
+                Some(_) => {
+                    return Err((
+                        at,
+                        Cause::Unsupported("a calculated or registered fact, in a filter,"),
+                    ))
+                }
+                None => {
+                    let (p, s, seg) = (path.clone(), subject.name().to_owned(), (*last).to_owned());
+                    let cause = if subject.relation(last).is_some() {
+                        PathError::NotAField {
+                            path: p,
+                            subject: s,
+                            segment: seg,
+                        }
+                    } else {
+                        PathError::Missing {
+                            path: p,
+                            subject: s,
+                            segment: seg,
+                        }
+                    };
+                    return Err((at, Cause::Path(cause)));
+                }
+            }
+        };
+        Ok(Resolved {
+            hops,
+            subject,
+            target,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::catalog::tests::sample;
+    use crate::{
+        Aggregation, Cause, DefinitionError, Facts, Formula, Function, PathError, Value, ValueType,
+        Window,
+    };
+
+    fn define(formula: impl Into<Formula>) -> Result<(), DefinitionError> {
+        Facts::new(sample()).define("customers", "fact", formula.into())
+    }
+
+    #[test]
+    fn a_calculated_fact_is_typed_by_its_formula() {
+        let mut facts = Facts::new(sample());
+        let orders = "orders_by_customer";
+        let month = |a: Aggregation| a.within(Window::Days(30)).by("placed_at");
+        for (name, formula, ty) in [
+            (
+                "paid",
+                Formula::from(month(Aggregation::count(orders).filter("status == 'paid'"))),
+                ValueType::Int,
+            ),
+            (
+                "spent",
+                Aggregation::sum(orders, "total").into(),
+                ValueType::Double,
+            ),
+            (
+                "average",
+                Aggregation::avg(orders, "total").into(),
+                ValueType::Double,
+            ),
+            (
+                "first",
+                Aggregation::min(orders, "placed_at").into(),
+                ValueType::Timestamp,
+            ),
+            (
+                "best",
+                Aggregation::max(orders, "status").into(),
+                ValueType::String,
+            ),
+            (
+                "latest",
+                Aggregation::last(orders, "total").by("placed_at").into(),
+                ValueType::Double,
+            ),
+            (
+                "ids",
+                Aggregation::sum(orders, "customer_id").into(),
+                ValueType::Int,
+            ),
+            (
+                "ratio",
+                Formula::from(Aggregation::count(orders))
+                    / Formula::from(Aggregation::count(orders)),
+                ValueType::Double,
+            ),
+        ] {
+            facts.define("customers", name, formula).unwrap();
+            assert_eq!(facts.defined("customers", name), Some(ty), "{name}");
+        }
+        let walked =
+            Aggregation::count("customers_by_district.orders_by_customer").filter("customer.vip");
+        facts
+            .define("districts", "vip_orders", walked.into())
+            .unwrap();
+        assert_eq!(
+            facts.defined("districts", "vip_orders"),
+            Some(ValueType::Int)
+        );
+        assert_eq!(facts.defined("customers", "nothing"), None);
+    }
+
+    #[test]
+    fn a_list_that_is_not_there_is_named() {
+        let err = define(Aggregation::sum("purchases", "total")).unwrap_err();
+        assert_eq!(
+            err,
+            DefinitionError::List {
+                list: "purchases".into(),
+                cause: PathError::Missing {
+                    path: "purchases".into(),
+                    subject: "customers".into(),
+                    segment: "purchases".into(),
+                },
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "the list `purchases`: `purchases`: `customers` has no field or relation `purchases`"
+        );
+        assert_eq!(
+            define(Aggregation::count("district")),
+            Err(DefinitionError::NotAList("district".into()))
+        );
+        assert!(matches!(
+            define(Aggregation::count("name")),
+            Err(DefinitionError::List {
+                cause: PathError::NotARelation { .. },
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn the_field_and_the_time_are_facts_of_a_row_of_the_list_of_a_type_the_function_takes() {
+        assert!(matches!(
+            define(Aggregation::sum("orders_by_customer", "price")),
+            Err(DefinitionError::Fact { path, .. }) if path == "price"
+        ));
+        assert_eq!(
+            define(Aggregation::sum("orders_by_customer", "status")),
+            Err(DefinitionError::FieldType {
+                function: Function::Sum,
+                field: "status".into(),
+                ty: ValueType::String,
+            })
+        );
+        assert!(matches!(
+            define(Aggregation::avg("orders_by_customer", "customer.notes")),
+            Err(DefinitionError::Fact { cause, .. }) if matches!(*cause, Cause::Unusable { .. })
+        ));
+        assert_eq!(
+            define(
+                Aggregation::count("orders_by_customer")
+                    .within(Window::Hours(24))
+                    .by("total")
+            ),
+            Err(DefinitionError::TimeType("total".into()))
+        );
+        assert!(define(
+            Aggregation::count("orders_by_customer")
+                .within(Window::Days(7))
+                .by("customer.birthday")
+        )
+        .is_ok());
+        assert!(matches!(
+            define(
+                Aggregation::count("orders_by_customer")
+                    .within(Window::SameWeekday(0))
+                    .by("placed_at")
+            ),
+            Err(DefinitionError::Window(_))
+        ));
+    }
+
+    #[test]
+    fn a_filter_is_a_condition_the_database_computes() {
+        let err = define(Aggregation::count("orders_by_customer").filter("status == 'payed'"))
+            .unwrap_err();
+        let DefinitionError::Filter { list, error } = &err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(list, "orders_by_customer");
+        assert_eq!(error.position().column(), 11);
+        assert!(matches!(error.cause(), Cause::NotAValue { .. }));
+        assert_eq!(
+            err.to_string(),
+            "the filter over `orders_by_customer`, 1:11: `payed` is not a value of `status`: it is one of open, paid, shipped"
+        );
+        let err = define(Aggregation::count("orders_by_customer").filter("total * 2.0 > 10.0"))
+            .unwrap_err();
+        assert!(
+            matches!(&err, DefinitionError::Filter { error, .. } if *error.cause() == Cause::NotInDatabase)
+        );
+    }
+
+    #[test]
+    fn arithmetic_takes_numbers() {
+        let latest = Aggregation::last("orders_by_customer", "status").by("placed_at");
+        assert_eq!(
+            define(Formula::from(latest) + 1.0),
+            Err(DefinitionError::NotANumber {
+                function: Function::Last,
+                list: "orders_by_customer".into(),
+                ty: ValueType::String,
+            })
+        );
+        assert!(matches!(
+            define(Formula::from(Aggregation::count("orders_by_customer")) * f64::NAN),
+            Err(DefinitionError::NotFinite(_))
+        ));
+    }
+
+    #[test]
+    fn a_window_and_last_need_the_time_of_a_row() {
+        let orders = "orders_by_customer";
+        assert_eq!(
+            define(Aggregation::count(orders).within(Window::Days(1))),
+            Err(DefinitionError::MissingTime(orders.into()))
+        );
+        assert_eq!(
+            define(Aggregation::last(orders, "total")),
+            Err(DefinitionError::MissingTime(orders.into()))
+        );
+        assert_eq!(
+            define(Aggregation::sum(orders, "status"))
+                .unwrap_err()
+                .to_string(),
+            "sum does not take `status`, a string"
+        );
+    }
+
+    #[test]
+    fn a_name_is_a_name_and_free() {
+        let mut facts = Facts::new(sample());
+        let count = || Formula::from(Aggregation::count("orders_by_customer"));
+        assert_eq!(
+            facts.define("customers", "orders count", count()),
+            Err(DefinitionError::InvalidName("orders count".into()))
+        );
+        assert_eq!(
+            facts.define("customers", "now", count()),
+            Err(DefinitionError::InvalidName("now".into()))
+        );
+        for taken in ["name", "district", "orders_by_customer"] {
+            assert!(matches!(
+                facts.define("customers", taken, count()),
+                Err(DefinitionError::NameTaken { .. })
+            ));
+        }
+        facts.define("customers", "orders", count()).unwrap();
+        assert!(matches!(
+            facts.define("customers", "orders", count()),
+            Err(DefinitionError::NameTaken { .. })
+        ));
+        assert_eq!(
+            facts.define("payouts", "x", count()),
+            Err(DefinitionError::UnknownSubject("payouts".into()))
+        );
+    }
+
+    #[test]
+    fn a_registered_fact_reads_facts_of_its_subject() {
+        let mut facts = Facts::new(sample());
+        facts
+            .define(
+                "customers",
+                "spent",
+                Aggregation::sum("orders_by_customer", "total").into(),
+            )
+            .unwrap();
+        facts
+            .register_fact(
+                "customers",
+                "tier",
+                ValueType::String,
+                &["spent", "district.name"],
+                |_| Value::Null,
+            )
+            .unwrap();
+        assert_eq!(facts.defined("customers", "tier"), Some(ValueType::String));
+        assert!(facts.check("orders", "customer.tier == 'gold'").is_ok());
+        assert!(matches!(
+            facts.register_fact("customers", "bad", ValueType::Int, &["district.size"], |_| Value::Null),
+            Err(DefinitionError::Input { input, .. }) if input == "district.size"
+        ));
+        assert!(matches!(
+            facts.register_fact("customers", "again", ValueType::Int, &["tier"], |_| Value::Null),
+            Err(DefinitionError::Input { cause, .. }) if matches!(*cause, Cause::Unsupported(_))
+        ));
+        assert!(matches!(
+            facts.register_fact("customers", "tier", ValueType::Int, &[], |_| Value::Null),
+            Err(DefinitionError::NameTaken { .. })
+        ));
+    }
+
+    #[test]
+    fn a_filter_reads_fields_alone() {
+        let mut facts = Facts::new(sample());
+        facts
+            .define(
+                "customers",
+                "spent",
+                Aggregation::sum("orders_by_customer", "total").into(),
+            )
+            .unwrap();
+        let err = facts
+            .define(
+                "districts",
+                "big",
+                Aggregation::count("customers_by_district")
+                    .filter("spent > 10.0")
+                    .into(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, DefinitionError::Filter { error, .. } if matches!(error.cause(), Cause::Unsupported(_)))
+        );
+    }
+}

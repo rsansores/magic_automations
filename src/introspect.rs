@@ -26,10 +26,13 @@ SELECT c.oid::int8, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg
                     WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')";
 
 /// Each column with the type it is, a domain followed down to the type it
-/// is over.
+/// is over, and whether the column itself compares as its value does in a
+/// condition: an integer, a boolean, a `timestamptz`, or a `text` or
+/// `varchar` of a deterministic collation — the ones a condition compares
+/// with an index's help.
 const COLUMNS: &str = "
 WITH RECURSIVE columns AS (
-    SELECT a.attrelid, a.attnum, a.attname, a.attnotnull, a.atttypid, a.atttypmod
+    SELECT a.attrelid, a.attnum, a.attname, a.attnotnull, a.atttypid, a.atttypmod, a.attcollation
       FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -44,7 +47,12 @@ SELECT a.attrelid::int8, a.attname::text, NOT a.attnotnull, col_description(a.at
        COALESCE(has_column_privilege($1, a.attrelid, a.attnum, 'SELECT'), false),
        t.typname::text, t.typnamespace = 'pg_catalog'::regnamespace, t.typtype = 'e',
        ARRAY(SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder),
-       format_type(a.atttypid, a.atttypmod)
+       format_type(a.atttypid, a.atttypmod),
+       t.typnamespace = 'pg_catalog'::regnamespace
+         AND (t.typname IN ('int2', 'int4', 'int8', 'bool', 'timestamptz')
+              OR (t.typname IN ('text', 'varchar')
+                  AND COALESCE((SELECT co.collisdeterministic FROM pg_collation co
+                                 WHERE co.oid = a.attcollation), true)))
   FROM columns a
   JOIN base b ON b.start = a.atttypid
   JOIN pg_type t ON t.oid = b.oid AND t.typtype <> 'd'
@@ -117,6 +125,7 @@ type ColumnRow = (
     bool,
     Vec<String>,
     String,
+    bool,
 );
 
 fn field_type(
@@ -260,12 +269,15 @@ impl Catalog {
                         is_enum,
                         values,
                         declared,
+                        plain,
                     )| RawColumn {
                         table,
                         name,
                         nullable,
                         description,
                         readable,
+                        naive: builtin && ty == "timestamp",
+                        plain,
                         ty: field_type(ty, builtin, is_enum, values, declared),
                     },
                 )

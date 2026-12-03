@@ -8,6 +8,17 @@ all-features = true
 # graph (by default only a direct dependency is looked at); a yanked version too.
 yanked = "deny"
 unmaintained = "all"
+ignore = [
+    # chrono and chrono-tz are unmaintained (2026-09). CEL's timestamps and
+    # durations are chrono's in cel, the maintained Rust CEL, and in every
+    # version of it: a condition about time needs them. Neither is in this
+    # crate's API — a moment is a `std::time::SystemTime` — so moving off
+    # them, when cel does, changes nothing for a caller. chrono-tz serves
+    # the zone a timestamp accessor takes (`getHours('Europe/Madrid')`),
+    # which no condition can call.
+    { id = "RUSTSEC-2026-0543", reason = "chrono, unmaintained: cel's timestamps; private to the crate" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz, unmaintained: cel's timestamp accessors, which no condition calls" },
+]
 
 [licenses]
 # What a crate licensed MIT OR Apache-2.0 may depend on.

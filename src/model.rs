@@ -127,6 +127,10 @@ pub struct Field {
     pub(crate) ty: FieldType,
     pub(crate) nullable: bool,
     pub(crate) description: Option<String>,
+    /// A `timestamp` without time zone.
+    pub(crate) naive: bool,
+    /// The column compares as its value does in a condition.
+    pub(crate) plain: bool,
 }
 
 impl Field {

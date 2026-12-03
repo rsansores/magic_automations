@@ -4,11 +4,14 @@ Issues and pull requests are welcome.
 
 ## The tests
 
-The suite needs a PostgreSQL (14 or later) whose user may create databases
-and roles: each test of `tests/introspect.rs` gets a database of its own
-from `#[sqlx::test]`, loads [`examples/schema.sql`](examples/schema.sql)
-into it, and reads it as the role `automations_reader`, which the first
-test to run creates (`NOLOGIN`) and every later run reuses.
+The suite needs a PostgreSQL (14 or later, with ICU) whose user may create
+databases and roles: each test of `tests/introspect.rs` and
+`tests/facts.rs` gets a database of its own from `#[sqlx::test]`, loads
+[`examples/schema.sql`](examples/schema.sql) into it, and reads it as the
+role `automations_reader`, which the first test to run creates (`NOLOGIN`)
+and every later run reuses. `tests/facts.rs` adds rows of its own, and
+checks that what the database computes of a condition holds of the rows
+memory would have it hold of.
 
 ```sh
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
@@ -16,7 +19,9 @@ cargo test
 ```
 
 The unit tests (`src/`) build catalogues by hand and need no database: the
-relation names, the fact paths and the linter's findings are tested there.
+relation names, the fact paths, the linter's findings, the checking of
+conditions and formulas, what of a condition is computed in the database,
+and the statements a query writes are tested there.
 The README's Rust blocks are doctests (`ReadmeDoctests` in `src/lib.rs`),
 so an example that no longer compiles fails the suite.
 
@@ -53,6 +58,6 @@ no network; it needs [lychee](https://lychee.cli.rs).
   no token left behind by a checkout, no expression injected into a script.
 - **test** — the suite, against PostgreSQL 14 and 18.
 - **public-api** — the API against `public-api/`.
-- **msrv** — the crate builds on Rust 1.85.
+- **msrv** — the crate builds on Rust 1.86.
 - **links** — every link into the repository resolves.
 - **package** — `cargo package`, the tarball built as crates.io will.

@@ -20,11 +20,110 @@ impl core::marker::Unpin for magic_automations::Cardinality
 impl core::marker::UnsafeUnpin for magic_automations::Cardinality
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Cardinality
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Cardinality
+#[non_exhaustive] pub enum magic_automations::Cause
+pub magic_automations::Cause::Invalid(alloc::string::String)
+pub magic_automations::Cause::Many
+pub magic_automations::Cause::Many::path: alloc::string::String
+pub magic_automations::Cause::Many::relation: alloc::string::String
+pub magic_automations::Cause::NotACondition(alloc::string::String)
+pub magic_automations::Cause::NotAValue
+pub magic_automations::Cause::NotAValue::path: alloc::string::String
+pub magic_automations::Cause::NotAValue::value: alloc::string::String
+pub magic_automations::Cause::NotAValue::values: alloc::vec::Vec<alloc::string::String>
+pub magic_automations::Cause::NotInDatabase
+pub magic_automations::Cause::NowTaken(alloc::string::String)
+pub magic_automations::Cause::Path(magic_automations::PathError)
+pub magic_automations::Cause::Syntax(alloc::string::String)
+pub magic_automations::Cause::Types
+pub magic_automations::Cause::Types::operands: alloc::vec::Vec<alloc::string::String>
+pub magic_automations::Cause::Types::operator: alloc::string::String
+pub magic_automations::Cause::UnknownFunction(alloc::string::String)
+pub magic_automations::Cause::Unsupported(&'static str)
+pub magic_automations::Cause::Unusable
+pub magic_automations::Cause::Unusable::path: alloc::string::String
+pub magic_automations::Cause::Unusable::ty: alloc::string::String
+impl core::clone::Clone for magic_automations::Cause
+pub fn magic_automations::Cause::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::Cause
+pub fn magic_automations::Cause::eq(&self, &Self) -> bool
+impl core::error::Error for magic_automations::Cause
+pub fn magic_automations::Cause::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for magic_automations::Cause
+pub fn magic_automations::Cause::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::Cause
+pub fn magic_automations::Cause::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::Cause
+impl core::marker::Freeze for magic_automations::Cause
+impl core::marker::Send for magic_automations::Cause
+impl core::marker::Sync for magic_automations::Cause
+impl core::marker::Unpin for magic_automations::Cause
+impl core::marker::UnsafeUnpin for magic_automations::Cause
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Cause
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Cause
+#[non_exhaustive] pub enum magic_automations::DefinitionError
+pub magic_automations::DefinitionError::Fact
+pub magic_automations::DefinitionError::Fact::cause: alloc::boxed::Box<magic_automations::Cause>
+pub magic_automations::DefinitionError::Fact::list: alloc::string::String
+pub magic_automations::DefinitionError::Fact::path: alloc::string::String
+pub magic_automations::DefinitionError::FieldType
+pub magic_automations::DefinitionError::FieldType::field: alloc::string::String
+pub magic_automations::DefinitionError::FieldType::function: magic_automations::Function
+pub magic_automations::DefinitionError::FieldType::ty: magic_automations::ValueType
+pub magic_automations::DefinitionError::Filter
+pub magic_automations::DefinitionError::Filter::error: alloc::boxed::Box<magic_automations::ExpressionError>
+pub magic_automations::DefinitionError::Filter::list: alloc::string::String
+pub magic_automations::DefinitionError::Input
+pub magic_automations::DefinitionError::Input::cause: alloc::boxed::Box<magic_automations::Cause>
+pub magic_automations::DefinitionError::Input::input: alloc::string::String
+pub magic_automations::DefinitionError::InvalidName(alloc::string::String)
+pub magic_automations::DefinitionError::List
+pub magic_automations::DefinitionError::List::cause: magic_automations::PathError
+pub magic_automations::DefinitionError::List::list: alloc::string::String
+pub magic_automations::DefinitionError::MissingField
+pub magic_automations::DefinitionError::MissingField::function: magic_automations::Function
+pub magic_automations::DefinitionError::MissingField::list: alloc::string::String
+pub magic_automations::DefinitionError::MissingTime(alloc::string::String)
+pub magic_automations::DefinitionError::NameTaken
+pub magic_automations::DefinitionError::NameTaken::name: alloc::string::String
+pub magic_automations::DefinitionError::NameTaken::subject: alloc::string::String
+pub magic_automations::DefinitionError::NotAList(alloc::string::String)
+pub magic_automations::DefinitionError::NotANumber
+pub magic_automations::DefinitionError::NotANumber::function: magic_automations::Function
+pub magic_automations::DefinitionError::NotANumber::list: alloc::string::String
+pub magic_automations::DefinitionError::NotANumber::ty: magic_automations::ValueType
+pub magic_automations::DefinitionError::NotFinite(f64)
+pub magic_automations::DefinitionError::TimeType(alloc::string::String)
+pub magic_automations::DefinitionError::UnexpectedField(alloc::string::String)
+pub magic_automations::DefinitionError::UnknownSubject(alloc::string::String)
+pub magic_automations::DefinitionError::Window(magic_automations::WindowError)
+impl core::clone::Clone for magic_automations::DefinitionError
+pub fn magic_automations::DefinitionError::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::DefinitionError
+pub fn magic_automations::DefinitionError::eq(&self, &Self) -> bool
+impl core::error::Error for magic_automations::DefinitionError
+pub fn magic_automations::DefinitionError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for magic_automations::DefinitionError
+pub fn magic_automations::DefinitionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::DefinitionError
+pub fn magic_automations::DefinitionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::DefinitionError
+impl core::marker::Freeze for magic_automations::DefinitionError
+impl core::marker::Send for magic_automations::DefinitionError
+impl core::marker::Sync for magic_automations::DefinitionError
+impl core::marker::Unpin for magic_automations::DefinitionError
+impl core::marker::UnsafeUnpin for magic_automations::DefinitionError
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::DefinitionError
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::DefinitionError
 #[non_exhaustive] pub enum magic_automations::Error
 pub magic_automations::Error::Database(sqlx_core::error::Error)
 pub magic_automations::Error::DuplicateSubject
 pub magic_automations::Error::DuplicateSubject::name: alloc::string::String
 pub magic_automations::Error::DuplicateSubject::schemas: [alloc::string::String; 2]
+pub magic_automations::Error::KeyLength
+pub magic_automations::Error::KeyLength::expected: usize
+pub magic_automations::Error::KeyLength::got: usize
+pub magic_automations::Error::KeyLength::subject: alloc::string::String
+pub magic_automations::Error::NoPrimaryKey(alloc::string::String)
 pub magic_automations::Error::NoSchemas
 pub magic_automations::Error::UnknownRole(alloc::string::String)
 pub magic_automations::Error::UnknownSchema(alloc::string::String)
@@ -118,6 +217,80 @@ impl core::marker::Unpin for magic_automations::Finding
 impl core::marker::UnsafeUnpin for magic_automations::Finding
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Finding
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Finding
+#[non_exhaustive] pub enum magic_automations::Formula
+pub magic_automations::Formula::Add(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
+pub magic_automations::Formula::Aggregate(magic_automations::Aggregation)
+pub magic_automations::Formula::Divide(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
+pub magic_automations::Formula::Multiply(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
+pub magic_automations::Formula::Number(f64)
+pub magic_automations::Formula::Subtract(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
+impl magic_automations::Formula
+pub fn magic_automations::Formula::aggregations(&self) -> alloc::vec::Vec<&magic_automations::Aggregation>
+impl core::clone::Clone for magic_automations::Formula
+pub fn magic_automations::Formula::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::Formula
+pub fn magic_automations::Formula::eq(&self, &Self) -> bool
+impl core::convert::From<f64> for magic_automations::Formula
+pub fn magic_automations::Formula::from(f64) -> Self
+impl core::convert::From<magic_automations::Aggregation> for magic_automations::Formula
+pub fn magic_automations::Formula::from(magic_automations::Aggregation) -> Self
+impl core::fmt::Debug for magic_automations::Formula
+pub fn magic_automations::Formula::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::Formula
+impl serde_core::ser::Serialize for magic_automations::Formula
+pub fn magic_automations::Formula::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::Formula
+pub fn magic_automations::Formula::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl<T: core::convert::Into<magic_automations::Formula>> core::ops::arith::Add<T> for magic_automations::Formula
+pub type magic_automations::Formula::Output = magic_automations::Formula
+pub fn magic_automations::Formula::add(self, T) -> magic_automations::Formula
+impl<T: core::convert::Into<magic_automations::Formula>> core::ops::arith::Div<T> for magic_automations::Formula
+pub type magic_automations::Formula::Output = magic_automations::Formula
+pub fn magic_automations::Formula::div(self, T) -> magic_automations::Formula
+impl<T: core::convert::Into<magic_automations::Formula>> core::ops::arith::Mul<T> for magic_automations::Formula
+pub type magic_automations::Formula::Output = magic_automations::Formula
+pub fn magic_automations::Formula::mul(self, T) -> magic_automations::Formula
+impl<T: core::convert::Into<magic_automations::Formula>> core::ops::arith::Sub<T> for magic_automations::Formula
+pub type magic_automations::Formula::Output = magic_automations::Formula
+pub fn magic_automations::Formula::sub(self, T) -> magic_automations::Formula
+impl core::marker::Freeze for magic_automations::Formula
+impl core::marker::Send for magic_automations::Formula
+impl core::marker::Sync for magic_automations::Formula
+impl core::marker::Unpin for magic_automations::Formula
+impl core::marker::UnsafeUnpin for magic_automations::Formula
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Formula
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Formula
+#[non_exhaustive] pub enum magic_automations::Function
+pub magic_automations::Function::Avg
+pub magic_automations::Function::Count
+pub magic_automations::Function::Last
+pub magic_automations::Function::Max
+pub magic_automations::Function::Min
+pub magic_automations::Function::Sum
+impl core::clone::Clone for magic_automations::Function
+pub fn magic_automations::Function::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::Function
+impl core::cmp::PartialEq for magic_automations::Function
+pub fn magic_automations::Function::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::Function
+pub fn magic_automations::Function::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::Function
+pub fn magic_automations::Function::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::Function
+pub fn magic_automations::Function::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::Function
+impl core::marker::StructuralPartialEq for magic_automations::Function
+impl serde_core::ser::Serialize for magic_automations::Function
+pub fn magic_automations::Function::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::Function
+pub fn magic_automations::Function::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::Function
+impl core::marker::Send for magic_automations::Function
+impl core::marker::Sync for magic_automations::Function
+impl core::marker::Unpin for magic_automations::Function
+impl core::marker::UnsafeUnpin for magic_automations::Function
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Function
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Function
 #[non_exhaustive] pub enum magic_automations::PathError
 pub magic_automations::PathError::Empty
 pub magic_automations::PathError::Empty::path: alloc::string::String
@@ -152,6 +325,196 @@ impl core::marker::Unpin for magic_automations::PathError
 impl core::marker::UnsafeUnpin for magic_automations::PathError
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::PathError
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::PathError
+#[non_exhaustive] pub enum magic_automations::Scope
+pub magic_automations::Scope::All
+pub magic_automations::Scope::Keys(alloc::vec::Vec<alloc::vec::Vec<magic_automations::Value>>)
+impl magic_automations::Scope
+pub fn magic_automations::Scope::keys<I, V>(I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = V>, V: core::convert::Into<magic_automations::Value>
+impl core::clone::Clone for magic_automations::Scope
+pub fn magic_automations::Scope::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::Scope
+pub fn magic_automations::Scope::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::Scope
+pub fn magic_automations::Scope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::Scope
+impl core::marker::Freeze for magic_automations::Scope
+impl core::marker::Send for magic_automations::Scope
+impl core::marker::Sync for magic_automations::Scope
+impl core::marker::Unpin for magic_automations::Scope
+impl core::marker::UnsafeUnpin for magic_automations::Scope
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Scope
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Scope
+#[non_exhaustive] pub enum magic_automations::Value
+pub magic_automations::Value::Bool(bool)
+pub magic_automations::Value::Double(f64)
+pub magic_automations::Value::Int(i64)
+pub magic_automations::Value::Null
+pub magic_automations::Value::String(alloc::string::String)
+pub magic_automations::Value::Timestamp(std::time::SystemTime)
+impl magic_automations::Value
+pub fn magic_automations::Value::is_null(&self) -> bool
+pub fn magic_automations::Value::ty(&self) -> core::option::Option<magic_automations::ValueType>
+impl core::clone::Clone for magic_automations::Value
+pub fn magic_automations::Value::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::Value
+pub fn magic_automations::Value::eq(&self, &Self) -> bool
+impl core::convert::From<&str> for magic_automations::Value
+pub fn magic_automations::Value::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for magic_automations::Value
+pub fn magic_automations::Value::from(alloc::string::String) -> Self
+impl core::convert::From<bool> for magic_automations::Value
+pub fn magic_automations::Value::from(bool) -> Self
+impl core::convert::From<f64> for magic_automations::Value
+pub fn magic_automations::Value::from(f64) -> Self
+impl core::convert::From<i64> for magic_automations::Value
+pub fn magic_automations::Value::from(i64) -> Self
+impl core::convert::From<std::time::SystemTime> for magic_automations::Value
+pub fn magic_automations::Value::from(std::time::SystemTime) -> Self
+impl core::fmt::Debug for magic_automations::Value
+pub fn magic_automations::Value::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::Value
+impl serde_core::ser::Serialize for magic_automations::Value
+pub fn magic_automations::Value::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::Value
+pub fn magic_automations::Value::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::Value
+impl core::marker::Send for magic_automations::Value
+impl core::marker::Sync for magic_automations::Value
+impl core::marker::Unpin for magic_automations::Value
+impl core::marker::UnsafeUnpin for magic_automations::Value
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Value
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Value
+#[non_exhaustive] pub enum magic_automations::ValueType
+pub magic_automations::ValueType::Bool
+pub magic_automations::ValueType::Double
+pub magic_automations::ValueType::Int
+pub magic_automations::ValueType::String
+pub magic_automations::ValueType::Timestamp
+impl magic_automations::ValueType
+pub fn magic_automations::ValueType::of(&magic_automations::FieldType) -> core::option::Option<magic_automations::ValueType>
+impl core::clone::Clone for magic_automations::ValueType
+pub fn magic_automations::ValueType::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::ValueType
+impl core::cmp::PartialEq for magic_automations::ValueType
+pub fn magic_automations::ValueType::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::ValueType
+pub fn magic_automations::ValueType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::ValueType
+pub fn magic_automations::ValueType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::ValueType
+pub fn magic_automations::ValueType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::ValueType
+impl core::marker::StructuralPartialEq for magic_automations::ValueType
+impl serde_core::ser::Serialize for magic_automations::ValueType
+pub fn magic_automations::ValueType::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::ValueType
+pub fn magic_automations::ValueType::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::ValueType
+impl core::marker::Send for magic_automations::ValueType
+impl core::marker::Sync for magic_automations::ValueType
+impl core::marker::Unpin for magic_automations::ValueType
+impl core::marker::UnsafeUnpin for magic_automations::ValueType
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::ValueType
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::ValueType
+#[non_exhaustive] pub enum magic_automations::Window
+pub magic_automations::Window::Days(u32)
+pub magic_automations::Window::Hours(u32)
+pub magic_automations::Window::SameWeekday(u32)
+impl magic_automations::Window
+pub fn magic_automations::Window::count(self) -> u32
+impl core::clone::Clone for magic_automations::Window
+pub fn magic_automations::Window::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::Window
+impl core::cmp::PartialEq for magic_automations::Window
+pub fn magic_automations::Window::eq(&self, &Self) -> bool
+impl core::convert::From<magic_automations::Window> for alloc::string::String
+pub fn alloc::string::String::from(magic_automations::Window) -> Self
+impl core::convert::TryFrom<alloc::string::String> for magic_automations::Window
+pub type magic_automations::Window::Error = magic_automations::WindowError
+pub fn magic_automations::Window::try_from(alloc::string::String) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Debug for magic_automations::Window
+pub fn magic_automations::Window::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::Window
+pub fn magic_automations::Window::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::Window
+pub fn magic_automations::Window::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::Window
+impl core::marker::StructuralPartialEq for magic_automations::Window
+impl core::str::traits::FromStr for magic_automations::Window
+pub type magic_automations::Window::Err = magic_automations::WindowError
+pub fn magic_automations::Window::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for magic_automations::Window
+pub fn magic_automations::Window::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::Window
+pub fn magic_automations::Window::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::Window
+impl core::marker::Send for magic_automations::Window
+impl core::marker::Sync for magic_automations::Window
+impl core::marker::Unpin for magic_automations::Window
+impl core::marker::UnsafeUnpin for magic_automations::Window
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Window
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Window
+pub struct magic_automations::Aggregation
+impl magic_automations::Aggregation
+pub fn magic_automations::Aggregation::avg(&str, &str) -> Self
+pub fn magic_automations::Aggregation::by(self, &str) -> Self
+pub fn magic_automations::Aggregation::condition(&self) -> core::option::Option<&str>
+pub fn magic_automations::Aggregation::count(&str) -> Self
+pub fn magic_automations::Aggregation::field(&self) -> core::option::Option<&str>
+pub fn magic_automations::Aggregation::filter(self, &str) -> Self
+pub fn magic_automations::Aggregation::function(&self) -> magic_automations::Function
+pub fn magic_automations::Aggregation::last(&str, &str) -> Self
+pub fn magic_automations::Aggregation::list(&self) -> &str
+pub fn magic_automations::Aggregation::max(&str, &str) -> Self
+pub fn magic_automations::Aggregation::min(&str, &str) -> Self
+pub fn magic_automations::Aggregation::sum(&str, &str) -> Self
+pub fn magic_automations::Aggregation::time(&self) -> core::option::Option<&str>
+pub fn magic_automations::Aggregation::window(&self) -> core::option::Option<magic_automations::Window>
+pub fn magic_automations::Aggregation::within(self, magic_automations::Window) -> Self
+impl core::clone::Clone for magic_automations::Aggregation
+pub fn magic_automations::Aggregation::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::Aggregation
+impl core::cmp::PartialEq for magic_automations::Aggregation
+pub fn magic_automations::Aggregation::eq(&self, &Self) -> bool
+impl core::convert::From<magic_automations::Aggregation> for magic_automations::Formula
+pub fn magic_automations::Formula::from(magic_automations::Aggregation) -> Self
+impl core::fmt::Debug for magic_automations::Aggregation
+pub fn magic_automations::Aggregation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::Aggregation
+pub fn magic_automations::Aggregation::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for magic_automations::Aggregation
+impl serde_core::ser::Serialize for magic_automations::Aggregation
+pub fn magic_automations::Aggregation::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::Aggregation
+pub fn magic_automations::Aggregation::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::Aggregation
+impl core::marker::Send for magic_automations::Aggregation
+impl core::marker::Sync for magic_automations::Aggregation
+impl core::marker::Unpin for magic_automations::Aggregation
+impl core::marker::UnsafeUnpin for magic_automations::Aggregation
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Aggregation
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Aggregation
+pub struct magic_automations::At
+impl magic_automations::At
+pub fn magic_automations::At::in_time_zone(self, &str) -> core::result::Result<Self, magic_automations::TimeZoneError>
+pub fn magic_automations::At::new(std::time::SystemTime) -> Self
+pub fn magic_automations::At::now(&self) -> std::time::SystemTime
+pub fn magic_automations::At::time_zone(&self) -> &str
+impl core::clone::Clone for magic_automations::At
+pub fn magic_automations::At::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::At
+impl core::cmp::PartialEq for magic_automations::At
+pub fn magic_automations::At::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::At
+pub fn magic_automations::At::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::At
+impl core::marker::Freeze for magic_automations::At
+impl core::marker::Send for magic_automations::At
+impl core::marker::Sync for magic_automations::At
+impl core::marker::Unpin for magic_automations::At
+impl core::marker::UnsafeUnpin for magic_automations::At
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::At
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::At
 pub struct magic_automations::Catalog
 impl magic_automations::Catalog
 pub async fn magic_automations::Catalog::introspect(&sqlx_postgres::PgPool, &str) -> core::result::Result<magic_automations::Catalog, magic_automations::Error>
@@ -160,6 +523,7 @@ impl magic_automations::Catalog
 pub fn magic_automations::Catalog::lint(&self, &dyn magic_automations::Conventions) -> magic_automations::Report
 impl magic_automations::Catalog
 pub fn magic_automations::Catalog::resolve(&self, &str, &str) -> core::result::Result<magic_automations::Fact<'_>, magic_automations::PathError>
+pub fn magic_automations::Catalog::walk(&self, &str, &str) -> core::result::Result<magic_automations::Walk<'_>, magic_automations::PathError>
 impl magic_automations::Catalog
 pub fn magic_automations::Catalog::role(&self) -> &str
 pub fn magic_automations::Catalog::subject(&self, &str) -> core::option::Option<&magic_automations::Subject>
@@ -180,6 +544,27 @@ impl core::marker::Unpin for magic_automations::Catalog
 impl core::marker::UnsafeUnpin for magic_automations::Catalog
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Catalog
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Catalog
+pub struct magic_automations::ExpressionError
+impl magic_automations::ExpressionError
+pub fn magic_automations::ExpressionError::cause(&self) -> &magic_automations::Cause
+pub fn magic_automations::ExpressionError::position(&self) -> magic_automations::Position
+impl core::clone::Clone for magic_automations::ExpressionError
+pub fn magic_automations::ExpressionError::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::ExpressionError
+pub fn magic_automations::ExpressionError::eq(&self, &Self) -> bool
+impl core::error::Error for magic_automations::ExpressionError
+impl core::fmt::Debug for magic_automations::ExpressionError
+pub fn magic_automations::ExpressionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::ExpressionError
+pub fn magic_automations::ExpressionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::ExpressionError
+impl core::marker::Freeze for magic_automations::ExpressionError
+impl core::marker::Send for magic_automations::ExpressionError
+impl core::marker::Sync for magic_automations::ExpressionError
+impl core::marker::Unpin for magic_automations::ExpressionError
+impl core::marker::UnsafeUnpin for magic_automations::ExpressionError
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::ExpressionError
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::ExpressionError
 pub struct magic_automations::Fact<'a>
 impl<'a> magic_automations::Fact<'a>
 pub fn magic_automations::Fact<'a>::field(&self) -> &'a magic_automations::Field
@@ -203,6 +588,25 @@ impl<'a> core::marker::Unpin for magic_automations::Fact<'a>
 impl<'a> core::marker::UnsafeUnpin for magic_automations::Fact<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for magic_automations::Fact<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for magic_automations::Fact<'a>
+pub struct magic_automations::Facts
+impl magic_automations::Facts
+pub fn magic_automations::Facts::catalog(&self) -> &magic_automations::Catalog
+pub fn magic_automations::Facts::define(&mut self, &str, &str, magic_automations::Formula) -> core::result::Result<(), magic_automations::DefinitionError>
+pub fn magic_automations::Facts::defined(&self, &str, &str) -> core::option::Option<magic_automations::ValueType>
+pub fn magic_automations::Facts::new(magic_automations::Catalog) -> Self
+pub fn magic_automations::Facts::register_fact<F>(&mut self, &str, &str, magic_automations::ValueType, &[&str], F) -> core::result::Result<(), magic_automations::DefinitionError> where F: core::ops::function::Fn(&[magic_automations::Value]) -> magic_automations::Value + core::marker::Send + core::marker::Sync + 'static
+impl magic_automations::Facts
+pub fn magic_automations::Facts::check(&self, &str, &str) -> core::result::Result<(), magic_automations::ExpressionError>
+pub fn magic_automations::Facts::query(&self, &str) -> core::result::Result<magic_automations::Query<'_>, magic_automations::PathError>
+impl core::fmt::Debug for magic_automations::Facts
+pub fn magic_automations::Facts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for magic_automations::Facts
+impl core::marker::Send for magic_automations::Facts
+impl core::marker::Sync for magic_automations::Facts
+impl core::marker::Unpin for magic_automations::Facts
+impl core::marker::UnsafeUnpin for magic_automations::Facts
+impl !core::panic::unwind_safe::RefUnwindSafe for magic_automations::Facts
+impl !core::panic::unwind_safe::UnwindSafe for magic_automations::Facts
 pub struct magic_automations::Field
 impl magic_automations::Field
 pub fn magic_automations::Field::description(&self) -> core::option::Option<&str>
@@ -224,6 +628,51 @@ impl core::marker::Unpin for magic_automations::Field
 impl core::marker::UnsafeUnpin for magic_automations::Field
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Field
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Field
+pub struct magic_automations::Position
+impl magic_automations::Position
+pub fn magic_automations::Position::column(&self) -> usize
+pub fn magic_automations::Position::line(&self) -> usize
+pub fn magic_automations::Position::offset(&self) -> usize
+impl core::clone::Clone for magic_automations::Position
+pub fn magic_automations::Position::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::Position
+impl core::cmp::PartialEq for magic_automations::Position
+pub fn magic_automations::Position::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::Position
+pub fn magic_automations::Position::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::Position
+pub fn magic_automations::Position::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::Position
+pub fn magic_automations::Position::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::Position
+impl core::marker::StructuralPartialEq for magic_automations::Position
+impl core::marker::Freeze for magic_automations::Position
+impl core::marker::Send for magic_automations::Position
+impl core::marker::Sync for magic_automations::Position
+impl core::marker::Unpin for magic_automations::Position
+impl core::marker::UnsafeUnpin for magic_automations::Position
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Position
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Position
+pub struct magic_automations::Query<'f>
+impl<'f> magic_automations::Query<'f>
+pub async fn magic_automations::Query<'f>::fetch<'c, E>(&self, E, &magic_automations::Scope, &magic_automations::At) -> core::result::Result<alloc::vec::Vec<magic_automations::Row>, magic_automations::Error> where E: sqlx_postgres::PgExecutor<'c>
+pub fn magic_automations::Query<'f>::filter(self, &str) -> core::result::Result<Self, magic_automations::ExpressionError>
+pub fn magic_automations::Query<'f>::in_database(&self) -> alloc::vec::Vec<&str>
+pub fn magic_automations::Query<'f>::in_memory(&self) -> alloc::vec::Vec<&str>
+pub fn magic_automations::Query<'f>::root(&self) -> &'f magic_automations::Subject
+pub fn magic_automations::Query<'f>::select(self, &str) -> core::result::Result<Self, magic_automations::ExpressionError>
+pub fn magic_automations::Query<'f>::statement(&self, &magic_automations::Scope, &magic_automations::At) -> core::result::Result<magic_automations::Statement, magic_automations::Error>
+impl<'f> core::clone::Clone for magic_automations::Query<'f>
+pub fn magic_automations::Query<'f>::clone(&self) -> Self
+impl<'f> core::fmt::Debug for magic_automations::Query<'f>
+pub fn magic_automations::Query<'f>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'f> core::marker::Freeze for magic_automations::Query<'f>
+impl<'f> core::marker::Send for magic_automations::Query<'f>
+impl<'f> core::marker::Sync for magic_automations::Query<'f>
+impl<'f> core::marker::Unpin for magic_automations::Query<'f>
+impl<'f> core::marker::UnsafeUnpin for magic_automations::Query<'f>
+impl<'f> !core::panic::unwind_safe::RefUnwindSafe for magic_automations::Query<'f>
+impl<'f> !core::panic::unwind_safe::UnwindSafe for magic_automations::Query<'f>
 pub struct magic_automations::Relation
 impl magic_automations::Relation
 pub fn magic_automations::Relation::cardinality(&self) -> magic_automations::Cardinality
@@ -272,6 +721,46 @@ impl core::marker::Unpin for magic_automations::Report
 impl core::marker::UnsafeUnpin for magic_automations::Report
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Report
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Report
+pub struct magic_automations::Row
+impl magic_automations::Row
+pub fn magic_automations::Row::error(&self) -> core::option::Option<&str>
+pub fn magic_automations::Row::fact(&self, &str) -> core::option::Option<&magic_automations::Value>
+pub fn magic_automations::Row::facts(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, magic_automations::Value>
+pub fn magic_automations::Row::fault(&self, &str) -> core::option::Option<&str>
+pub fn magic_automations::Row::holds(&self) -> bool
+pub fn magic_automations::Row::key(&self) -> &[magic_automations::Value]
+impl core::clone::Clone for magic_automations::Row
+pub fn magic_automations::Row::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::Row
+pub fn magic_automations::Row::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::Row
+pub fn magic_automations::Row::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::Row
+impl core::marker::Freeze for magic_automations::Row
+impl core::marker::Send for magic_automations::Row
+impl core::marker::Sync for magic_automations::Row
+impl core::marker::Unpin for magic_automations::Row
+impl core::marker::UnsafeUnpin for magic_automations::Row
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Row
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Row
+pub struct magic_automations::Statement
+impl magic_automations::Statement
+pub fn magic_automations::Statement::parameters(&self) -> usize
+pub fn magic_automations::Statement::sql(&self) -> &str
+impl core::clone::Clone for magic_automations::Statement
+pub fn magic_automations::Statement::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::Statement
+pub fn magic_automations::Statement::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::Statement
+pub fn magic_automations::Statement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::Statement
+impl core::marker::Freeze for magic_automations::Statement
+impl core::marker::Send for magic_automations::Statement
+impl core::marker::Sync for magic_automations::Statement
+impl core::marker::Unpin for magic_automations::Statement
+impl core::marker::UnsafeUnpin for magic_automations::Statement
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Statement
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Statement
 pub struct magic_automations::Subject
 impl magic_automations::Subject
 pub fn magic_automations::Subject::description(&self) -> core::option::Option<&str>
@@ -319,6 +808,25 @@ impl core::marker::Unpin for magic_automations::Table
 impl core::marker::UnsafeUnpin for magic_automations::Table
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Table
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Table
+pub struct magic_automations::TimeZoneError(_)
+impl core::clone::Clone for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::TimeZoneError
+impl core::cmp::PartialEq for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::eq(&self, &Self) -> bool
+impl core::error::Error for magic_automations::TimeZoneError
+impl core::fmt::Debug for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::TimeZoneError
+pub fn magic_automations::TimeZoneError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::TimeZoneError
+impl core::marker::Freeze for magic_automations::TimeZoneError
+impl core::marker::Send for magic_automations::TimeZoneError
+impl core::marker::Sync for magic_automations::TimeZoneError
+impl core::marker::Unpin for magic_automations::TimeZoneError
+impl core::marker::UnsafeUnpin for magic_automations::TimeZoneError
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::TimeZoneError
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::TimeZoneError
 pub struct magic_automations::Trigger
 impl magic_automations::Trigger
 pub fn magic_automations::Trigger::function(&self) -> &str
@@ -339,6 +847,47 @@ impl core::marker::Unpin for magic_automations::Trigger
 impl core::marker::UnsafeUnpin for magic_automations::Trigger
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Trigger
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Trigger
+pub struct magic_automations::Walk<'a>
+impl<'a> magic_automations::Walk<'a>
+pub fn magic_automations::Walk<'a>::hops(&self) -> &[&'a magic_automations::Relation]
+pub fn magic_automations::Walk<'a>::is_many(&self) -> bool
+pub fn magic_automations::Walk<'a>::path(&self) -> &str
+pub fn magic_automations::Walk<'a>::root(&self) -> &'a magic_automations::Subject
+pub fn magic_automations::Walk<'a>::subject(&self) -> &'a magic_automations::Subject
+impl<'a> core::clone::Clone for magic_automations::Walk<'a>
+pub fn magic_automations::Walk<'a>::clone(&self) -> Self
+impl<'a> core::cmp::Eq for magic_automations::Walk<'a>
+impl<'a> core::cmp::PartialEq for magic_automations::Walk<'a>
+pub fn magic_automations::Walk<'a>::eq(&self, &Self) -> bool
+impl<'a> core::fmt::Debug for magic_automations::Walk<'a>
+pub fn magic_automations::Walk<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::StructuralPartialEq for magic_automations::Walk<'a>
+impl<'a> core::marker::Freeze for magic_automations::Walk<'a>
+impl<'a> core::marker::Send for magic_automations::Walk<'a>
+impl<'a> core::marker::Sync for magic_automations::Walk<'a>
+impl<'a> core::marker::Unpin for magic_automations::Walk<'a>
+impl<'a> core::marker::UnsafeUnpin for magic_automations::Walk<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for magic_automations::Walk<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for magic_automations::Walk<'a>
+pub struct magic_automations::WindowError(_)
+impl core::clone::Clone for magic_automations::WindowError
+pub fn magic_automations::WindowError::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::WindowError
+impl core::cmp::PartialEq for magic_automations::WindowError
+pub fn magic_automations::WindowError::eq(&self, &Self) -> bool
+impl core::error::Error for magic_automations::WindowError
+impl core::fmt::Debug for magic_automations::WindowError
+pub fn magic_automations::WindowError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::WindowError
+pub fn magic_automations::WindowError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::WindowError
+impl core::marker::Freeze for magic_automations::WindowError
+impl core::marker::Send for magic_automations::WindowError
+impl core::marker::Sync for magic_automations::WindowError
+impl core::marker::Unpin for magic_automations::WindowError
+impl core::marker::UnsafeUnpin for magic_automations::WindowError
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::WindowError
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::WindowError
 pub trait magic_automations::Conventions
 pub fn magic_automations::Conventions::emits(&self, &magic_automations::Table) -> bool
 pub fn magic_automations::Conventions::is_audited(&self, &magic_automations::Table) -> bool
