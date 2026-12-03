@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Sets the version of a release in Cargo.toml, brings the lockfile along, and
-# dates the changelog's unreleased entry. In the working tree only: the
-# release commits it once crates.io took the release.
+# Sets the version of a release in Cargo.toml and vue/package.json, brings
+# the lockfile along, and dates the changelog's unreleased entry. In the
+# working tree only: the release commits it once crates.io and npm took the
+# release.
 #
 #   scripts/set-version.sh <version> <date>
 set -euo pipefail
@@ -11,6 +12,13 @@ version=${1:?the version to release}
 date=${2:?the date of the release, YYYY-MM-DD}
 
 sed -i "/^\[package\]/,/^\[/s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
+node -e '
+  const fs = require("fs");
+  const file = "vue/package.json";
+  const json = JSON.parse(fs.readFileSync(file, "utf8"));
+  json.version = process.argv[1];
+  fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
+' "$version"
 cargo update --workspace
 
 # The entry being released: one already dated for this version, or an

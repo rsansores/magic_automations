@@ -9,13 +9,17 @@ use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-/// One entry of the log.
-#[derive(Debug, Clone, PartialEq)]
+/// One entry of the log. Serialized for a front end, its moment in RFC
+/// 3339 and the row's key as the JSON of its values.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct LogEntry {
     /// Its id: a run's entries are in the order of their ids.
     pub id: i64,
     /// When.
+    #[serde(with = "moment")]
+    #[cfg_attr(test, ts(type = "string"))]
     pub at: SystemTime,
     /// The run it belongs to: a job's entries belong to the run that fired it.
     pub run: RunId,
@@ -25,6 +29,8 @@ pub struct LogEntry {
     pub version: i32,
     /// The row it is about, by its primary key; none for what is about the
     /// whole run.
+    #[serde(serialize_with = "plain::optional_key")]
+    #[cfg_attr(test, ts(type = "Array<unknown> | null"))]
     pub key: Option<Vec<Value>>,
     /// What happened.
     pub entry: Entry,
@@ -76,6 +82,7 @@ impl std::str::FromStr for LogCursor {
 
 /// What happened, in a run or to a job of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Entry {
@@ -91,6 +98,7 @@ pub enum Entry {
         holds: bool,
         /// The facts read, by path: those the condition reads and those
         /// the actions use.
+        #[cfg_attr(test, ts(type = "Record<string, unknown>"))]
         facts: BTreeMap<String, serde_json::Value>,
         /// Why it could not be evaluated, when it could not: it did not
         /// hold.
@@ -150,6 +158,7 @@ pub enum Entry {
         job: JobId,
         /// When it goes.
         #[serde(with = "moment")]
+        #[cfg_attr(test, ts(type = "string"))]
         until: SystemTime,
     },
     /// What became of a job.
@@ -176,6 +185,7 @@ pub enum Entry {
 
 /// What set a run off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "trigger", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Cause {
@@ -191,6 +201,7 @@ pub enum Cause {
     Sweep {
         /// The moment.
         #[serde(with = "moment")]
+        #[cfg_attr(test, ts(type = "string"))]
         tick: SystemTime,
     },
     /// A request.
@@ -205,6 +216,7 @@ pub enum Cause {
 
 /// A guard that held a row back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "name", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Guard {
@@ -212,6 +224,7 @@ pub enum Guard {
     Cooldown {
         /// When the row may fire again.
         #[serde(with = "moment")]
+        #[cfg_attr(test, ts(type = "string"))]
         until: SystemTime,
     },
     /// The rule fired its most in the last hour: a row a sweep holds back
@@ -233,6 +246,7 @@ impl Guard {
 
 /// What became of a job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Outcome {
@@ -240,6 +254,7 @@ pub enum Outcome {
     Done {
         /// What the application answered, if anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
         result: Option<serde_json::Value>,
         /// What the AI cost, for an `ask`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +266,7 @@ pub enum Outcome {
         attempt: i32,
         /// When it runs again.
         #[serde(with = "moment")]
+        #[cfg_attr(test, ts(type = "string"))]
         at: SystemTime,
         /// Why it failed.
         reason: String,
@@ -270,6 +286,7 @@ pub enum Outcome {
     Asked {
         /// Until when.
         #[serde(with = "moment")]
+        #[cfg_attr(test, ts(type = "string"))]
         until: SystemTime,
     },
     /// The approval was given: what it approves runs.
@@ -292,6 +309,7 @@ pub enum Outcome {
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum RunOutcome {
@@ -317,6 +335,34 @@ pub enum RunOutcome {
         /// Why.
         reason: String,
     },
+}
+
+/// Values written as the log keeps them, for a front end: `#[serde(serialize_with = …)]`.
+pub(crate) mod plain {
+    use crate::Value;
+    use serde::Serializer;
+    use std::collections::BTreeMap;
+
+    pub(crate) fn key<S: Serializer>(key: &[Value], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(key.iter().map(super::json))
+    }
+
+    pub(crate) fn optional_key<S: Serializer>(
+        key: &Option<Vec<Value>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match key {
+            Some(key) => s.serialize_some(&key.iter().map(super::json).collect::<Vec<_>>()),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub(crate) fn facts<S: Serializer>(
+        facts: &BTreeMap<String, Value>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_map(facts.iter().map(|(path, value)| (path, super::json(value))))
+    }
 }
 
 /// A fact as the log keeps it: JSON, a moment in RFC 3339.

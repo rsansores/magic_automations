@@ -2,14 +2,19 @@
 //! over a period, its guards applied, and nothing done — no job, no log,
 //! no AI asked.
 
+use super::log::{key_text, plain};
 use super::run::held;
-use super::{log::key_text, time, Engine, Error, Rule, RuleId, Trigger};
+use super::{time, Engine, Error, Rule, RuleId, Trigger};
 use crate::{Scope, Value};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
-/// What a rule would have done over a period.
-#[derive(Debug, Clone, PartialEq)]
+/// What a rule would have done over a period. Serialized for a front end,
+/// each moment in RFC 3339 and each row's key and facts as the JSON of
+/// their values.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Backtest {
     /// The rule.
@@ -33,14 +38,21 @@ pub struct Backtest {
 }
 
 /// A row a rule would have fired for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Firing {
     /// When.
+    #[serde(with = "crate::value::rfc3339")]
+    #[cfg_attr(test, ts(type = "string"))]
     pub at: SystemTime,
     /// The row, by its primary key.
+    #[serde(serialize_with = "plain::key")]
+    #[cfg_attr(test, ts(type = "Array<unknown>"))]
     pub key: Vec<Value>,
     /// The facts the rule read of it then.
+    #[serde(serialize_with = "plain::facts")]
+    #[cfg_attr(test, ts(type = "Record<string, unknown>"))]
     pub facts: BTreeMap<String, Value>,
 }
 

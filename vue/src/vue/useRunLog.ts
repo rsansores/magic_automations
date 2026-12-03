@@ -1,0 +1,99 @@
+// One run's log, as a page tells it: what set it off, each row it decided
+// and what became of its jobs, each said as a sentence. The host reads the
+// entries (`Engine::log` of the run) through its own handler.
+
+import { computed, toValue, type MaybeRefOrGetter } from 'vue'
+import type { Cause, Entry, Guard, LogEntry, Outcome, RunOutcome } from '../core/contract/types.js'
+import { moment } from '../core/format.js'
+import { runOf, type AiView } from '../core/log.js'
+import { parseMoment } from '../core/time.js'
+import { useSpeech, type Speech } from './i18n.js'
+
+export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefined>, options: Speech = {}) {
+  const { t, locale } = useSpeech(options)
+  const run = computed(() => runOf(toValue(entries) ?? []))
+
+  const when = (at: string) => {
+    const ms = parseMoment(at)
+    return ms == null || !Number.isFinite(ms) ? at : moment(ms, locale.value)
+  }
+  const percent = (n: number) =>
+    new Intl.NumberFormat(locale.value, { style: 'percent', maximumFractionDigits: 1 }).format(n)
+
+  const sayCause = (cause: Cause): string => {
+    switch (cause.trigger) {
+      case 'event':
+        return t('log.cause.event', { type: cause.type, id: cause.id })
+      case 'sweep':
+        return t('log.cause.sweep', { tick: when(cause.tick) })
+      case 'manual':
+        return cause.by ? t('log.cause.manual', { by: cause.by }) : t('log.cause.manual.anonymous')
+    }
+  }
+  const sayGuard = (guard: Guard): string =>
+    guard.name === 'cooldown'
+      ? t('log.held.cooldown', { until: when(guard.until) })
+      : t('log.held.max_per_hour', { most: guard.most })
+  const sayAi = (ai: AiView): string =>
+    t('log.asked', {
+      answer: t(ai.answer ? 'log.asked.yes' : 'log.asked.no'),
+      confidence: percent(ai.confidence),
+      threshold: percent(ai.threshold),
+    })
+  const sayOutcome = (outcome: Outcome): string => {
+    switch (outcome.outcome) {
+      case 'retrying':
+        return t('log.outcome.retrying', {
+          attempt: outcome.attempt,
+          reason: outcome.reason,
+          at: when(outcome.at),
+        })
+      case 'dead':
+      case 'cancelled':
+        return t(`log.outcome.${outcome.outcome}`, { reason: outcome.reason })
+      case 'asked':
+        return t('log.outcome.asked', { until: when(outcome.until) })
+      case 'approved':
+      case 'rejected':
+        return t(`log.outcome.${outcome.outcome}`, { by: outcome.by })
+      default:
+        return t(`log.outcome.${outcome.outcome}`)
+    }
+  }
+  const sayFinished = (outcome: RunOutcome | null): string =>
+    outcome == null
+      ? t('log.running')
+      : outcome.outcome === 'failed'
+        ? t('log.finished.failed', { reason: outcome.reason })
+        : t(`log.finished.${outcome.outcome}`)
+  /** An entry about no row nor the run's start or end, said. */
+  const sayEntry = (entry: Entry): string => {
+    switch (entry.kind) {
+      case 'held':
+        return sayGuard(entry.guard)
+      case 'ask_failed':
+        return t('log.ask_failed', { reason: entry.reason })
+      case 'action':
+        return sayOutcome(entry.outcome)
+      default:
+        return t(`log.${entry.kind}`)
+    }
+  }
+  /** A row's key, as one text: its values, by commas. */
+  const sayKey = (key: unknown[]) =>
+    key.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ')
+  /** What the AI cost the run, in the currency the host bills it in. */
+  const cost = computed(() =>
+    run.value && run.value.cost.amount > 0
+      ? t('log.cost', {
+          amount: new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 3 }).format(
+            run.value.cost.amount,
+          ),
+        })
+      : null,
+  )
+
+  return { run, cost, when, sayCause, sayGuard, sayAi, sayOutcome, sayFinished, sayEntry, sayKey, t, locale }
+}
+
+export type RunLog = ReturnType<typeof useRunLog>

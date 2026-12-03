@@ -13,7 +13,7 @@ repository = "https://github.com/rsansores/magic_automations"
 authors = ["Ricardo Sansores <ricardo@ssf.mx>"]
 readme = "README.md"
 documentation = "https://docs.rs/magic_automations"
-exclude = [".github/", "scripts/", "deny.toml"]
+exclude = [".github/", "scripts/", "deny.toml", "vue/"]
 
 [features]
 # `Serialize` and `Deserialize` for what is stored as data: formulas,
@@ -47,6 +47,8 @@ futures-core = "0.3"
 # Events emitted through a real outbox and relay, for the JetStream trigger's
 # tests.
 magic_events = "0.2"
+# The Vue package's types, generated from the crate's (`src/contract_tests.rs`).
+ts-rs = { version = "12", features = ["no-serde-warnings"] }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.1 — unreleased
+
+The Vue package, `magic_automations_vue`, released with the crate at its
+version from now on, and what it reads: answers of the engine and a
+listing of the facts, serialized. Additive: nothing in the API changed or
+went, and what the catalogue reads and the linter finds is unchanged.
+
+- **`magic_automations_vue`** (`vue/`, on npm): the editor of rules for
+  Vue 3 — the list of an owner's rules; a rule edited step by step, when,
+  only if, ask the AI, do this, limits, what runs after an action nested
+  inside it, each step's pickers filled from the facts and the host's
+  events, operations, documents, audiences and templates; the sentence a
+  rule reads as; its backtest; one run's log; the facts. Views without a
+  look of their own over composables and a framework-free core
+  (`magic_automations_vue/core`), every word a message a host rewords. Its
+  types are generated from the crate's, and its fixtures are what the
+  crate serializes (`src/engine/contract_tests.rs`).
+- **`Facts::listing`** answers a `Listing`: every subject (`ListedSubject`),
+  whether a rule can be about it, its facts (`ListedFact`: a field, a
+  calculated or a registered fact, `FactKind`; its CEL type, a field's type
+  and an enum's values) and its relations (`ListedRelation`), serialized.
+- **Serialized for a front end** (`Serialize`, whatever the features):
+  `engine::Rule`, `engine::Version`, `engine::LogEntry`, `engine::Backtest`
+  and `engine::Firing`, each moment in RFC 3339 and each row's key and facts
+  as the JSON of their values, as the log keeps them; and
+  `engine::Invalid`, as `{"part": …, "reason": …}`.
+- **`ValueType`** is `Serialize` and `Deserialize` whatever the features,
+  where it was with `serde` alone.
+
 ## 0.3.0 — 2026-12-03
 
 The engine, in the new module `engine`: rules kept as data, run on

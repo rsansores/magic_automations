@@ -1,0 +1,637 @@
+//! What the Vue package (`vue/`) reads is what the crate serializes: its
+//! types are generated here from the crate's own, and its fixtures are the
+//! JSON of known values, checked by the package's type-check against those
+//! types and read by its tests. A change on either side shows on the other.
+//! `UPDATE_CONTRACT=1` writes them anew.
+
+use super::check::{check, Invalid};
+use super::*;
+use crate::catalog::tests::sample;
+use crate::{Aggregation, FactKind, Facts, Formula, ListedFact, ListedRelation, ListedSubject};
+use crate::{Listing, Value, ValueType, Window};
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+use ts_rs::TS;
+
+/// Holds `text` against `vue/src/core/contract/<file>`, the copy the package
+/// builds and tests against; `UPDATE_CONTRACT=1` writes it.
+fn matches_contract(file: &str, text: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("vue/src/core/contract")
+        .join(file);
+    if std::env::var_os("UPDATE_CONTRACT").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+    }
+    let written = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        written == text,
+        "{file} is not what the crate serializes: UPDATE_CONTRACT=1 rewrites it"
+    );
+}
+
+/// Tuesday, 1 December 2026, 09:00 UTC, and a moment `minutes` after it.
+fn at(minutes: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_115_600 + minutes * 60)
+}
+
+/// The sample catalogue, with a calculated fact and a registered one on
+/// its customers.
+fn facts() -> Facts {
+    let mut facts = Facts::new(sample());
+    facts
+        .define(
+            "customers",
+            "orders_30d",
+            Formula::from(
+                Aggregation::count("orders_by_customer")
+                    .within(Window::Days(30))
+                    .by("placed_at"),
+            ),
+        )
+        .unwrap();
+    facts
+        .register_fact(
+            "customers",
+            "initials",
+            ValueType::String,
+            &["name"],
+            |_| Value::Null,
+        )
+        .unwrap();
+    facts
+}
+
+/// A sweep, an event rule that asks the AI, and a rule run only when
+/// asked: between them, every trigger, guard and action.
+fn definitions() -> Vec<(&'static str, Definition)> {
+    let lapsed = Definition::new(
+        "customers",
+        Trigger::Sweep {
+            schedule: "daily 09:00".parse().unwrap(),
+        },
+    )
+    .condition(r#"vip == true && district.name in ["North", "South"] && orders_30d == 0"#)
+    .guards(
+        Guards::default()
+            .cooldown(Interval::days(7))
+            .max_per_run(500)
+            .quiet_hours(QuietHours {
+                from: "21:00".parse().unwrap(),
+                to: "08:00".parse().unwrap(),
+            }),
+    )
+    .action(Action::Document {
+        kind: "statement".into(),
+        then: vec![Action::Send {
+            channel: Channel::Email,
+            to: "accounts@example.com".into(),
+            content: Content::Text {
+                subject: Some("{{name}}'s statement".into()),
+                text: "{{name}} has not ordered in 30 days: {{document.url}}".into(),
+            },
+        }],
+    })
+    .action(Action::FollowUp {
+        after: Interval::days(3),
+        recheck: Some("orders_30d == 0".into()),
+        then: vec![Action::Notify {
+            audience: "sales".into(),
+            title: "{{name}} still has not ordered".into(),
+            body: "{{name}}, of {{district.name}}, has not ordered in 33 days.".into(),
+        }],
+    })
+    .time_zone("America/Mexico_City");
+
+    let doubtful = Definition::new(
+        "orders",
+        Trigger::Event {
+            types: vec!["order.placed.v1".into()],
+            key: EventKey::Body("/order_id".into()),
+        },
+    )
+    .condition(r#"total > 1000.0 && status == "open""#)
+    .ask(
+        AiCondition::new(
+            "Does an order of {{total}} look like a mistake?",
+            ["total", "customer.name"],
+            0.8,
+        )
+        .extract(["reason"]),
+    )
+    .guards(Guards::default().max_per_hour(20))
+    .action(Action::Approval {
+        audience: "managers".into(),
+        title: "Hold order {{id}}?".into(),
+        message: "The AI says: {{ai.reason}}".into(),
+        expires: Interval::hours(24),
+        then: vec![Action::Execute {
+            operation: "hold_order".into(),
+            input: serde_json::json!({ "order": "{{id}}", "note": "{{ai.reason}}" }),
+        }],
+    })
+    .action(Action::Ask {
+        question: "Write one line to {{customer.name}} about their order.".into(),
+        facts: vec!["customer.name".into(), "total".into()],
+        then: vec![Action::Send {
+            channel: Channel::WhatsApp,
+            to: "+5215512345678".into(),
+            content: Content::Template {
+                name: "order_note".into(),
+                language: Some("en".into()),
+                variables: vec![Variable::new("1", "{{ai.answer}}")],
+            },
+        }],
+    });
+
+    let welcome = Definition::new("customers", Trigger::Manual).action(Action::Send {
+        channel: Channel::Chat,
+        to: "sales".into(),
+        content: Content::Text {
+            subject: None,
+            text: "Say hello to {{name}}.".into(),
+        },
+    });
+
+    vec![
+        ("Lapsed VIP customers", lapsed),
+        ("Big orders the AI doubts", doubtful),
+        ("Welcome", welcome),
+    ]
+}
+
+fn rules() -> Vec<Rule> {
+    definitions()
+        .into_iter()
+        .zip(1..)
+        .map(|((name, definition), id)| Rule {
+            id: RuleId(id),
+            owner: "acme".into(),
+            name: name.into(),
+            version: if id == 1 { 3 } else { 1 },
+            definition,
+            active: id != 3,
+            halted: id == 2,
+            created_at: at(0),
+        })
+        .collect()
+}
+
+fn versions() -> Vec<Version> {
+    let rule = &rules()[0];
+    let mut first = rule.definition.clone();
+    first.guards = Guards::default();
+    let mut second = rule.definition.clone();
+    second.guards.quiet_hours = None;
+    [
+        (1, first, None),
+        (2, second, Some("ann")),
+        (3, rule.definition.clone(), Some("bob")),
+    ]
+    .into_iter()
+    .map(|(version, definition, by)| Version {
+        rule: rule.id,
+        version,
+        definition,
+        created_by: by.map(str::to_owned),
+        created_at: at(version as u64 * 60),
+    })
+    .collect()
+}
+
+/// One sweep of the first rule: one customer fires, one is held back by
+/// the cooldown, one does not meet the condition; then what became of the
+/// firing's jobs.
+fn log() -> Vec<LogEntry> {
+    let facts = |vip: bool, orders: i64| {
+        BTreeMap::from([
+            ("district.name".to_owned(), "North".into()),
+            ("name".to_owned(), "Ann".into()),
+            ("orders_30d".to_owned(), orders.into()),
+            ("vip".to_owned(), vip.into()),
+        ])
+    };
+    let entries = [
+        (
+            None,
+            Entry::Triggered {
+                by: Cause::Sweep { tick: at(0) },
+            },
+        ),
+        (
+            Some(1),
+            Entry::Evaluated {
+                holds: true,
+                facts: facts(true, 0),
+                error: None,
+            },
+        ),
+        (
+            Some(2),
+            Entry::Evaluated {
+                holds: true,
+                facts: facts(true, 0),
+                error: None,
+            },
+        ),
+        (
+            Some(3),
+            Entry::Evaluated {
+                holds: false,
+                facts: facts(false, 2),
+                error: None,
+            },
+        ),
+        (
+            Some(2),
+            Entry::Held {
+                guard: Guard::Cooldown {
+                    until: at(60 * 24 * 3),
+                },
+            },
+        ),
+        (
+            Some(1),
+            Entry::Fired {
+                window: "2026-12-01T15:00:00Z".into(),
+                jobs: vec![JobId(7), JobId(8)],
+            },
+        ),
+        (
+            None,
+            Entry::Finished {
+                evaluated: 3,
+                fired: 1,
+                outcome: RunOutcome::Completed,
+            },
+        ),
+        (
+            Some(1),
+            Entry::Action {
+                job: JobId(7),
+                step: "actions[0]".into(),
+                action: "document".into(),
+                outcome: Outcome::Done {
+                    result: Some(
+                        serde_json::json!({ "name": "statement.pdf", "url": "https://example.com/s/1" }),
+                    ),
+                    cost: None,
+                },
+            },
+        ),
+        (
+            Some(1),
+            Entry::Quiet {
+                job: JobId(9),
+                until: at(60 * 23),
+            },
+        ),
+        (
+            Some(1),
+            Entry::Action {
+                job: JobId(9),
+                step: "actions[0].then[0]".into(),
+                action: "send".into(),
+                outcome: Outcome::Retrying {
+                    attempt: 1,
+                    at: at(60 * 23 + 1),
+                    reason: "503".into(),
+                },
+            },
+        ),
+        (
+            Some(1),
+            Entry::Action {
+                job: JobId(8),
+                step: "actions[1]".into(),
+                action: "follow_up".into(),
+                outcome: Outcome::StillHolds,
+            },
+        ),
+    ];
+    entries
+        .into_iter()
+        .zip(1..)
+        .map(|((row, entry), id)| LogEntry {
+            id,
+            at: at(id as u64),
+            run: RunId(41),
+            rule: RuleId(1),
+            version: 3,
+            key: row.map(|r| vec![Value::Int(r)]),
+            entry,
+        })
+        .collect()
+}
+
+/// What the second rule's AI and approvals log: every other entry and
+/// outcome.
+fn ai_log() -> Vec<LogEntry> {
+    let entries = [
+        Entry::Triggered {
+            by: Cause::Event {
+                id: "e-1".into(),
+                ty: "order.placed.v1".into(),
+            },
+        },
+        Entry::Evaluated {
+            holds: true,
+            facts: BTreeMap::from([
+                ("customer.name".to_owned(), "Ann".into()),
+                ("status".to_owned(), "open".into()),
+                ("total".to_owned(), 1500.5.into()),
+            ]),
+            error: None,
+        },
+        Entry::Asked {
+            holds: true,
+            answer: true,
+            confidence: 0.93,
+            threshold: 0.8,
+            fields: BTreeMap::from([("reason".to_owned(), "ten times the usual".to_owned())]),
+            cost: Cost::new(1450, 40, 0.0002),
+        },
+        Entry::AskedBefore { holds: true },
+        Entry::AskFailed {
+            reason: "the provider timed out".into(),
+        },
+        Entry::Held {
+            guard: Guard::MaxPerHour { most: 20 },
+        },
+        Entry::Entered,
+        Entry::Repeated {
+            window: "e-1".into(),
+        },
+        Entry::Action {
+            job: JobId(12),
+            step: "actions[0]".into(),
+            action: "approval".into(),
+            outcome: Outcome::Asked { until: at(60 * 24) },
+        },
+        Entry::Action {
+            job: JobId(12),
+            step: "actions[0]".into(),
+            action: "approval".into(),
+            outcome: Outcome::Approved { by: "carol".into() },
+        },
+        Entry::Action {
+            job: JobId(13),
+            step: "actions[1]".into(),
+            action: "ask".into(),
+            outcome: Outcome::Done {
+                result: Some("Thank you, Ann.".into()),
+                cost: Some(Cost::new(900, 20, 0.0001)),
+            },
+        },
+        Entry::Action {
+            job: JobId(14),
+            step: "actions[0].then[0]".into(),
+            action: "execute".into(),
+            outcome: Outcome::Dead {
+                reason: "refused: the order is paid".into(),
+            },
+        },
+        Entry::Action {
+            job: JobId(15),
+            step: "actions[1].then[0]".into(),
+            action: "send".into(),
+            outcome: Outcome::Cancelled {
+                reason: "the rule was deactivated".into(),
+            },
+        },
+        Entry::Action {
+            job: JobId(16),
+            step: "actions[0]".into(),
+            action: "approval".into(),
+            outcome: Outcome::Rejected { by: "dan".into() },
+        },
+        Entry::Action {
+            job: JobId(17),
+            step: "actions[0]".into(),
+            action: "approval".into(),
+            outcome: Outcome::Expired,
+        },
+        Entry::Action {
+            job: JobId(18),
+            step: "actions[1]".into(),
+            action: "follow_up".into(),
+            outcome: Outcome::NoLongerHolds,
+        },
+        Entry::Finished {
+            evaluated: 1,
+            fired: 1,
+            outcome: RunOutcome::Failed {
+                reason: "the database went away".into(),
+            },
+        },
+    ];
+    let order = "0b0f5a52-3c5e-4f6e-9d43-0d1b2c3d4e5f";
+    entries
+        .into_iter()
+        .zip(100..)
+        .map(|(entry, id)| LogEntry {
+            id,
+            at: at(id as u64),
+            run: RunId(42),
+            rule: RuleId(2),
+            version: 1,
+            key: (!matches!(entry, Entry::Triggered { .. } | Entry::Finished { .. }))
+                .then(|| vec![Value::String(order.into())]),
+            entry,
+        })
+        .collect()
+}
+
+fn backtest() -> Backtest {
+    let firing = |minutes, id, name: &str| Firing {
+        at: at(minutes),
+        key: vec![Value::Int(id)],
+        facts: BTreeMap::from([
+            ("district.name".to_owned(), Value::String("North".into())),
+            ("name".to_owned(), Value::String(name.into())),
+            ("orders_30d".to_owned(), Value::Int(0)),
+            ("vip".to_owned(), Value::Bool(true)),
+        ]),
+    };
+    Backtest {
+        rule: RuleId(1),
+        version: 3,
+        moments: 30,
+        firings: vec![
+            firing(0, 1, "Ann"),
+            firing(60 * 24 * 3, 2, "Bob"),
+            firing(60 * 24 * 10, 1, "Ann"),
+        ],
+        asks_ai: false,
+        as_of: true,
+    }
+}
+
+/// `value` as the fixture `file`, which satisfies `ty`: a type of
+/// `types.ts`, or a list of one.
+fn fixture(file: &str, ty: &str, value: impl serde::Serialize) {
+    let json = serde_json::to_string_pretty(&value).unwrap();
+    let name = ty.trim_start_matches("Array<").trim_end_matches('>');
+    let text = format!(
+        "// Generated by magic_automations' `the_json_the_package_reads_is_the_contract`: \
+         UPDATE_CONTRACT=1 rewrites it.\n\
+         import type {{ {name} }} from '../types.js'\n\n\
+         export default {json} satisfies {ty}\n"
+    );
+    matches_contract(&format!("fixtures/{file}.ts"), &text);
+}
+
+/// Every fixture is what the crate serializes, and every rule of them is
+/// one the engine saves.
+#[test]
+fn the_json_the_package_reads_is_the_contract() {
+    let facts = facts();
+    for (name, definition) in definitions() {
+        check(&definition, &facts, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let invalid = check(
+        &Definition::new("customers", Trigger::Manual)
+            .condition("orders_30d > \"many\"")
+            .action(Action::Notify {
+                audience: "sales".into(),
+                title: "t".into(),
+                body: "b".into(),
+            }),
+        &facts,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(invalid.part(), "condition");
+    fixture("listing", "Listing", facts.listing());
+    fixture("rules", "Array<Rule>", rules());
+    fixture("versions", "Array<Version>", versions());
+    fixture("log", "Array<LogEntry>", log());
+    fixture("ai_log", "Array<LogEntry>", ai_log());
+    fixture("backtest", "Backtest", backtest());
+    fixture("invalid", "Invalid", invalid);
+}
+
+/// Every form of clause the package's editor writes (`vue/src/core/condition.ts`),
+/// each one the crate checks and takes: the package reads each back into
+/// its clause and writes it again as it is, so the two never part.
+#[test]
+fn the_conditions_the_editor_writes_are_conditions() {
+    let facts = facts();
+    let conditions: Vec<(&str, &str)> = vec![
+        ("customers", "vip == true"),
+        ("customers", "vip == false"),
+        ("customers", "initials == null"),
+        ("customers", "initials != null"),
+        ("customers", r#"name == "Ann""#),
+        ("customers", r#"name != "O\"Neil""#),
+        ("customers", "orders_30d == 0"),
+        ("customers", "orders_30d > 0"),
+        ("customers", "orders_30d >= 2"),
+        ("customers", "orders_30d < 5"),
+        ("customers", "orders_30d <= -1"),
+        ("customers", r#"district.name in ["North", "South"]"#),
+        ("customers", r#"!(district.name in ["North"])"#),
+        ("customers", r#"name.contains("n")"#),
+        ("customers", r#"name.startsWith("A")"#),
+        ("customers", r#"name.endsWith("n")"#),
+        ("customers", r#"birthday < now - duration("72h")"#),
+        ("customers", r#"birthday >= now - duration("90m")"#),
+        (
+            "customers",
+            r#"birthday < timestamp("2026-12-01T00:00:00Z")"#,
+        ),
+        (
+            "customers",
+            r#"birthday > timestamp("2026-12-01T00:00:00Z")"#,
+        ),
+        (
+            "customers",
+            r#"vip == true && district.name in ["North", "South"] && orders_30d == 0"#,
+        ),
+        ("orders", "total > 1000.0"),
+        ("orders", "total <= 0.5"),
+        ("orders", r#"status in ["open", "paid"]"#),
+        ("orders", r#"customer.district.name == "North""#),
+    ];
+    for (subject, condition) in &conditions {
+        facts
+            .check(subject, condition)
+            .unwrap_or_else(|e| panic!("{subject}: {condition}: {e}"));
+    }
+    let json = serde_json::to_string_pretty(
+        &conditions
+            .iter()
+            .map(|(subject, condition)| serde_json::json!({ "subject": subject, "condition": condition }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    matches_contract(
+        "fixtures/conditions.ts",
+        &format!(
+            "// Generated by magic_automations' `the_conditions_the_editor_writes_are_conditions`: \
+             UPDATE_CONTRACT=1 rewrites it.\n\n\
+             export default {json} satisfies Array<{{ subject: string; condition: string }}>\n"
+        ),
+    );
+}
+
+/// The package's types for what the crate serializes are these types,
+/// generated: a field renamed, added or typed otherwise here changes them
+/// there, and the package's type-check reads its fixtures against them.
+#[test]
+fn the_packages_types_are_generated_from_these() {
+    let cfg = ts_rs::Config::new().with_large_int("number");
+    let decls = [
+        (Definition::docs(), Definition::decl(&cfg)),
+        (Trigger::docs(), Trigger::decl(&cfg)),
+        (EventKey::docs(), EventKey::decl(&cfg)),
+        (Schedule::docs(), Schedule::decl(&cfg)),
+        (TimeOfDay::docs(), TimeOfDay::decl(&cfg)),
+        (Interval::docs(), Interval::decl(&cfg)),
+        (Guards::docs(), Guards::decl(&cfg)),
+        (QuietHours::docs(), QuietHours::decl(&cfg)),
+        (AiCondition::docs(), AiCondition::decl(&cfg)),
+        (Action::docs(), Action::decl(&cfg)),
+        (Channel::docs(), Channel::decl(&cfg)),
+        (Content::docs(), Content::decl(&cfg)),
+        (Variable::docs(), Variable::decl(&cfg)),
+        (RuleId::docs(), RuleId::decl(&cfg)),
+        (JobId::docs(), JobId::decl(&cfg)),
+        (RunId::docs(), RunId::decl(&cfg)),
+        (Rule::docs(), Rule::decl(&cfg)),
+        (Version::docs(), Version::decl(&cfg)),
+        (Invalid::docs(), Invalid::decl(&cfg)),
+        (LogEntry::docs(), LogEntry::decl(&cfg)),
+        (Entry::docs(), Entry::decl(&cfg)),
+        (Cause::docs(), Cause::decl(&cfg)),
+        (Guard::docs(), Guard::decl(&cfg)),
+        (Outcome::docs(), Outcome::decl(&cfg)),
+        (RunOutcome::docs(), RunOutcome::decl(&cfg)),
+        (Cost::docs(), Cost::decl(&cfg)),
+        (Backtest::docs(), Backtest::decl(&cfg)),
+        (Firing::docs(), Firing::decl(&cfg)),
+        (Listing::docs(), Listing::decl(&cfg)),
+        (ListedSubject::docs(), ListedSubject::decl(&cfg)),
+        (ListedFact::docs(), ListedFact::decl(&cfg)),
+        (FactKind::docs(), FactKind::decl(&cfg)),
+        (ListedRelation::docs(), ListedRelation::decl(&cfg)),
+        (ValueType::docs(), ValueType::decl(&cfg)),
+    ];
+    let mut text = "// Generated from magic_automations by its test \
+         `the_packages_types_are_generated_from_these`: UPDATE_CONTRACT=1 rewrites it.\n"
+        .to_owned();
+    for (docs, decl) in decls {
+        text.push('\n');
+        // Rust's intra-doc links read as plain code in TypeScript.
+        text.push_str(
+            &docs
+                .unwrap_or_default()
+                .replace("[`", "`")
+                .replace("`]", "`"),
+        );
+        text.push_str("export ");
+        text.push_str(&decl);
+        text.push('\n');
+    }
+    matches_contract("types.ts", &text);
+}

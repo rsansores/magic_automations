@@ -1,0 +1,155 @@
+import { createSSRApp, h, type Component } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { describe, expect, it } from 'vitest'
+import aiLog from '../core/contract/fixtures/ai_log.js'
+import backtest from '../core/contract/fixtures/backtest.js'
+import listing from '../core/contract/fixtures/listing.js'
+import log from '../core/contract/fixtures/log.js'
+import rules from '../core/contract/fixtures/rules.js'
+import versions from '../core/contract/fixtures/versions.js'
+import type { Catalogue } from '../core/catalogue.js'
+import BacktestPanel from './BacktestPanel.vue'
+import FactCatalogue from './FactCatalogue.vue'
+import RuleEditor from './RuleEditor.vue'
+import RuleList from './RuleList.vue'
+import RuleSentence from './RuleSentence.vue'
+import RuleVersions from './RuleVersions.vue'
+import RunLog from './RunLog.vue'
+
+// Each view rendered as a server renders it: the markup it draws, with no
+// browser.
+const render = (view: Component, props: Record<string, unknown>, slots?: Record<string, () => unknown>) =>
+  renderToString(createSSRApp({ render: () => h(view, props, slots) }))
+const text = (html: string) =>
+  html
+    .replace(/<!--.*?-->/g, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+
+const catalogue: Catalogue = {
+  facts: listing,
+  events: [{ type: 'order.placed.v1', subject: 'orders', label: 'An order placed' }],
+  operations: [
+    {
+      name: 'hold_order',
+      subject: 'orders',
+      label: 'Hold the order',
+      input: { type: 'object', properties: { order: { type: 'string' }, note: { type: 'string' } } },
+    },
+  ],
+  templates: [{ name: 'order_note', channel: 'whatsapp', variables: ['1'] }],
+  audiences: [{ name: 'managers', label: 'Managers' }],
+}
+
+describe('the rule editor', () => {
+  it('draws its five steps in order, follow-ups inside “Do this”', async () => {
+    const html = await render(RuleEditor, { definition: rules[0]!.definition, catalogue })
+    const steps = [...html.matchAll(/data-step="(\w+)"/g)].map((m) => m[1])
+    expect(steps).toEqual(['when', 'only_if', 'ask', 'do', 'limits'])
+    const words = text(html)
+    for (const label of ['When', 'Only if', 'Ask the AI', 'Do this', 'Limits']) expect(words).toContain(label)
+    // The follow-up holds the notice, inside the step's list.
+    expect(html).toMatch(/data-action="follow_up".*class="ma-then".*data-action="notify"/s)
+    expect(html).not.toMatch(/svg|flow|diagram/i)
+  })
+
+  it('fills its pickers from the catalogue', async () => {
+    const html = await render(RuleEditor, { definition: rules[1]!.definition, catalogue })
+    expect(text(html)).toContain(' An order placed ')
+    expect(html).toContain('>Hold the order<')
+    expect(html).toContain('>Managers<')
+    expect(html).toContain('>customer.district.name<')
+    // The operation's input is a form of its schema.
+    expect(text(html)).toContain('note')
+    // The template's variables.
+    expect(html).toContain('>order_note<')
+  })
+
+  it('takes the host’s words and names, and its slots', async () => {
+    const html = await render(
+      RuleEditor,
+      {
+        definition: rules[0]!.definition,
+        catalogue,
+        locale: 'es',
+        messages: { es: { 'step.when': 'Cuándo', 'step.only_if': 'Solo si', 'op.in': 'es uno de' } },
+        names: { fact: (_: string, path: string) => (path === 'district.name' ? 'Distrito' : path) },
+      },
+      { 'runs-as': () => 'Runs as Collections', aside: () => h('aside', 'beside') },
+    )
+    const words = text(html)
+    expect(words).toContain('Cuándo')
+    expect(words).toContain('Solo si')
+    expect(words).toContain('es uno de')
+    expect(html).toContain('>Distrito<')
+    expect(words).toContain('Runs as Collections')
+    expect(html).toContain('<aside>beside</aside>')
+  })
+})
+
+describe('the views', () => {
+  it('list the rules, their AI, when they run and whether they run', async () => {
+    const html = await render(RuleList, { rules, catalogue }, { activity: () => '37 fired' })
+    const words = text(html)
+    expect(words).toContain('Lapsed VIP customers')
+    expect(words).toContain('Every day at 09:00')
+    expect(words).toContain('When An order placed comes')
+    expect(words).toContain('37 fired')
+    expect([...html.matchAll(/class="ma-state" data-state="(\w+)"/g)].map((m) => m[1])).toEqual([
+      'active',
+      'halted',
+      'inactive',
+    ])
+    expect(html.match(/class="ma-ai"/g)).toHaveLength(1)
+    expect(text(await render(RuleList, { rules: [] }))).toContain('No rules yet.')
+  })
+
+  it('say the sentence a rule reads as, its when set apart', async () => {
+    const html = await render(RuleSentence, {
+      title: 'It reads',
+      sentence: { when: 'Every day at 09:00', text: 'Every day at 09:00, for each row: do it.' },
+    })
+    expect(html).toContain('<strong>Every day at 09:00</strong>, for each row: do it.')
+  })
+
+  it('show a backtest: its firings, its rows, what each action would have done', async () => {
+    const words = text(await render(BacktestPanel, { backtest, definition: rules[0]!.definition }))
+    expect(words).toContain('fired 3 times')
+    expect(words).toContain('for 2 rows')
+    expect(words).toContain('up to 3 times')
+    expect(words).toContain('30 moments evaluated')
+  })
+
+  it('tell a run: what set it off, each row, each job, how it ended', async () => {
+    const words = text(await render(RunLog, { entries: log }))
+    expect(words).toContain('Run 41')
+    expect(words).toContain('Sweep of')
+    expect(words).toContain('Held back: it fired for this row lately')
+    expect(words).toContain('Failed, attempt 1: 503.')
+    expect(words).toContain('It still holds.')
+    expect(words).toContain('Finished.')
+    const ai = text(await render(RunLog, { entries: aiLog }))
+    expect(ai).toContain('The AI answered yes, 93% sure (at least 80%).')
+    expect(ai).toContain('AI: 0.0003')
+    expect(ai).toContain('It failed: the database went away')
+    expect(text(await render(RunLog, { entries: [] }))).toContain('Nothing logged.')
+  })
+
+  it('list the facts, their kinds and types, and the relations', async () => {
+    const words = text(await render(FactCatalogue, { listing }))
+    expect(words).toContain('orders_30d Calculated whole number')
+    expect(words).toContain('initials Computed text')
+    expect(words).toContain('notes Field cannot be compared')
+    expect(words).toContain('orders_by_customer → orders (a list)')
+    const found = text(await render(FactCatalogue, { listing, query: 'placed' }))
+    expect(found).toContain('placed_at')
+    expect(found).not.toContain('district_id')
+  })
+
+  it('list a rule’s versions and what each changed', async () => {
+    const words = text(await render(RuleVersions, { versions }))
+    expect(words).toContain('Version 3 by bob')
+    expect(words).toContain('Changed: Limits')
+    expect(words).toContain('The first version.')
+  })
+})

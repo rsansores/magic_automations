@@ -1,0 +1,36 @@
+<script setup lang="ts">
+// A rule's versions, the latest first: who saved each, and the steps it
+// changed. Picking one says `select`, for the host to show or restore it.
+import { computed } from 'vue'
+import type { Version } from '../core/contract/types.js'
+import { moment } from '../core/format.js'
+import type { Messages } from '../core/i18n.js'
+import { versionRows, type VersionRow } from '../core/rules.js'
+import { useSpeech } from './i18n.js'
+
+const props = defineProps<{ versions: Version[]; current?: number; locale?: string; messages?: Messages }>()
+const emit = defineEmits<{ select: [version: VersionRow] }>()
+const { t, locale: lang } = useSpeech({ locale: () => props.locale, messages: () => props.messages })
+const rows = computed(() => versionRows(props.versions, props.current))
+const changed = (row: VersionRow) =>
+  row.changed === null
+    ? t('versions.first')
+    : row.changed.length === 0
+      ? t('versions.same')
+      : t('versions.changed', {
+          steps: new Intl.ListFormat(lang.value).format(row.changed.map((s) => t(`step.${s}`))),
+        })
+</script>
+
+<template>
+  <ol class="ma-versions">
+    <li v-for="row in rows" :key="row.version" :data-current="row.current ? '' : undefined">
+      <button type="button" @click="emit('select', row)">
+        {{ t('versions.version', { n: row.version }) }}
+      </button>
+      <span v-if="row.by">{{ t('versions.by', { by: row.by }) }}</span>
+      <time v-if="row.at != null">{{ moment(row.at, lang) }}</time>
+      <span>{{ changed(row) }}</span>
+    </li>
+  </ol>
+</template>

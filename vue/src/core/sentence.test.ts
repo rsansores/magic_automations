@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest'
+import listing from './contract/fixtures/listing.js'
+import rules from './contract/fixtures/rules.js'
+import type { Definition } from './contract/types.js'
+import { translator } from './i18n.js'
+import { namesOf } from './names.js'
+import { sentenceOf } from './sentence.js'
+
+const [lapsed, doubtful, welcome] = rules.map((r) => r.definition as Definition) as [
+  Definition,
+  Definition,
+  Definition,
+]
+const english = { t: translator('en'), locale: 'en', names: namesOf({ facts: listing }) }
+
+describe('the sentence a rule reads as', () => {
+  it('says every step, in English by default', () => {
+    expect(sentenceOf(lapsed, english).text).toBe(
+      'Every day at 09:00, for each row of customers where vip, district.name is North or South, and ' +
+        'orders_30d is 0, once each time that becomes true: generate statement, and email ' +
+        'accounts@example.com; after 3 days, if orders_30d is 0, notify sales. Never more than once in ' +
+        '7 days for one row, at most 500 rows a run, and no messages from 21:00 to 08:00.',
+    )
+    expect(sentenceOf(doubtful, english).text).toBe(
+      'When order.placed.v1 comes, for each row of orders where total is more than 1,000 and status is ' +
+        'open, if the AI answers yes, at least 80% sure, to “Does an order of total look like a ' +
+        'mistake?”: ask managers for approval, and once approved run hold_order; ask the AI, and send ' +
+        '+5215512345678 a WhatsApp message with the template order_note. At most 20 times an hour.',
+    )
+    expect(sentenceOf(welcome, english).text).toBe('When asked, for each row of customers: post in sales.')
+  })
+
+  it('gives each part apart, for a host that lays them out', () => {
+    const sentence = sentenceOf(lapsed, english)
+    expect(sentence.when).toBe('Every day at 09:00')
+    expect(sentence.conditions).toEqual(['vip', 'district.name is North or South', 'orders_30d is 0'])
+    expect(sentence.enters).toBe('once each time that becomes true')
+    expect(sentence.ask).toBeNull()
+    expect(sentence.limits).toHaveLength(3)
+  })
+
+  it('says a condition that is more than clauses as one that holds', () => {
+    const sentence = sentenceOf({ ...welcome, condition: 'vip || orders_30d > 2' }, english)
+    expect(sentence.conditions).toEqual(['its condition holds'])
+  })
+
+  it('is said in the host’s words, of its own names', () => {
+    const t = translator('es-MX', {
+      es: {
+        'sentence.when.daily': 'Cada día a las {times}',
+        'sentence.subject': 'para cada {subject}',
+        'sentence.where': 'con {conditions}',
+        'sentence.enters': 'que entre en ese estado',
+        'sentence.clause.is_true': '{fact}',
+        'sentence.clause.in': '{fact} {value}',
+        'sentence.clause.eq': '{fact} igual a {value}',
+        'sentence.action.document': 'genera su {document}',
+        'sentence.action.send.email': 'mándalo por correo a {to}',
+        'sentence.then.document': '{action} y {then}',
+        'sentence.action.follow_up.recheck': 'a los {after}, si sigue con {recheck}',
+        'sentence.then.follow_up': '{action}, {then}',
+        'sentence.action.notify': 'avisa a {audience}',
+        'sentence.limit.cooldown': 'nunca más de una vez cada {interval}',
+        'sentence.limit.max_per_run': { one: 'máximo {n} por barrido', other: 'máximo {n} por barrido' },
+        'sentence.limit.quiet_hours': 'nunca entre {from} y {to}',
+        'interval.d': { one: '{n} día', other: '{n} días' },
+      },
+    })
+    const names = namesOf(
+      {
+        facts: listing,
+        audiences: [{ name: 'sales', label: 'ventas' }],
+        documents: [{ name: 'statement', label: 'estado de cuenta' }],
+      },
+      {
+        subject: () => 'cliente',
+        fact: (_, path) =>
+          ({ vip: 'VIP', 'district.name': 'del distrito', orders_30d: 'pedidos en 30 días' })[path] ?? path,
+      },
+    )
+    expect(sentenceOf(lapsed, { t, locale: 'es-MX', names }).text).toBe(
+      'Cada día a las 09:00, para cada cliente con VIP, del distrito North o South y pedidos en 30 días ' +
+        'igual a 0, que entre en ese estado: genera su estado de cuenta y mándalo por correo a ' +
+        'accounts@example.com; a los 3 días, si sigue con pedidos en 30 días igual a 0, avisa a ventas. ' +
+        'Nunca más de una vez cada 7 días, máximo 500 por barrido y nunca entre 21:00 y 08:00.',
+    )
+  })
+})

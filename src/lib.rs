@@ -67,7 +67,10 @@
 //! # Features
 //!
 //! - `serde`: `Serialize` and `Deserialize` for formulas, aggregations,
-//!   windows and values. A rule is stored as JSON whatever the features.
+//!   windows and values. A rule is stored as JSON whatever the features,
+//!   and what a front end reads — [`Facts::listing`], and the engine's
+//!   rules, versions, log entries and backtests — is serialized whatever
+//!   the features too.
 //! - `jetstream`: [`engine::jetstream`], the engine's trigger on events in
 //!   NATS JetStream.
 //!
@@ -97,6 +100,7 @@ mod facts;
 mod formula;
 mod introspect;
 mod lint;
+mod listing;
 mod model;
 mod path;
 mod query;
@@ -111,6 +115,7 @@ pub use expr::{Cause, ExpressionError, Position};
 pub use facts::{DefinitionError, Facts};
 pub use formula::{Aggregation, Formula, Function};
 pub use lint::{Conventions, Finding, Report};
+pub use listing::{FactKind, ListedFact, ListedRelation, ListedSubject, Listing};
 pub use model::{Cardinality, Field, FieldType, Relation, Subject, Table, Trigger};
 pub use path::{Fact, PathError, Walk};
 pub use query::{At, Query, Row, Scope, TimeZoneError};

@@ -119,6 +119,7 @@ impl Session for AsRole {
 /// What it cost to ask the AI: the tokens, and what they cost, in the
 /// currency the implementation bills in. Recorded, never limited.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Cost {
     /// The tokens of the question.

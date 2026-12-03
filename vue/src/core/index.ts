@@ -1,0 +1,86 @@
+// magic_automations_vue/core: what the crate serializes, typed, and what an
+// editor works out from it and says — no framework.
+
+export * from './contract/types.js'
+export {
+  subjectOf,
+  ruleSubjects,
+  factsOf,
+  factAt,
+  eventsOf,
+  operationsOf,
+  templatesOf,
+  channelsOf,
+  inputFields,
+} from './catalogue.js'
+export type {
+  Catalogue,
+  EventType,
+  Operation,
+  JsonSchema,
+  Named,
+  Template,
+  FactOption,
+  FactsOptions,
+  InputField,
+} from './catalogue.js'
+export {
+  operandOf,
+  operatorsOf,
+  clauseProblem,
+  writeClause,
+  writeCondition,
+  readCondition,
+} from './condition.js'
+export type { Operator, Operand, Literal, Clause } from './condition.js'
+export {
+  UNITS,
+  MOST_TIMES,
+  secondsOf,
+  parseInterval,
+  intervalOf,
+  parseTimeOfDay,
+  timeOfDayOf,
+  parseSchedule,
+  scheduleOf,
+} from './durations.js'
+export type { Unit, Length, When } from './durations.js'
+export {
+  STEPS,
+  ACTION_KINDS,
+  emptyDefinition,
+  newTrigger,
+  newAction,
+  holdsThen,
+  thenOf,
+  actionAt,
+  partOf,
+  pathOf,
+  stepOf,
+  refuses,
+  addAction,
+  replaceAction,
+  removeAction,
+  moveAction,
+  walkActions,
+  placeholdersAt,
+  placeholdersIn,
+  changedSteps,
+} from './rule.js'
+export type { Step, ActionKind, ActionPath, TriggerKind } from './rule.js'
+export { problemsOf, MOST_ACTIONS, DEEPEST, LONGEST_TEXT } from './check.js'
+export type { Problem } from './check.js'
+export { namesOf } from './names.js'
+export type { Names } from './names.js'
+export { sentenceOf, sayClause, sayCondition, sayInterval } from './sentence.js'
+export type { Say, Sentence } from './sentence.js'
+export { backtestSummary, keyId } from './backtest.js'
+export type { BacktestRow, BacktestSummary, ActionCount } from './backtest.js'
+export { runsOf, runOf, jobStateOf } from './log.js'
+export type { RunView, RowView, JobView, AiView, JobState } from './log.js'
+export { stateOf, ruleRow, searchRules, fold, versionRows } from './rules.js'
+export type { RuleState, RuleRow, VersionRow } from './rules.js'
+export { parseMoment } from './time.js'
+export { count, moment, normalizeLocale } from './format.js'
+export { builtinMessages, mergeMessages, translator } from './i18n.js'
+export type { Messages, MessageTable, Message, Plural, Locale, Translate } from './i18n.js'

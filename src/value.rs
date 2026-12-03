@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 /// strings, an integer is an `int`, a decimal a `double`, a timestamp and a
 /// date (at midnight UTC) a `timestamp`. A JSON field and one of another
 /// type are no fact a condition can use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ValueType {
     /// `bool`.

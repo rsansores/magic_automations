@@ -61,6 +61,9 @@ mod schema;
 mod template;
 mod time;
 
+#[cfg(test)]
+mod contract_tests;
+
 pub use backtest::{Backtest, Firing};
 pub use check::Invalid;
 pub use definition::{
@@ -87,16 +90,19 @@ use tokio::task::JoinHandle;
 
 /// A rule's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(transparent)]
 pub struct RuleId(pub i64);
 
 /// A job's id: one action of one firing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(transparent)]
 pub struct JobId(pub i64);
 
 /// A run's id: one trigger of one rule, and the log of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(transparent)]
 pub struct RunId(pub i64);
 
@@ -119,8 +125,9 @@ impl fmt::Display for RunId {
 }
 
 /// A rule as it is now: its current version's definition, and its
-/// switches.
-#[derive(Debug, Clone, PartialEq)]
+/// switches. Serialized for a front end, its moment in RFC 3339.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Rule {
     /// Its id.
@@ -140,11 +147,15 @@ pub struct Rule {
     /// runs until it is off.
     pub halted: bool,
     /// When it was created.
+    #[serde(with = "crate::value::rfc3339")]
+    #[cfg_attr(test, ts(type = "string"))]
     pub created_at: SystemTime,
 }
 
-/// One version of a rule, as it was saved.
-#[derive(Debug, Clone, PartialEq)]
+/// One version of a rule, as it was saved. Serialized for a front end, its
+/// moment in RFC 3339.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct Version {
     /// The rule.
@@ -156,6 +167,8 @@ pub struct Version {
     /// Who saved it, if the application said.
     pub created_by: Option<String>,
     /// When.
+    #[serde(with = "crate::value::rfc3339")]
+    #[cfg_attr(test, ts(type = "string"))]
     pub created_at: SystemTime,
 }
 

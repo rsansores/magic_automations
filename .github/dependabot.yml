@@ -1,4 +1,4 @@
-# The actions are pinned to commits, and the lockfile to versions; this moves
+# The actions are pinned to commits, and the lockfiles to versions; this moves
 # both to the releases.
 version: 2
 updates:
@@ -19,3 +19,9 @@ updates:
     ignore:
       - dependency-name: sqlx
         versions: [">= 0.9"]
+  - package-ecosystem: npm
+    directory: /vue
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

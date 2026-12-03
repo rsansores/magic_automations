@@ -1,0 +1,39 @@
+// What a person calls the things a rule names. The crate and the catalogue
+// name them as the database and the application do — `customers`,
+// `district.name`, `order.placed.v1`, `hold_order` — and a host that has
+// words for them in its own language says so here; whatever it does not
+// say is called by the catalogue's label, else its name.
+
+import type { Catalogue } from './catalogue.js'
+import type { Literal } from './condition.js'
+
+export interface Names {
+  /** A subject: `customers`. */
+  subject(name: string): string
+  /** A fact of a rule's subject, by its path: `district.name`. */
+  fact(subject: string, path: string): string
+  /** A value of a fact: an enum's value, a boolean. */
+  value(subject: string, path: string, value: Literal): string
+  event(type: string): string
+  operation(name: string): string
+  document(name: string): string
+  audience(name: string): string
+  template(name: string): string
+}
+
+/** The names of `catalogue`'s things, with `over`'s laid over them. */
+export function namesOf(catalogue: Catalogue | undefined, over: Partial<Names> = {}): Names {
+  const label = (list: { name: string; label?: string }[] | undefined, name: string) =>
+    list?.find((x) => x.name === name)?.label ?? name
+  return {
+    subject: (name) => name,
+    fact: (_, path) => path,
+    value: (_, __, value) => String(value),
+    event: (type) => catalogue?.events?.find((e) => e.type === type)?.label ?? type,
+    operation: (name) => label(catalogue?.operations, name),
+    document: (name) => label(catalogue?.documents, name),
+    audience: (name) => label(catalogue?.audiences, name),
+    template: (name) => label(catalogue?.templates, name),
+    ...over,
+  }
+}

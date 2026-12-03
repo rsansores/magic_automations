@@ -1,0 +1,240 @@
+// What an editor offers to pick, step by step: the subjects a rule can be
+// about, the facts of each — its own and those of the rows its many-to-one
+// relations reach — the events, the operations and their inputs, the
+// documents, audiences and templates.
+//
+// The facts are the crate's (`Facts::listing`). The rest is the host's: the
+// crate knows no event type, operation, document or audience of the
+// application, so the host lists them in the same answer, as it knows them.
+
+import type { FactKind, Listing, ListedFact, ListedSubject, ValueType } from './contract/types.js'
+
+/** An event type a rule can listen to. */
+export interface EventType {
+  /** Its `ce-type`, as `order.placed.v1`. */
+  type: string
+  /** The subject whose rows it is about, if the host knows: an editor offers
+   * it on that subject's rules alone. None offers it on every subject. */
+  subject?: string
+  /** What a person calls it; the type when none. */
+  label?: string
+  description?: string
+}
+
+/** A JSON Schema, as far as an editor draws a form from it: an object's
+ * properties, each a string, a number, an integer, a boolean or one of an
+ * `enum`. */
+export interface JsonSchema {
+  type?: string | string[]
+  properties?: Record<string, JsonSchema>
+  required?: string[]
+  enum?: unknown[]
+  title?: string
+  description?: string
+  default?: unknown
+}
+
+/** A write of the application an `execute` action runs, as its
+ * `ActionExecutor` knows it. */
+export interface Operation {
+  /** The name the executor knows it by. */
+  name: string
+  /** The subject it acts on, if the host knows: offered on that subject's
+   * rules alone. None offers it on every subject. */
+  subject?: string
+  label?: string
+  description?: string
+  /** What its input is. */
+  input?: JsonSchema
+}
+
+/** Something named the host knows: a document kind, an audience. */
+export interface Named {
+  name: string
+  label?: string
+  description?: string
+}
+
+/** A template a message provider holds. */
+export interface Template {
+  name: string
+  /** The channel it is of; none for any. */
+  channel?: 'email' | 'whatsapp' | 'chat'
+  language?: string
+  /** Its variables, in its order (`1`, `2`, or names). */
+  variables: string[]
+  label?: string
+  description?: string
+}
+
+/** Everything an editor picks from: the crate's facts and the host's lists. */
+export interface Catalogue {
+  facts: Listing
+  events?: EventType[]
+  operations?: Operation[]
+  documents?: Named[]
+  audiences?: Named[]
+  templates?: Template[]
+  /** The channels the owner has set: an editor offers no other. None offers
+   * all three. */
+  channels?: ('email' | 'whatsapp' | 'chat')[]
+}
+
+/** A fact a path reaches from a subject. */
+export interface FactOption {
+  /** The path, from the rule's subject: `customer.district.name`. */
+  path: string
+  /** Its name, the path's last segment. */
+  name: string
+  /** The relations it walks, in order. */
+  via: string[]
+  /** The subject it is a fact of. */
+  owner: string
+  kind: FactKind
+  /** The CEL type of its values; null for one no condition can use. */
+  valueType: ValueType | null
+  /** A field's type: `text`, `date`, `enum`…; null for a defined fact. */
+  fieldType: string | null
+  /** An enum's values. */
+  values: string[]
+  nullable: boolean
+  description: string | null
+}
+
+/** The subject named `name`. */
+export function subjectOf(listing: Listing, name: string): ListedSubject | undefined {
+  return listing.subjects.find((s) => s.name === name)
+}
+
+/** The subjects a rule can be about: those with a key that names a row. */
+export function ruleSubjects(listing: Listing): ListedSubject[] {
+  return listing.subjects.filter((s) => s.keyed)
+}
+
+function option(fact: ListedFact, owner: string, via: string[]): FactOption {
+  return {
+    path: [...via, fact.name].join('.'),
+    name: fact.name,
+    via,
+    owner,
+    kind: fact.kind,
+    valueType: fact.value_type,
+    fieldType: fact.field_type,
+    values: fact.values,
+    nullable: fact.nullable,
+    description: fact.description,
+  }
+}
+
+export interface FactsOptions {
+  /** How many relations a path walks, at most. Default 2. */
+  depth?: number
+  /** Whether to leave out what no condition can use (JSON, arrays…).
+   * Default true. */
+  usable?: boolean
+}
+
+/** Every fact a path from `subject` reaches: its own first, then those of
+ * the rows each many-to-one relation leads to, breadth first, never back
+ * through a subject already on the way. A one-to-many relation is a list,
+ * which only a calculated fact reads: none is walked. */
+export function factsOf(listing: Listing, subject: string, options: FactsOptions = {}): FactOption[] {
+  const depth = options.depth ?? 2
+  const usable = options.usable ?? true
+  const found: FactOption[] = []
+  let level: { subject: ListedSubject; via: string[]; seen: string[] }[] = []
+  const root = subjectOf(listing, subject)
+  if (root) level.push({ subject: root, via: [], seen: [root.name] })
+  for (let hops = 0; level.length > 0; hops++) {
+    const next: typeof level = []
+    for (const { subject: s, via, seen } of level) {
+      for (const fact of s.facts)
+        if (!usable || fact.value_type != null) found.push(option(fact, s.name, via))
+      if (hops === depth) continue
+      for (const relation of s.relations) {
+        if (relation.many || seen.includes(relation.target)) continue
+        const target = subjectOf(listing, relation.target)
+        if (target) next.push({ subject: target, via: [...via, relation.name], seen: [...seen, target.name] })
+      }
+    }
+    level = next
+  }
+  return found
+}
+
+/** The fact `path` reaches from `subject`, walking many-to-one relations;
+ * undefined when it reaches none. */
+export function factAt(listing: Listing, subject: string, path: string): FactOption | undefined {
+  const names = path.split('.')
+  const via: string[] = []
+  let at = subjectOf(listing, subject)
+  for (const name of names.slice(0, -1)) {
+    const relation = at?.relations.find((r) => r.name === name)
+    if (!relation || relation.many) return undefined
+    via.push(name)
+    at = subjectOf(listing, relation.target)
+  }
+  const fact = at?.facts.find((f) => f.name === names[names.length - 1])
+  return fact && at ? option(fact, at.name, via) : undefined
+}
+
+/** The event types a rule about `subject` can listen to. */
+export function eventsOf(catalogue: Catalogue, subject: string): EventType[] {
+  return (catalogue.events ?? []).filter((e) => e.subject == null || e.subject === subject)
+}
+
+/** The operations a rule about `subject` can run. */
+export function operationsOf(catalogue: Catalogue, subject: string): Operation[] {
+  return (catalogue.operations ?? []).filter((o) => o.subject == null || o.subject === subject)
+}
+
+/** The templates of `channel`. */
+export function templatesOf(catalogue: Catalogue, channel: string): Template[] {
+  return (catalogue.templates ?? []).filter((t) => t.channel == null || t.channel === channel)
+}
+
+/** The channels an editor offers. */
+export function channelsOf(catalogue: Catalogue): ('email' | 'whatsapp' | 'chat')[] {
+  return catalogue.channels ?? ['email', 'whatsapp', 'chat']
+}
+
+/** A field of an operation's input form. */
+export interface InputField {
+  name: string
+  /** `string`, `number`, `integer`, `boolean`, or `json` for what a form
+   * does not draw (an object, an array): its value is written as JSON. */
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'json'
+  required: boolean
+  /** The values it takes, when it takes only some. */
+  values: unknown[]
+  title: string | null
+  description: string | null
+  default: unknown
+}
+
+function typeOf(schema: JsonSchema): InputField['type'] {
+  const types = (Array.isArray(schema.type) ? schema.type : [schema.type]).filter((t) => t !== 'null')
+  const [one] = types
+  return types.length === 1 &&
+    (one === 'string' || one === 'number' || one === 'integer' || one === 'boolean')
+    ? one
+    : schema.enum && schema.enum.every((v) => typeof v === 'string')
+      ? 'string'
+      : 'json'
+}
+
+/** The fields of an operation's input, in the schema's order: an object's
+ * properties. An input that is no object is one field, `json`. */
+export function inputFields(schema: JsonSchema | undefined): InputField[] {
+  if (!schema?.properties) return []
+  const required = new Set(schema.required ?? [])
+  return Object.entries(schema.properties).map(([name, property]) => ({
+    name,
+    type: typeOf(property),
+    required: required.has(name),
+    values: property.enum ?? [],
+    title: property.title ?? null,
+    description: property.description ?? null,
+    default: property.default,
+  }))
+}

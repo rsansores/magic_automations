@@ -17,7 +17,10 @@ const DEEPEST: usize = 4;
 const LONGEST_TEXT: usize = 10_000;
 
 /// Why a rule cannot be saved: the part of it, and what is wrong there.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Serialized for a front end as `{"part": …, "reason": …}`, which an
+/// editor shows beside the part.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Invalid {
     part: String,
     reason: String,
