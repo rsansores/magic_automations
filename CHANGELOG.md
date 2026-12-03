@@ -15,9 +15,11 @@ refusal below.
   risk. The engine refuses to read a rule's facts when its `Session` leaves
   the transaction as such a role (`current_user`), for events, sweeps,
   runs, follow-ups and backtests alike; such a run fails and is not worth
-  retrying, and such a follow-up is dead at once — as is one whose recheck
-  the database refuses for what it says, as a run is. A table's owner, which bypasses row-level security on a table
-  that does not force it, is not checked.
+  retrying, and such a follow-up is dead at once. A follow-up whose
+  recheck the database refuses for what it says (SQLSTATE 22 or 42) is now
+  dead at once too, as such a run already was. A table's owner, which
+  bypasses row-level security on a table that does not force it, is not
+  checked.
 
 - **Rules and versions.** A rule (`Definition`: a subject, a `Trigger`, a
   CEL condition, an `AiCondition`, `Guards`, `Action`s, a time zone) is

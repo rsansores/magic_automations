@@ -781,6 +781,11 @@ async fn a_rule_reads_only_as_a_role_row_level_security_holds(pool: PgPool) {
 
     role(&pool, "automations_superuser", "SUPERUSER").await;
     role(&pool, "automations_bypass", "BYPASSRLS").await;
+    // Granted the read, so without the check Cid would fire.
+    sqlx::raw_sql("GRANT SELECT ON ALL TABLES IN SCHEMA public TO automations_bypass")
+        .execute(&pool)
+        .await
+        .unwrap();
     for (name, why) in [
         ("automations_superuser", RlsBypass::Superuser),
         ("automations_bypass", RlsBypass::BypassRls),
@@ -822,9 +827,10 @@ async fn a_rule_reads_only_as_a_role_row_level_security_holds(pool: PgPool) {
     }
 }
 
-/// A follow-up's recheck refused for its session's role is dead at once.
-#[sqlx::test]
-async fn a_follow_up_read_as_a_role_that_bypasses_row_level_security_is_dead(pool: PgPool) {
+/// The dead job of an overdue follow-up of Ann's, its recheck read as
+/// `session`'s role once `setup` ran after the facts were read; and the
+/// notices sent.
+async fn dead_follow_up(pool: PgPool, session: &str, setup: &str) -> (engine::Job, Vec<String>) {
     let shop = shop(pool.clone()).await;
     let rule = active(
         &shop,
@@ -839,33 +845,64 @@ async fn a_follow_up_read_as_a_role_that_bypasses_row_level_security_is_dead(poo
     shop.owes("Ann", 1).await;
     shop.engine.sweep(rule.id).await.unwrap();
     shop.work().await;
-    role(&pool, "automations_bypass", "BYPASSRLS").await;
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    sqlx::raw_sql(setup).execute(&pool).await.unwrap();
     let clock = shop.clock.clone();
-    let bypassing = Engine::builder(
-        pool.clone(),
-        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
-    )
-    .session(engine::AsRole("automations_bypass".into()))
-    .notifier(shop.notices.clone())
-    .clock(move || clock.now())
-    .build();
+    let engine = Engine::builder(pool.clone(), facts)
+        .session(engine::AsRole(session.into()))
+        .notifier(shop.notices.clone())
+        .clock(move || clock.now())
+        .build();
     shop.clock.advance(Duration::from_secs(3 * 24 * 60 * 60));
-    while bypassing.work().await.unwrap() > 0 {}
-    let dead = bypassing
+    while engine.work().await.unwrap() > 0 {}
+    let mut dead = engine
         .jobs(rule.id, Some(JobState::Dead), 10)
         .await
         .unwrap();
-    assert_eq!(dead.len(), 1);
+    assert_eq!(dead.len(), 1, "{:?}", shop.notices.titles());
     assert_eq!(dead[0].attempts, 1);
+    (dead.remove(0), shop.notices.titles())
+}
+
+/// A follow-up's recheck refused for its session's role is dead at once,
+/// though the role may read the table.
+#[sqlx::test]
+async fn a_follow_up_read_as_a_role_that_bypasses_row_level_security_is_dead(pool: PgPool) {
+    role(&pool, "automations_bypass", "BYPASSRLS").await;
+    let (job, notices) = dead_follow_up(
+        pool,
+        "automations_bypass",
+        "GRANT SELECT ON customers TO automations_bypass",
+    )
+    .await;
     assert!(
-        dead[0]
-            .error
+        job.error
             .as_deref()
             .is_some_and(|e| e.contains("bypasses row-level security")),
         "{:?}",
-        dead[0].error
+        job.error
     );
-    assert_eq!(shop.notices.titles(), ["Ann is overdue"]);
+    assert_eq!(notices, ["Ann is overdue"]);
+}
+
+/// A recheck the database refuses for what it says fails the same however
+/// often it runs: dead at once, as a run is not handed again.
+#[sqlx::test]
+async fn a_follow_up_whose_recheck_the_database_refuses_is_dead(pool: PgPool) {
+    let (job, notices) = dead_follow_up(
+        pool,
+        ROLE,
+        "REVOKE SELECT ON customers FROM automations_reader",
+    )
+    .await;
+    assert!(
+        job.error
+            .as_deref()
+            .is_some_and(|e| e.contains("permission denied")),
+        "{:?}",
+        job.error
+    );
+    assert_eq!(notices, ["Ann is overdue"]);
 }
 
 // Guards.

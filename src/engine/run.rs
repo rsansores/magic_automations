@@ -957,11 +957,12 @@ async fn gate(
     Ok(held(guards, last.map(Into::into), in_last_hour, now).map(Gate::Held))
 }
 
-/// Whether a run that failed so may succeed if run again: not a rule that
-/// no longer checks, nor a statement the database refuses for what it says
-/// — a key not of its column's type, a grant the role lacks — nor a read
-/// refused for a role that bypasses row-level security, which fail the
-/// same however often they run.
+/// Whether a read that failed so — a run's, or a follow-up's recheck — may
+/// succeed if tried again: not a rule that no longer checks, nor a
+/// statement the database refuses for what it says — a key not of its
+/// column's type, a grant the role lacks — nor a read refused for a role
+/// that bypasses row-level security, which fail the same however often
+/// they run.
 pub(crate) fn worth_retrying(error: &Error) -> bool {
     let refused = |e: &dyn sqlx::error::DatabaseError| {
         e.code()
