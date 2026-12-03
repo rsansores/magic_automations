@@ -25,9 +25,10 @@ pub struct Backtest {
     /// firing is a row the AI would have been asked about, and fired only
     /// on its yes.
     pub asks_ai: bool,
-    /// Whether rows were read as they were at each moment
-    /// ([`History::table_at`](super::History::table_at)); otherwise as they
-    /// are now, aggregations alone by their time.
+    /// Whether the rule's subject was read as it was at each moment
+    /// ([`History::table_at`](super::History::table_at)); otherwise as it
+    /// is now, aggregations alone by their time. A related subject the
+    /// history has no past of is read as it is now either way.
     pub as_of: bool,
 }
 
@@ -66,6 +67,7 @@ impl Engine {
     /// [`Error::Period`] for a period that ends before it starts, ends after
     /// now, or holds more moments than the engine evaluates
     /// ([`Builder::most_moments`](super::Builder::most_moments));
+    /// [`Error::NoHistory`] for an event rule, without a history;
     /// [`Error::Failure`] when the history fails.
     pub async fn backtest(
         &self,
@@ -160,7 +162,9 @@ impl Engine {
             moments: moments.len(),
             firings,
             asks_ai: definition.ask.is_some(),
-            as_of: past.is_some(),
+            as_of: past
+                .as_ref()
+                .is_some_and(|p| p.contains_key(&definition.subject)),
         })
     }
 
@@ -199,9 +203,7 @@ impl Engine {
                 .collect()
             }
             Trigger::Event { types, .. } => {
-                let Some(history) = &self.0.history else {
-                    return Ok(Vec::new());
-                };
+                let history = self.0.history.as_ref().ok_or(Error::NoHistory)?;
                 let events = history
                     .events(types, from, to)
                     .await

@@ -215,6 +215,7 @@ pub magic_automations::engine::Error::Job(magic_automations::engine::JobId, &'st
 pub magic_automations::engine::Error::NameTaken
 pub magic_automations::engine::Error::NameTaken::name: alloc::string::String
 pub magic_automations::engine::Error::NameTaken::owner: alloc::string::String
+pub magic_automations::engine::Error::NoHistory
 pub magic_automations::engine::Error::Period(alloc::string::String)
 pub magic_automations::engine::Error::Schema(alloc::string::String)
 pub magic_automations::engine::Error::UnknownRule(magic_automations::engine::RuleId)
@@ -356,6 +357,7 @@ pub magic_automations::engine::RunOutcome::Failed
 pub magic_automations::engine::RunOutcome::Failed::reason: alloc::string::String
 pub magic_automations::engine::RunOutcome::Halted
 pub magic_automations::engine::RunOutcome::LimitReached
+pub magic_automations::engine::RunOutcome::Stopped
 pub magic_automations::engine::RunOutcome::Superseded
 impl core::clone::Clone for magic_automations::engine::RunOutcome
 pub fn magic_automations::engine::RunOutcome::clone(&self) -> Self
@@ -667,7 +669,7 @@ pub async fn magic_automations::engine::Engine::sweep(&self, magic_automations::
 pub async fn magic_automations::engine::Engine::sweep_due(&self) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RunId>, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::log(&self, magic_automations::engine::RunId) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
-pub async fn magic_automations::engine::Engine::rule_log(&self, magic_automations::engine::RuleId, core::option::Option<i64>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::rule_log(&self, magic_automations::engine::RuleId, core::option::Option<magic_automations::engine::LogCursor>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
 impl core::clone::Clone for magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::clone(&self) -> Self
 impl core::fmt::Debug for magic_automations::engine::Engine
@@ -933,6 +935,23 @@ impl core::marker::Unpin for magic_automations::engine::JobId
 impl core::marker::UnsafeUnpin for magic_automations::engine::JobId
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::JobId
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::JobId
+pub struct magic_automations::engine::LogCursor
+impl core::clone::Clone for magic_automations::engine::LogCursor
+pub fn magic_automations::engine::LogCursor::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::LogCursor
+impl core::cmp::PartialEq for magic_automations::engine::LogCursor
+pub fn magic_automations::engine::LogCursor::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::LogCursor
+pub fn magic_automations::engine::LogCursor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::engine::LogCursor
+impl core::marker::StructuralPartialEq for magic_automations::engine::LogCursor
+impl core::marker::Freeze for magic_automations::engine::LogCursor
+impl core::marker::Send for magic_automations::engine::LogCursor
+impl core::marker::Sync for magic_automations::engine::LogCursor
+impl core::marker::Unpin for magic_automations::engine::LogCursor
+impl core::marker::UnsafeUnpin for magic_automations::engine::LogCursor
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::LogCursor
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::LogCursor
 #[non_exhaustive] pub struct magic_automations::engine::LogEntry
 pub magic_automations::engine::LogEntry::at: std::time::SystemTime
 pub magic_automations::engine::LogEntry::entry: magic_automations::engine::Entry
@@ -941,6 +960,8 @@ pub magic_automations::engine::LogEntry::key: core::option::Option<alloc::vec::V
 pub magic_automations::engine::LogEntry::rule: magic_automations::engine::RuleId
 pub magic_automations::engine::LogEntry::run: magic_automations::engine::RunId
 pub magic_automations::engine::LogEntry::version: i32
+impl magic_automations::engine::LogEntry
+pub fn magic_automations::engine::LogEntry::cursor(&self) -> magic_automations::engine::LogCursor
 impl core::clone::Clone for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::LogEntry

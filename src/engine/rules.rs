@@ -346,19 +346,12 @@ impl Engine {
             .collect())
     }
 
-    /// The rule's version `version`.
-    pub(crate) async fn version_of(&self, rule: RuleId, version: i32) -> Result<Definition, Error> {
-        jobs::definition(&mut *self.pool().acquire().await?, rule, version)
-            .await?
-            .ok_or(Error::UnknownRule(rule))
-    }
-
     /// The active rules a trigger of `kind` runs — of the event `ty`, for an
     /// event — unless their kill switch, or every rule's, is on.
     pub(crate) async fn listening(&self, kind: &str, ty: Option<&str>) -> Result<Vec<Rule>, Error> {
         let rows: Vec<RuleRow> = sqlx::query_as(&format!(
             "{RULE} WHERE r.active AND NOT r.halted AND v.trigger = $1 \
-               AND ($2::text IS NULL OR $2 = ANY (v.event_types)) \
+               AND ($2::text IS NULL OR v.event_types @> ARRAY[$2::text]) \
                AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
              ORDER BY r.id"
         ))

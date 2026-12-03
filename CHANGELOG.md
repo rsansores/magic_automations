@@ -46,7 +46,7 @@ unchanged; the facts' API is unchanged but for documentation.
   idempotency key; `{{fact}}`, `{{ai.…}}` and `{{document.…}}` in their
   text.
 - **The log.** `Engine::log` and `Engine::rule_log` (paged by
-  `LogEntry::id`) read `LogEntry`s: what
+  `LogEntry::cursor`, a `LogCursor`) read `LogEntry`s: what
   set a run off (`Cause`), each row's facts and verdict, the AI's answer
   and cost, the `Guard` that held a row back, what fired, each job's
   `Outcome`, and how the run ended (`RunOutcome`).

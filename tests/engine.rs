@@ -1406,13 +1406,13 @@ async fn the_log_says_what_set_a_run_off_what_it_read_decided_and_did(pool: PgPo
     let latest = shop.engine.rule_log(rule.id, None, 2).await.unwrap();
     assert_eq!(latest.len(), 2);
     assert!(latest.iter().all(|e| e.run == run));
-    // Paged by id, every entry once, though many share their moment.
+    // Paged, every entry once, though many share their moment.
     let mut paged = Vec::new();
-    let mut before = None;
+    let mut after = None;
     loop {
-        let page = shop.engine.rule_log(rule.id, before, 2).await.unwrap();
+        let page = shop.engine.rule_log(rule.id, after, 2).await.unwrap();
         let Some(last) = page.last() else { break };
-        before = Some(last.id);
+        after = Some(last.cursor());
         paged.extend(page);
     }
     paged.reverse();
@@ -1903,5 +1903,98 @@ async fn a_batch_of_jobs_runs_on_a_small_pool(pool: PgPool) {
             "https://docs.example/2.pdf",
             "https://docs.example/3.pdf"
         ]
+    );
+}
+
+/// Reads in a snapshot taken before it waits: a read statement that takes
+/// its time.
+struct Slow;
+
+#[async_trait]
+impl engine::Session for Slow {
+    async fn begin(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        _: &engine::Rule,
+    ) -> Result<(), sqlx::Error> {
+        for statement in [
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            "SELECT 1",
+            "SET LOCAL ROLE automations_reader",
+        ] {
+            sqlx::query(statement).execute(&mut *conn).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        Ok(())
+    }
+}
+
+/// A sweep whose read began before another sweep recorded a row entering
+/// does not take that row for one that left: the row fires once for its
+/// entry, however the sweeps interleave.
+#[sqlx::test]
+async fn a_sweep_does_not_forget_a_row_another_sweep_recorded_after_its_read(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    let slow = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .session(Slow)
+    .build();
+    let behind = tokio::spawn({
+        let slow = slow.clone();
+        async move { slow.sweep(rule.id).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.owes("Ann", 1).await;
+    let later = |minutes: u64| {
+        Clock(Arc::new(Mutex::new(
+            shop.clock.now() + Duration::from_secs(minutes * 60),
+        )))
+    };
+    let ahead = shop.another(pool.clone(), later(15)).await;
+    ahead.sweep(rule.id).await.unwrap();
+    behind.await.unwrap().unwrap();
+    let next = shop.another(pool, later(30)).await;
+    next.sweep(rule.id).await.unwrap();
+    let fired: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.fired")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(fired, 1, "one entry into the state fires once");
+}
+
+/// An inactive rule is swept by nobody, and an event rule is tested only
+/// against a history's events.
+#[sqlx::test]
+async fn an_inactive_rule_is_not_swept_and_an_event_rule_needs_a_history(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = shop
+        .engine
+        .create("acme", "Overdue", overdue(), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        shop.engine.sweep(rule.id).await,
+        Err(Error::Inactive(_))
+    ));
+    let event = active(&shop, "Paid", paid()).await;
+    let bare = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .build();
+    let from = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
+    let to = Utc.with_ymd_and_hms(2026, 11, 2, 0, 0, 0).unwrap().into();
+    assert!(matches!(
+        bare.backtest(event.id, from, to).await,
+        Err(Error::NoHistory)
+    ));
+    shop.engine.activate(rule.id).await.unwrap();
+    let test = bare.backtest(rule.id, from, to).await.unwrap();
+    assert!(
+        !test.as_of,
+        "the shop's own engine has a past; this one has none"
     );
 }

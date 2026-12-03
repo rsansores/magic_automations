@@ -79,7 +79,9 @@ CREATE INDEX decisions_at ON magic_automations.decisions (at);
 CREATE TABLE magic_automations.holding (
     rule_id bigint NOT NULL REFERENCES magic_automations.rules (id),
     subject text NOT NULL,
-    since   timestamptz NOT NULL,
+    -- The database's clock, which a sweep compares with the start of its
+    -- read: a row another sweep recorded since is not one it saw leave.
+    since   timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (rule_id, subject)
 );
 
@@ -127,7 +129,7 @@ CREATE TABLE magic_automations.log (
     entry   jsonb NOT NULL
 );
 CREATE INDEX log_run ON magic_automations.log (run, id);
-CREATE INDEX log_rule ON magic_automations.log (rule_id, id DESC);
+CREATE INDEX log_rule ON magic_automations.log (rule_id, at DESC, id DESC);
 
 -- With TimescaleDB, the log is a hypertable kept 12 months and compressed
 -- after a week; without it, a plain table.

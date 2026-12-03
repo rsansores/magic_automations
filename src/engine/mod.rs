@@ -72,7 +72,7 @@ pub use hooks::{
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState};
-pub use log::{Cause, Entry, Guard, LogEntry, Outcome, RunOutcome};
+pub use log::{Cause, Entry, Guard, LogCursor, LogEntry, Outcome, RunOutcome};
 pub use schema::{install, migration, SCHEMA_VERSION};
 
 use crate::Facts;
@@ -245,6 +245,12 @@ pub enum Error {
     /// A backtest's period cannot be tested.
     #[error("{0}")]
     Period(String),
+    /// An event rule is tested against the events a [`History`] has, and
+    /// the engine was built without one.
+    #[error(
+        "an event rule is tested against the past events of a history, and the engine has none"
+    )]
+    NoHistory,
     /// The message broker refused, or could not be reached.
     #[error("broker: {0}")]
     Broker(String),
@@ -392,16 +398,22 @@ impl Engine {
     pub async fn start(&self) -> Result<Running, Error> {
         schema::check(&mut *self.pool().acquire().await?).await?;
         let (stop, stopped) = watch::channel(false);
-        // A sweep stopped half-way loses nothing: what it had not decided
-        // enters at the next tick. A batch of jobs is let finish, so that
-        // none is left running, to be given up as interrupted.
-        let sweeper = self.every_poll(stopped.clone(), true, |engine| async move {
-            if let Err(e) = engine.sweep_due().await {
-                tracing::warn!("automations: a sweep failed, and runs again at its next tick: {e}");
+        // Each loop lets the pass under way finish: a sweep stops between
+        // rows — what it had not decided enters at the next tick — and a
+        // batch of jobs once its jobs are done, so that none is left running.
+        let stopping = run::Stop::on(stopped.clone());
+        let sweeper = self.every_poll(stopped.clone(), move |engine| {
+            let stopping = stopping.clone();
+            async move {
+                if let Err(e) = engine.sweep_due_until(&stopping).await {
+                    tracing::warn!(
+                        "automations: a sweep failed, and runs again at its next tick: {e}"
+                    );
+                }
+                false
             }
-            false
         });
-        let worker = self.every_poll(stopped, false, |engine| async move {
+        let worker = self.every_poll(stopped, |engine| async move {
             match engine.work().await {
                 Ok(ran) => ran > 0,
                 Err(e) => {
@@ -419,28 +431,22 @@ impl Engine {
     }
 
     /// Runs `pass` every poll — at once again when it says there may be
-    /// more — apart from the other loop, until stopped: a pass under way is
-    /// dropped where it is when `drop_pass`, let finish otherwise.
-    fn every_poll<F, P>(
-        &self,
-        mut stopped: watch::Receiver<bool>,
-        drop_pass: bool,
-        pass: P,
-    ) -> JoinHandle<()>
+    /// more — apart from the other loop, until stopped: each pass a task of
+    /// its own, so that one that panics is logged and the next runs.
+    fn every_poll<F, P>(&self, mut stopped: watch::Receiver<bool>, pass: P) -> JoinHandle<()>
     where
         P: Fn(Engine) -> F + Send + 'static,
-        F: std::future::Future<Output = bool> + Send,
+        F: std::future::Future<Output = bool> + Send + 'static,
     {
         let engine = self.clone();
         tokio::spawn(async move {
             loop {
-                let more = if drop_pass {
-                    tokio::select! {
-                        _ = stopped.changed() => return,
-                        more = pass(engine.clone()) => more,
+                let more = match tokio::spawn(pass(engine.clone())).await {
+                    Ok(more) => more,
+                    Err(e) => {
+                        tracing::error!("automations: a pass of the engine panicked: {e}");
+                        false
                     }
-                } else {
-                    pass(engine.clone()).await
                 };
                 if *stopped.borrow() {
                     return;
@@ -465,16 +471,12 @@ pub struct Running {
 }
 
 impl Running {
-    /// Stops: a sweep under way at once — what it had not decided enters at
-    /// the next tick — and the jobs once the batch under way is done.
+    /// Stops once the row a sweep decides and the batch of jobs under way
+    /// are done: what a sweep had not decided enters at the next tick.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         for task in self.tasks {
-            if let Err(e) = task.await {
-                if e.is_panic() {
-                    tracing::error!("automations: the engine's loop panicked: {e}");
-                }
-            }
+            let _ = task.await;
         }
     }
 }

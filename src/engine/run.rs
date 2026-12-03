@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
+use tokio::sync::watch;
 
 /// The rows a run is about.
 pub(crate) enum Rows {
@@ -27,6 +28,21 @@ pub(crate) enum Rows {
     /// Every row the condition holds of: a sweep, firing for those that
     /// entered the state since the last one.
     Sweep { tick: SystemTime },
+}
+
+/// Whether the engine is stopping, for a run to stop between rows.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Stop(Option<watch::Receiver<bool>>);
+
+impl Stop {
+    /// Stopping when `stopping` says so.
+    pub(crate) fn on(stopping: watch::Receiver<bool>) -> Self {
+        Stop(Some(stopping))
+    }
+
+    fn requested(&self) -> bool {
+        self.0.as_ref().is_some_and(|s| *s.borrow())
+    }
 }
 
 /// The lock class of a rule's firings, so that two processes deciding for
@@ -191,7 +207,7 @@ impl Engine {
                     continue;
                 }
             };
-            match self.go(&rule, cause, rows).await {
+            match self.go(&rule, cause, rows, &Stop::default()).await {
                 Ok(run) => runs.push(run),
                 Err(e) => {
                     failed.get_or_insert(e);
@@ -229,23 +245,27 @@ impl Engine {
             keys,
             window: format!("request:{request}"),
         };
-        self.go(&rule, cause, rows).await
+        self.go(&rule, cause, rows, &Stop::default()).await
     }
 
-    /// Sweeps `rule` now, off its schedule: it fires for the rows its
-    /// condition became true of since its last sweep.
+    /// Sweeps the active `rule` now, off its schedule: it fires for the rows
+    /// its condition became true of since its last sweep.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that is no sweep; and as
-    /// [`Engine::handle`].
+    /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Inactive`];
+    /// and as [`Engine::handle`].
     pub async fn sweep(&self, rule: RuleId) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
         if !matches!(rule.definition.trigger, Trigger::Sweep { .. }) {
             return Err(Invalid::new("trigger", "only a sweep rule is swept").into());
         }
+        if !rule.active {
+            return Err(Error::Inactive(rule.id));
+        }
         let tick = self.now();
-        self.go(&rule, Cause::Sweep { tick }, Rows::Sweep { tick })
+        let rows = Rows::Sweep { tick };
+        self.go(&rule, Cause::Sweep { tick }, rows, &Stop::default())
             .await
     }
 
@@ -257,6 +277,12 @@ impl Engine {
     ///
     /// The first error of a sweep, once every due rule was swept.
     pub async fn sweep_due(&self) -> Result<Vec<RunId>, Error> {
+        self.sweep_due_until(&Stop::default()).await
+    }
+
+    /// The same, until `stop` is asked: the rows not decided by then are
+    /// decided at the next tick.
+    pub(crate) async fn sweep_due_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
         let now = self.now();
         let due: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM magic_automations.rules \
@@ -270,7 +296,16 @@ impl Engine {
         let mut runs = Vec::new();
         let mut failed = None;
         for id in due {
-            let rule = self.rule(RuleId(id)).await?;
+            if stop.requested() {
+                break;
+            }
+            let rule = match self.rule(RuleId(id)).await {
+                Ok(rule) => rule,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    continue;
+                }
+            };
             let Trigger::Sweep { schedule } = &rule.definition.trigger else {
                 continue;
             };
@@ -294,7 +329,7 @@ impl Engine {
                 continue;
             };
             match self
-                .go(&rule, Cause::Sweep { tick }, Rows::Sweep { tick })
+                .go(&rule, Cause::Sweep { tick }, Rows::Sweep { tick }, stop)
                 .await
             {
                 Ok(run) => runs.push(run),
@@ -329,7 +364,7 @@ impl Engine {
     }
 
     /// One run of `rule`.
-    async fn go(&self, rule: &Rule, cause: Cause, rows: Rows) -> Result<RunId, Error> {
+    async fn go(&self, rule: &Rule, cause: Cause, rows: Rows, stop: &Stop) -> Result<RunId, Error> {
         let now = self.now();
         let mut conn = self.pool().acquire().await?;
         let run = next_run(&mut conn).await?;
@@ -342,7 +377,7 @@ impl Engine {
         log::write(&mut conn, now, place, &Entry::Triggered { by: cause }).await?;
         drop(conn);
         let mut decided = Decided::default();
-        let outcome = self.decide(rule, run, &rows, now, &mut decided).await;
+        let outcome = self.decide(rule, run, &rows, now, stop, &mut decided).await;
         let (outcome, failed) = match outcome {
             Ok(outcome) => (outcome, decided.failure.take().map(Error::Failure)),
             Err(e) => {
@@ -370,6 +405,7 @@ impl Engine {
         run: RunId,
         rows: &Rows,
         now: SystemTime,
+        stop: &Stop,
         decided: &mut Decided,
     ) -> Result<RunOutcome, Error> {
         if rule.halted || self.is_halted().await? {
@@ -380,6 +416,11 @@ impl Engine {
             Rows::Keys { keys, .. } => Scope::Keys(keys.clone()),
             Rows::Sweep { .. } => Scope::All,
         };
+        // Before the read, by the database's clock: a row another sweep
+        // records as holding after it is not one this read saw leave.
+        let started: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(self.pool())
+            .await?;
         let read = self
             .read(
                 rule,
@@ -438,16 +479,22 @@ impl Engine {
         let sweep = matches!(rows, Rows::Sweep { .. });
         if !left.is_empty() {
             sqlx::query(
-                "DELETE FROM magic_automations.holding WHERE rule_id = $1 AND subject = ANY ($2)",
+                "DELETE FROM magic_automations.holding \
+                 WHERE rule_id = $1 AND subject = ANY ($2) AND since < $3",
             )
             .bind(rule.id.0)
             .bind(&left)
+            .bind(started)
             .execute(self.pool())
             .await?;
         }
 
         let mut outcome = RunOutcome::Completed;
         for row in candidates {
+            if stop.requested() {
+                outcome = RunOutcome::Stopped;
+                break;
+            }
             let subject = key_text(row.key());
             decided.evaluated += 1;
             let evaluated = Entry::Evaluated {
@@ -494,8 +541,7 @@ impl Engine {
                     Ok((holds, fields)) => {
                         if !holds {
                             if sweep {
-                                hold(&mut *self.pool().acquire().await?, rule.id, &subject, now)
-                                    .await?;
+                                hold(&mut *self.pool().acquire().await?, rule.id, &subject).await?;
                             }
                             continue;
                         }
@@ -567,10 +613,15 @@ impl Engine {
             }
         };
         log::write(&mut conn, self.now(), place, &entry).await?;
-        sqlx::query(
+        // Two runs of one window at once both ask; the first to store its
+        // answer decides for both.
+        let (holds, fields): (bool, sqlx::types::Json<BTreeMap<String, String>>) = sqlx::query_as(
             "INSERT INTO magic_automations.decisions \
                  (rule_id, version, subject, window_key, holds, fields, at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (rule_id, version, subject, window_key) \
+             DO UPDATE SET holds = decisions.holds \
+             RETURNING holds, fields",
         )
         .bind(firing.rule.0)
         .bind(firing.version)
@@ -579,9 +630,9 @@ impl Engine {
         .bind(holds)
         .bind(sqlx::types::Json(&fields))
         .bind(clamped(self.now()))
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await?;
-        Ok(Ok((holds, fields)))
+        Ok(Ok((holds, fields.0)))
     }
 
     /// Asks the AI condition of a row: the entry that says what it
@@ -680,7 +731,7 @@ impl Engine {
         .execute(&mut *tx)
         .await?;
         if sweep {
-            hold(&mut tx, firing.rule, firing.subject, now).await?;
+            hold(&mut tx, firing.rule, firing.subject).await?;
         }
         let to = jobs::Enqueue {
             definition,
@@ -741,7 +792,7 @@ impl Gate {
             }
         };
         if sweep && keeps {
-            hold(conn, place.rule, place.subject.unwrap_or_default(), now).await?;
+            hold(conn, place.rule, place.subject.unwrap_or_default()).await?;
         }
         log::write(conn, now, place, &entry).await
     }
@@ -831,20 +882,15 @@ fn facts_of(row: &Row) -> std::collections::BTreeMap<String, serde_json::Value> 
         .collect()
 }
 
-/// Records that a sweep rule's condition holds of a row.
-async fn hold(
-    conn: &mut PgConnection,
-    rule: RuleId,
-    subject: &str,
-    now: SystemTime,
-) -> Result<(), sqlx::Error> {
+/// Records that a sweep rule's condition holds of a row, since now by the
+/// database's clock.
+async fn hold(conn: &mut PgConnection, rule: RuleId, subject: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO magic_automations.holding (rule_id, subject, since) VALUES ($1, $2, $3) \
+        "INSERT INTO magic_automations.holding (rule_id, subject) VALUES ($1, $2) \
          ON CONFLICT DO NOTHING",
     )
     .bind(rule.0)
     .bind(subject)
-    .bind(clamped(now))
     .execute(conn)
     .await
     .map(drop)

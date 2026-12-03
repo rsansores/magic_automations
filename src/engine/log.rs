@@ -13,8 +13,7 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LogEntry {
-    /// Its id: entries are in the order of their ids, and
-    /// [`Engine::rule_log`] pages by it.
+    /// Its id: a run's entries are in the order of their ids.
     pub id: i64,
     /// When.
     pub at: SystemTime,
@@ -29,6 +28,25 @@ pub struct LogEntry {
     pub key: Option<Vec<Value>>,
     /// What happened.
     pub entry: Entry,
+}
+
+impl LogEntry {
+    /// Where the page of [`Engine::rule_log`] that ends with it ends: the
+    /// next page starts after it.
+    pub fn cursor(&self) -> LogCursor {
+        LogCursor {
+            at: self.at,
+            id: self.id,
+        }
+    }
+}
+
+/// A place in a rule's log, the latest first: what [`Engine::rule_log`]
+/// reads from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogCursor {
+    at: SystemTime,
+    id: i64,
 }
 
 /// What happened, in a run or to a job of it.
@@ -262,6 +280,9 @@ pub enum RunOutcome {
     /// A new version of the rule was saved while it ran: nothing more fires
     /// of this one.
     Superseded,
+    /// The engine stopped while it ran: the rows it had not decided are
+    /// decided by the next run.
+    Stopped,
     /// It could not finish.
     Failed {
         /// Why.
@@ -385,9 +406,9 @@ impl Engine {
         Ok(rows.into_iter().map(LogEntry::from).collect())
     }
 
-    /// The log of `rule`, the latest first, `limit` entries at most: those
-    /// before the entry `before` (by [`LogEntry::id`]) when it is given, the
-    /// next page after the last entry of the one before.
+    /// The log of `rule`, the latest first, `limit` entries at most: after
+    /// `after` — the [`LogEntry::cursor`] of the last entry of the page
+    /// before — when it is given.
     ///
     /// # Errors
     ///
@@ -395,16 +416,17 @@ impl Engine {
     pub async fn rule_log(
         &self,
         rule: RuleId,
-        before: Option<i64>,
+        after: Option<LogCursor>,
         limit: u32,
     ) -> Result<Vec<LogEntry>, Error> {
         let rows: Vec<Read> = sqlx::query_as(&format!(
             "SELECT {COLUMNS} FROM magic_automations.log \
-             WHERE rule_id = $1 AND ($2::int8 IS NULL OR id < $2) \
-             ORDER BY id DESC LIMIT $3"
+             WHERE rule_id = $1 AND ($2::timestamptz IS NULL OR (at, id) < ($2, $3)) \
+             ORDER BY at DESC, id DESC LIMIT $4"
         ))
         .bind(rule.0)
-        .bind(before)
+        .bind(after.map(|c| crate::value::clamped(c.at)))
+        .bind(after.map_or(0, |c| c.id))
         .bind(i64::from(limit))
         .fetch_all(self.pool())
         .await?;
