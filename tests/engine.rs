@@ -2559,20 +2559,24 @@ async fn a_sweep_its_caller_stops_waiting_for_ends_all_the_same(pool: PgPool) {
             .await
             .is_err()
     );
-    for _ in 0..250 {
-        let free: bool = sqlx::query_scalar(
-            "SELECT sweep_run IS NULL FROM magic_automations.rules WHERE id = $1",
-        )
-        .bind(rule.id.0)
-        .fetch_one(&shop.pool)
-        .await
-        .unwrap();
-        if free {
+    let mut log = Vec::new();
+    for _ in 0..500 {
+        log = shop.engine.rule_log(rule.id, None, 20).await.unwrap();
+        if log
+            .iter()
+            .any(|e| matches!(e.entry, Entry::Finished { .. }))
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let log = shop.engine.rule_log(rule.id, None, 20).await.unwrap();
+    let free: bool =
+        sqlx::query_scalar("SELECT sweep_run IS NULL FROM magic_automations.rules WHERE id = $1")
+            .bind(rule.id.0)
+            .fetch_one(&shop.pool)
+            .await
+            .unwrap();
+    assert!(free, "the rule is freed");
     assert_eq!(outcome(&log), (1, 1, RunOutcome::Completed));
     shop.clock.advance(Duration::from_secs(60));
     shop.engine.sweep(rule.id).await.unwrap();
