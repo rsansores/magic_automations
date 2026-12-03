@@ -15,7 +15,7 @@ use magic_automations::engine::{
 use magic_automations::{Catalog, Facts, Subject, Value};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -1516,22 +1516,15 @@ async fn a_host_runs_each_step_in_a_migration_of_its_own(pool: PgPool) {
     engine.start().await.unwrap().stop().await;
 }
 
-/// Without TimescaleDB the log is a plain table; with it, a hypertable kept
-/// 12 months and compressed. The idempotency keys are a plain table with a
-/// unique key either way.
+/// Without TimescaleDB the log is a plain table; the idempotency keys are a
+/// plain table with a unique key, whatever the database.
 #[sqlx::test(migrations = false)]
-async fn the_log_is_a_hypertable_where_timescaledb_is(pool: PgPool) {
-    let available: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let required = std::env::var("MAGIC_AUTOMATIONS_TIMESCALEDB").is_ok_and(|v| v == "1");
-    assert!(
-        available || !required,
-        "TimescaleDB is required, and not installed"
-    );
+async fn the_log_is_a_plain_table_without_timescaledb(pool: PgPool) {
+    // A server's template may hold it.
+    sqlx::raw_sql("DROP EXTENSION IF EXISTS timescaledb")
+        .execute(&pool)
+        .await
+        .unwrap();
     engine::install(&pool).await.unwrap();
     let unique: Vec<String> = sqlx::query_scalar(
         "SELECT pg_get_indexdef(indexrelid) FROM pg_index \
@@ -1551,14 +1544,37 @@ async fn the_log_is_a_hypertable_where_timescaledb_is(pool: PgPool) {
     .await
     .unwrap();
     assert!(plain);
+}
+
+/// With TimescaleDB installed, the log is a hypertable kept 12 months and
+/// compressed. `MAGIC_AUTOMATIONS_TIMESCALEDB=1` requires the server to have
+/// it; without, a server that lacks it passes.
+#[sqlx::test(migrations = false)]
+async fn the_log_is_a_hypertable_where_timescaledb_is(pool: PgPool) {
+    // TimescaleDB is created as the first command of its session.
+    let mut fresh = pool.acquire().await.unwrap();
+    let mut other = PgConnection::connect_with(&pool.connect_options())
+        .await
+        .unwrap();
+    let available: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb')",
+    )
+    .fetch_one(&mut other)
+    .await
+    .unwrap();
+    let required = std::env::var("MAGIC_AUTOMATIONS_TIMESCALEDB").is_ok_and(|v| v == "1");
+    assert!(
+        available || !required,
+        "TimescaleDB is required, and not installed"
+    );
     if !available {
         return;
     }
-
-    sqlx::raw_sql("DROP SCHEMA magic_automations CASCADE; CREATE EXTENSION timescaledb")
-        .execute(&pool)
+    sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS timescaledb")
+        .execute(&mut *fresh)
         .await
         .unwrap();
+    drop(fresh);
     engine::install(&pool).await.unwrap();
     let hypertable: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables \
