@@ -341,7 +341,7 @@ impl Engine {
                 .await
             {
                 Ok(run) => runs.push(run),
-                Err(Error::Sweeping(_) | Error::Inactive(_)) => {}
+                Err(Error::Sweeping(_)) => {}
                 Err(e) => {
                     failed.get_or_insert(e);
                 }
@@ -404,8 +404,9 @@ impl Engine {
 
     /// The run `go` spawns: its lease taken first, if it takes one, then
     /// logged from what set it off to how it ended, its lease released on
-    /// every path. [`Error::Sweeping`] when the rule's lease (or its tick)
-    /// could not be taken: nothing ran.
+    /// every path. [`Error::Sweeping`] when the rule's lease, or its tick,
+    /// could not be taken — another sweep holds the rule, the tick was
+    /// taken, the rule was deactivated or saved anew: nothing ran.
     async fn whole_run(
         &self,
         rule: &Rule,
@@ -415,14 +416,12 @@ impl Engine {
         stop: &Stop,
         take: Take,
     ) -> Result<RunId, Error> {
-        let taken = {
-            let mut conn = self.pool().acquire().await?;
-            match take {
-                Take::Nothing => true,
-                Take::Rule => lease::take(&mut conn, rule.id, run).await?,
-                Take::Tick { version, next, now } => {
-                    lease::take_tick(&mut conn, rule.id, run, version, next, now).await?
-                }
+        let taken = match take {
+            Take::Nothing => true,
+            Take::Rule => lease::take(&mut *self.pool().acquire().await?, rule.id, run).await?,
+            Take::Tick { version, next, now } => {
+                let mut conn = self.pool().acquire().await?;
+                lease::take_tick(&mut conn, rule.id, run, version, next, now).await?
             }
         };
         if !taken {
@@ -464,11 +463,12 @@ impl Engine {
                 )
             }
             Err(e) => {
-                // Not a panic: the runtime shutting down cancelled it.
                 let reason = if e.is_panic() {
                     tracing::error!(rule = %rule.id, %run, "automations: a run panicked: {e}");
                     "it panicked".to_owned()
                 } else {
+                    // Unreached: nothing aborts the task, and a runtime
+                    // shutting down drops this one with it.
                     "it was cancelled".to_owned()
                 };
                 // What fired does not fire again: the run is worth handing

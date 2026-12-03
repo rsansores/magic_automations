@@ -2581,3 +2581,46 @@ async fn a_sweep_its_caller_stops_waiting_for_ends_all_the_same(pool: PgPool) {
     shop.clock.advance(Duration::from_secs(60));
     shop.engine.sweep(rule.id).await.unwrap();
 }
+
+/// A sweep whose rule another sweep took while the AI failed on a row does
+/// not hold the next row a guard holds back.
+#[sqlx::test]
+async fn a_sweep_that_lost_its_rule_holds_no_guarded_row(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue()
+            .ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5))
+            .guards(Guards::default().cooldown(Interval::days(7))),
+    )
+    .await;
+    // Bob fired, and left the state.
+    shop.owes("Bob", 1).await;
+    shop.engine.sweep(rule.id).await.unwrap();
+    shop.owes("Bob", 0).await;
+    shop.clock.advance(Duration::from_secs(60));
+    shop.engine.sweep(rule.id).await.unwrap();
+    // Ann and Bob enter; Bob is within his cooldown.
+    shop.owes("Ann", 1).await;
+    shop.owes("Bob", 1).await;
+    shop.oracle
+        .answers(Err(Failure::transient("the provider is busy")));
+    *shop.oracle.meanwhile.lock().unwrap() = Some((
+        pool,
+        "UPDATE magic_automations.rules SET sweep_run = 0".to_owned(),
+    ));
+    shop.clock.advance(Duration::from_secs(60));
+    // The AI's failure is worth sweeping again for.
+    assert!(matches!(
+        shop.engine.sweep(rule.id).await,
+        Err(Error::Failure(_))
+    ));
+    let log = shop.engine.rule_log(rule.id, None, 20).await.unwrap();
+    assert_eq!(outcome(&log).2, RunOutcome::LeaseLost);
+    let holding: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.holding")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(holding, 0);
+}
