@@ -304,9 +304,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
     forgetFilters()
     setOwnFacts(ownFacts.value.filter((_, i) => i !== index))
   }
-  /** Renames a calculated fact, and what names it with it. */
-  const renameFact = (index: number, name: string) =>
-    (draft.value = renamed(listing.value, draft.value, index, name))
+  /** Names a calculated fact, as typed: what names it is left as it is. */
+  const setFactName = (index: number, name: string) =>
+    (draft.value = renamed(listing.value, draft.value, index, name, name))
+  /** Renames a calculated fact, and what names it `from` (its name by
+   * default) with it: a field calls it once the name is typed, with the
+   * name it started from. */
+  const renameFact = (index: number, name: string, from?: string) =>
+    (draft.value = renamed(listing.value, draft.value, index, name, from))
   /** The term at `path` of the `index`th calculated fact's formula. */
   const term = (index: number, path: TermPath): Formula | undefined => {
     const fact = ownFacts.value[index]
@@ -742,6 +747,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     lists,
     addFact,
     removeFact,
+    setFactName,
     renameFact,
     term,
     setTerm,

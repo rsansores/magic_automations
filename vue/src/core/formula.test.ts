@@ -109,10 +109,11 @@ describe('a formula', () => {
     expect(withFunction(listing, 'customers', a, 'sum')).toEqual({
       ...a,
       function: 'sum',
-      field: 'customer_id',
+      field: 'total',
     })
     expect(withFunction(listing, 'customers', { ...a, field: 'total' }, 'avg').field).toBe('total')
-    expect(withFunction(listing, 'customers', { ...a, field: 'status' }, 'sum').field).toBe('customer_id')
+    expect(withFunction(listing, 'customers', { ...a, field: 'status' }, 'sum').field).toBe('total')
+    expect(withFunction(listing, 'customers', a, 'max').field).toBe('total')
     expect(withFunction(listing, 'customers', { ...a, field: 'total' }, 'last')).toMatchObject({
       field: 'total',
       time: 'placed_at',
@@ -186,7 +187,17 @@ describe('a rule’s own facts', () => {
     expect(followUp.do === 'follow_up' && followUp.then[0]).toMatchObject({
       title: '{{open_orders}} open of {{name}}',
     })
-    // A name another fact has is no rename of its uses.
+    // Typed a keystroke at a time, through a field's name and no name, the
+    // uses follow once the name is done, from the one it started from.
+    let typed = rule
+    for (const name of ['n', 'na', 'nam', 'name', 'names', '', 'x', 'late'])
+      typed = renameFact(listing, typed, 0, name, name)
+    expect(typed.condition).toBe(rule.condition)
+    typed = renameFact(listing, typed, 0, 'late', 'open')
+    expect(typed.condition).toBe('late >= 2 && vip == true')
+    expect(typed.ask?.facts).toEqual(['late'])
+    // A name another fact has, or a reserved word, is no rename of its uses.
+    expect(renameFact(listing, rule, 0, 'null').condition).toBe(rule.condition)
     const clash = renameFact(listing, rule, 0, 'vip')
     expect(clash.facts![0]!.name).toBe('vip')
     expect(clash.condition).toBe(rule.condition)

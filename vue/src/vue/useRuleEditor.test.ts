@@ -343,7 +343,7 @@ describe('useRuleEditor', () => {
     e.combine(0, [], 'divide')
     e.setFunction(0, [1], 'avg')
     expect(e.term(0, [1])).toEqual({
-      aggregate: { function: 'avg', list: 'orders_by_customer', field: 'customer_id' },
+      aggregate: { function: 'avg', list: 'orders_by_customer', field: 'total' },
     })
     e.setTermKind(0, [1], 'number')
     e.setNumber(0, [1], '4')
@@ -359,7 +359,9 @@ describe('useRuleEditor', () => {
 
     // What the crate would refuse is named where it is.
     e.setFunction(0, [], 'last')
-    expect(e.term(0, [])).toMatchObject({ aggregate: { function: 'last', field: 'id', time: 'placed_at' } })
+    expect(e.term(0, [])).toMatchObject({
+      aggregate: { function: 'last', field: 'total', time: 'placed_at' },
+    })
     e.setWindow(0, [], 'xd')
     expect(e.problemAt('facts[0].formula.aggregate.window')).toBe('“xd” is no window of time.')
     expect(e.problemsInFact(0)).toEqual([])

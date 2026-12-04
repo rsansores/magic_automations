@@ -16,7 +16,6 @@ import {
   type WindowUnit,
 } from '../core/formula.js'
 import type { AggregateFunction } from '../core/contract/types.js'
-import { numberOf } from '../core/values.js'
 import ConditionClauses from './ConditionClauses.vue'
 import NumberInput from './NumberInput.vue'
 import type { RuleEditor } from './useRuleEditor.js'
@@ -35,9 +34,14 @@ const part = computed(() => {
 })
 const problem = (field?: string) => e.problemAt(field ? `${part.value}.${field}` : part.value)
 const window = computed(() => parseWindow(aggregate.value?.window))
-/** The window's unit as picked, `''` for all time; and its count as typed. */
-const unit = computed(() => (aggregate.value?.window ? (window.value?.unit ?? 'd') : ''))
-const count = computed(() => window.value?.n ?? aggregate.value?.window?.replace(/\D+$/, '') ?? '')
+/** The window's unit as picked, `''` for all time — kept whatever its count
+ * says, so a count being typed never changes it — and its count as typed. */
+const unit = computed(() => {
+  const text = aggregate.value?.window
+  if (text == null) return ''
+  return (/(sw|h|d)$/.exec(text)?.[1] as WindowUnit | undefined) ?? 'd'
+})
+const count = computed(() => aggregate.value?.window?.replace(/(sw|h|d)$/, '') ?? '')
 const setUnit = (value: string) =>
   e.setWindow(
     props.index,
@@ -49,12 +53,7 @@ const setUnit = (value: string) =>
           unit: value as WindowUnit,
         }),
   )
-const setCount = (text: string) =>
-  e.setWindow(
-    props.index,
-    props.path,
-    `${Number.isNaN(numberOf(text)) ? text.trim() : numberOf(text)}${unit.value}`,
-  )
+const setCount = (text: string) => e.setWindow(props.index, props.path, `${text.trim()}${unit.value}`)
 const side = (i: 0 | 1) => [...props.path, i]
 </script>
 
@@ -153,7 +152,7 @@ const side = (i: 0 | 1) => [...props.path, i]
         <span class="ma-label">{{ e.t('calculated.window') }}</span>
         <NumberInput
           v-if="unit !== ''"
-          min="0"
+          :min="unit === 'd' ? 0 : 1"
           step="1"
           :aria-label="e.t('calculated.window.n')"
           :model-value="count"

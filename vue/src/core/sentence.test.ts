@@ -166,6 +166,25 @@ describe('the sentence a rule reads as', () => {
         'customers',
         { ...english, listing },
       )
+    // With no listing to say whose fields they are, they are said as their paths.
+    const named = { ...english, names: namesOf({ facts: listing }, { fact: (s, p) => `${s}:${p}` }) }
+    expect(
+      sayFormula(
+        { aggregate: { function: 'max', list: 'orders_by_customer', field: 'total' } },
+        'customers',
+        named,
+      ),
+    ).toBe('the greatest total of orders_by_customer')
+    expect(
+      sayFormula(
+        { aggregate: { function: 'max', list: 'orders_by_customer', field: 'total' } },
+        'customers',
+        {
+          ...named,
+          listing,
+        },
+      ),
+    ).toBe('the greatest orders:total of orders_by_customer')
     expect(windows('0d')).toBe('the average total of orders_by_customer whose placed_at is today')
     expect(windows('1h')).toBe(
       'the average total of orders_by_customer whose placed_at is within the last hour',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A rule's own calculated facts, in its "only if" step: each a name and a
 // formula of related rows, used in the conditions like any other fact.
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import FormulaTerm from './FormulaTerm.vue'
 import ProblemList from './ProblemList.vue'
 import type { RuleEditor } from './useRuleEditor.js'
@@ -9,6 +9,8 @@ import type { RuleEditor } from './useRuleEditor.js'
 const props = defineProps<{ editor: RuleEditor }>()
 const e = props.editor
 const facts = computed(() => e.ownFacts.value)
+/** The name a fact had when its field was entered: what names it says it. */
+const started = ref<string>()
 </script>
 
 <template>
@@ -26,7 +28,9 @@ const facts = computed(() => e.ownFacts.value)
         <input
           type="text"
           :value="fact.name"
-          @input="e.renameFact(index, ($event.target as HTMLInputElement).value)"
+          @focus="started = fact.name"
+          @input="e.setFactName(index, ($event.target as HTMLInputElement).value)"
+          @change="e.renameFact(index, ($event.target as HTMLInputElement).value, started)"
         />
         <span v-if="e.problemAt(`facts[${index}].name`)" class="ma-problem" role="alert">
           {{ e.problemAt(`facts[${index}].name`) }}

@@ -115,6 +115,8 @@ export {
   withList,
   withWindow,
   renameFact,
+  isFactName,
+  RESERVED,
 } from './formula.js'
 export type { Arithmetic, ListOption, WindowUnit, WindowLength, TermPath } from './formula.js'
 export { valueAt, gapsLeft, LONGEST_DESCRIPTION } from './describe.js'

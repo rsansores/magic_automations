@@ -147,8 +147,8 @@ impl Definition {
 #[non_exhaustive]
 pub struct CalculatedFact {
     /// Its name, beside the subject's fields: an ASCII letter or `_`, then
-    /// letters, digits and `_`; no field, relation or fact of the subject
-    /// has it.
+    /// letters, digits and `_`, and no word CEL reserves (`in`, `null`…) or
+    /// `now`; no field, relation or fact of the subject has it.
     pub name: String,
     /// What it is.
     pub formula: Formula,

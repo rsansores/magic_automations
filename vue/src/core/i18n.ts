@@ -410,7 +410,8 @@ const en: MessageTable = {
   'problem.quiet_hours': 'Quiet hours end at another time than they start.',
   'problem.too_many_facts': 'A rule has {most} calculated facts at most.',
   'problem.too_many_terms': 'A calculated fact is {most} terms at most.',
-  'problem.fact_name': '“{name}” is no name: letters, digits and _, not starting with a digit.',
+  'problem.fact_name':
+    '“{name}” is no name: letters, digits and _, not starting with a digit, and no reserved word such as now, in or null.',
   'problem.fact_name_taken': 'Another fact is named {name} already.',
   'problem.unknown_list': 'There is no list {list}.',
   'problem.not_a_list': '{list} is one row, not a list: pick a list.',

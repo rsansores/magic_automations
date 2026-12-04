@@ -143,6 +143,7 @@ const lists: Record<string, string> = {
   invoices_by_customer: 'their invoices',
   'customer.invoices_by_customer': 'the customer’s invoices',
   payments_by_invoice: 'its payments',
+  'invoices_by_customer.payments_by_invoice': 'their payments',
 }
 
 export const names: Partial<Names> = {

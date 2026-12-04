@@ -20,6 +20,8 @@ export interface Say {
   t: Translate
   locale: string
   names: Names
+  /** Needed to name the fields of a calculated fact's rows: without it,
+   * they are said as their paths. */
   listing?: Listing
 }
 
@@ -104,17 +106,21 @@ export function sayClause(clause: Clause, subject: string, say: Say): string {
 }
 
 /** What the rows of `list` are: the subject they are of, as far as the
- * listing says; the rule's subject otherwise. */
-function elementOf(subject: string, list: string, say: Say): string {
+ * listing says; none when it does not. */
+function elementOf(subject: string, list: string, say: Say): string | null {
   const walked = say.listing ? walkList(say.listing, subject, list) : null
-  return walked && typeof walked === 'object' ? walked.element : subject
+  return walked && typeof walked === 'object' ? walked.element : null
 }
 
 function sayAggregation(a: Aggregation, subject: string, say: Say): string {
   const { t, names } = say
   const element = elementOf(subject, a.list, say)
+  // A field of a row of a list no listing says the subject of is said as
+  // its path: no name is asked of a subject guessed.
+  const rows: Say = element ? say : { ...say, names: { ...names, fact: (_, path) => path } }
+  const of = element ?? subject
   const clauses = a.filter ? readCondition(a.filter) : []
-  const conditions = clauses === null ? [t('sentence.raw')] : clauses.map((c) => sayClause(c, element, say))
+  const conditions = clauses === null ? [t('sentence.raw')] : clauses.map((c) => sayClause(c, of, rows))
   const listed = names.list(subject, a.list)
   const list =
     conditions.length > 0
@@ -123,9 +129,9 @@ function sayAggregation(a: Aggregation, subject: string, say: Say): string {
           conditions: listFormat(conditions, say.locale, 'conjunction'),
         })
       : listed
-  const field = a.field ? names.fact(element, a.field) : ''
+  const field = a.field ? rows.names.fact(of, a.field) : ''
   const said = t(`sentence.aggregate.${a.function}`, { list, field })
-  const time = a.time ? names.fact(element, a.time) : ''
+  const time = a.time ? rows.names.fact(of, a.time) : ''
   const window = parseWindow(a.window)
   if (window && window.unit === 'd' && window.n === 0)
     return t('sentence.window.today', { aggregate: said, time })

@@ -19,8 +19,8 @@ its JSON.
   too. The application's facts (`Engine::facts`) are unchanged by them.
 - **`Formula`, `Aggregation`, `Function` and `Window` are `Serialize` and
   `Deserialize` whatever the features**, where they were with `serde`
-  alone; the feature now serializes values only. **`Facts` is `Clone`**,
-  cheaply: its catalogue and its defined facts are shared.
+  alone; the feature now serializes values only. **`Facts` is `Clone`**:
+  the catalogue and each defined fact are shared, not copied.
 - **`Engine::describe`** may draft calculated facts of the rule's own: the
   instruction says when and how, and the schema of the answer holds them.
   One that does not read or check is taken out whole and said at `facts`.
@@ -30,9 +30,9 @@ its JSON.
   conditions, a window of hours, days or the same weekday of weeks, numbers,
   and arithmetic between terms. Each is offered in the conditions with the
   type its formula has, a rename renames what names it, the sentence says
-  what it is (`Sentence::facts`, `sayFormula`), and what the crate would
+  what it is (`Sentence.facts`, `sayFormula`), and what the crate would
   refuse is shown beside its part. `useRuleEditor` has `ownFacts`, `lists`,
-  `addFact`, `removeFact`, `renameFact`, `term`, `setTerm`, `setFunction`,
+  `addFact`, `removeFact`, `setFactName`, `renameFact`, `term`, `setTerm`, `setFunction`,
   `setList`, `setField`, `setTime`, `setWindow`, `setTermKind`,
   `setNumber`, `combine`, `setArithmetic`, `keepSide`, `fieldsAt`,
   `timesAt`, `elementAt`, `filterFacts`, `filter` and `problemsInFact`;
@@ -41,7 +41,8 @@ its JSON.
   `replaceTerm`, `termPart`, `termsOf`, `arithmetic`, `arithmeticOf`,
   `sidesOf`, `factParts`), `valueTypeOf`, `withRuleFacts`,
   `newAggregation`, `nameTaken`, `freeName`, `withFunction`, `withList`,
-  `withWindow`, `renameFact`, `FUNCTIONS`, `ARITHMETIC`, `WINDOW_UNITS`,
+  `withWindow`, `renameFact`, `isFactName`, `RESERVED`, `FUNCTIONS`,
+  `ARITHMETIC`, `WINDOW_UNITS`,
   `MOST_FACTS`, `MOST_TERMS`; the types `CalculatedFact`, `Formula`,
   `Aggregation`, `AggregateFunction` and `TimeWindow`, generated from the
   crate's; `Names::list`, and `Say::listing`; messages `calculated.*`,

@@ -253,8 +253,10 @@ function listRows(subject: string, row: Invoice | Customer, list: string, at: nu
     (byCustomer.get(customer) ?? []).filter((inv) => inv.issued <= at).map((inv) => factsAt(inv, at))
   if (list === 'invoices_by_customer' && !invoice) return theirs()
   if (list === 'customer.invoices_by_customer' && invoice) return theirs()
-  if (list === 'payments_by_invoice' && invoice)
-    return invoice.paid != null && invoice.paid <= at ? [paymentFacts(invoice, at)] : []
+  const paid = (inv: Invoice) => (inv.paid != null && inv.paid <= at ? [paymentFacts(inv, at)] : [])
+  if (list === 'payments_by_invoice' && invoice) return paid(invoice)
+  if (list === 'invoices_by_customer.payments_by_invoice' && !invoice)
+    return (byCustomer.get(customer) ?? []).flatMap(paid)
   throw new Error(`This demo has no rows of ${list}.`)
 }
 

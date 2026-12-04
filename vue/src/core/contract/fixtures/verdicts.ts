@@ -544,6 +544,40 @@ export default [
     "refused": "facts[0].name"
   },
   {
+    "case": "a fact named as a reserved word",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "null"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].name"
+  },
+  {
     "case": "a fact named twice",
     "definition": {
       "actions": [

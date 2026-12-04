@@ -13,7 +13,7 @@ import { parseInterval, parseSchedule, parseTimeOfDay } from './durations.js'
 import {
   MOST_FACTS,
   MOST_TERMS,
-  NAME,
+  isFactName,
   isTime,
   nameTaken,
   parseWindow,
@@ -86,6 +86,8 @@ function texts(action: Action): [string, string][] {
       return []
   }
 }
+
+const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** What is wrong with `definition`, as far as the catalogue says, every
  * part once, in the order of the steps. */
@@ -261,8 +263,7 @@ function factProblem(
   )
   if (texts.some((t) => t != null && [...t].length > LONGEST_TEXT))
     return { at: '.formula', code: 'too_long', params: { most: LONGEST_TEXT } }
-  if (!NAME.test(fact.name) || fact.name === 'now')
-    return { at: '.name', code: 'fact_name', params: { name: fact.name } }
+  if (!isFactName(fact.name)) return { at: '.name', code: 'fact_name', params: { name: fact.name } }
   if (taken(fact.name)) return { at: '.name', code: 'fact_name_taken', params: { name: fact.name } }
 
   const aggregation = (a: Aggregation): FactProblem | null => {

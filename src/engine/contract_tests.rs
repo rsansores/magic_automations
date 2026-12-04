@@ -521,13 +521,25 @@ fn the_package_knows_the_longest_description() {
     assert!(source.contains(&format!("export const LONGEST_DESCRIPTION = {most}\n")));
 }
 
-/// The package bounds a rule's calculated facts as the crate does.
+/// The package names and bounds a rule's calculated facts as the crate
+/// does.
 #[test]
-fn the_package_knows_how_many_calculated_facts_a_rule_has() {
+fn the_package_names_and_bounds_calculated_facts_as_the_crate_does() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vue/src/core/formula.ts");
     let source = std::fs::read_to_string(path).unwrap();
     assert!(source.contains(&format!("export const MOST_FACTS = {MOST_FACTS}\n")));
     assert!(source.contains(&format!("export const MOST_TERMS = {MOST_TERMS}\n")));
+    let listed = source
+        .split_once("export const RESERVED: readonly string[] = [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(list, _)| list)
+        .expect("formula.ts lists the reserved words");
+    let words: Vec<&str> = listed
+        .split(',')
+        .map(|w| w.trim().trim_matches('\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    assert_eq!(words, crate::catalog::RESERVED);
 }
 
 /// A host's vocabulary is the package's `Catalogue` but its facts: what
@@ -836,6 +848,10 @@ fn the_package_refuses_what_the_crate_refuses() {
         ),
         ("a fact named as no name", fact("open 30d", open().into())),
         ("a fact named now", fact("now", open().into())),
+        (
+            "a fact named as a reserved word",
+            fact("null", open().into()),
+        ),
         (
             "a fact named twice",
             manual()

@@ -34,8 +34,36 @@ export const MOST_FACTS = 16
 /** The most aggregations and numbers one formula has. */
 export const MOST_TERMS = 16
 
-/** What a fact's name is: an ASCII letter or `_`, then letters, digits and `_`. */
-export const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+/** The words CEL reserves, which name no fact. */
+export const RESERVED: readonly string[] = [
+  'as',
+  'break',
+  'const',
+  'continue',
+  'else',
+  'false',
+  'for',
+  'function',
+  'if',
+  'import',
+  'in',
+  'let',
+  'loop',
+  'namespace',
+  'null',
+  'package',
+  'return',
+  'true',
+  'var',
+  'void',
+  'while',
+]
+
+/** Whether `name` can name a calculated fact: an ASCII letter or `_`, then
+ * letters, digits and `_`, no reserved word, and not `now`. */
+export function isFactName(name: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name !== 'now' && !RESERVED.includes(name)
+}
 
 /** A list of rows a calculated fact can aggregate: a path of relations
  * from the rule's subject, at least one of which leads to many rows. */
@@ -344,7 +372,10 @@ export function withFunction(
   const next: Aggregation = { ...a, function: fn }
   if (fn === 'count') delete next.field
   else if (!fields.some((f) => f.path === a.field)) {
-    if (fields[0]) next.field = fields[0].path
+    // A key says little summed or picked: another field first.
+    const key = (f: FactOption) => f.name === 'id' || f.name.endsWith('_id')
+    const first = fields.find((f) => !key(f)) ?? fields[0]
+    if (first) next.field = first.path
     else delete next.field
   }
   if (fn === 'last' && !next.time) {
@@ -386,42 +417,47 @@ export function withWindow(
   return next
 }
 
-/** The rule with its `index`th fact named `name`, and — when it was a name
- * of its own and the new one is too — what named it renamed with it: the
- * clauses of its conditions, the facts told the AI and every `{{…}}`. A
- * condition that does not read as clauses is left as written. */
+/** The rule with its `index`th fact named `name`, and — when `from`, the
+ * name its uses say (its name by default), and `name` are both its own to
+ * have — what named it renamed with it: the clauses of its conditions, the
+ * facts told the AI and every `{{…}}`. A condition that does not read as
+ * clauses is left as written. A field that types a name a keystroke at a
+ * time renames from the name it started with, so a name on the way that is
+ * taken or no name cuts nothing loose. */
 export function renameFact(
   listing: Listing,
   definition: Definition,
   index: number,
   name: string,
+  from?: string,
 ): Definition {
   const facts = definition.facts ?? []
   const old = facts[index]
   if (!old) return definition
+  const was = from ?? old.name
   const renamed: Definition = {
     ...definition,
     facts: facts.map((f, i) => (i === index ? { ...f, name } : f)),
   }
-  const own = (n: string, d: Definition) => NAME.test(n) && n !== 'now' && !nameTaken(listing, d, n, index)
-  if (old.name === name || !own(old.name, definition) || !own(name, renamed)) return renamed
+  const own = (n: string, d: Definition) => isFactName(n) && !nameTaken(listing, d, n, index)
+  if (was === name || !own(was, renamed) || !own(name, renamed)) return renamed
   const types = withRuleFacts(listing, renamed)
   const typeOf = (path: string) => factAt(types, renamed.subject, path)?.valueType
   const condition = (cel: string | null | undefined) => {
     const clauses = readCondition(cel)
-    if (!clauses || !clauses.some((c) => c.fact === old.name)) return cel
+    if (!clauses || !clauses.some((c) => c.fact === was)) return cel
     return writeCondition(
-      clauses.map((c) => (c.fact === old.name ? { ...c, fact: name } : c)),
+      clauses.map((c) => (c.fact === was ? { ...c, fact: name } : c)),
       typeOf,
     )
   }
   const text = (value: string) =>
-    pieces(value).some((p) => 'name' in p && p.name === old.name)
+    pieces(value).some((p) => 'name' in p && p.name === was)
       ? pieces(value)
-          .map((p) => ('text' in p ? p.text : `{{${p.name === old.name ? name : p.name}}}`))
+          .map((p) => ('text' in p ? p.text : `{{${p.name === was ? name : p.name}}}`))
           .join('')
       : value
-  const told = (list: string[]) => list.map((f) => (f === old.name ? name : f))
+  const told = (list: string[]) => list.map((f) => (f === was ? name : f))
   const deep = (value: unknown): unknown =>
     typeof value === 'string'
       ? text(value)
