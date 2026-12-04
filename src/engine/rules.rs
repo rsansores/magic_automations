@@ -1,8 +1,9 @@
 //! Rules and their versions, as data: saving a rule checks it, editing one
 //! saves a version, and the switches that start and stop it.
 
+use super::check;
 use super::jobs::{self, Cancel};
-use super::{time, Definition, Engine, Error, Invalid, Rule, RuleId, Trigger, Version};
+use super::{time, Definition, Engine, Error, Invalid, Rule, RuleId, SharedFact, Trigger, Version};
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
 use sqlx::types::Json;
@@ -49,10 +50,23 @@ fn trigger_columns(definition: &Definition) -> (&'static str, Vec<String>) {
 }
 
 impl Engine {
-    /// Checks `definition` against the facts and against the database, which
-    /// must know its time zone.
-    async fn checked(&self, conn: &mut PgConnection, definition: &Definition) -> Result<(), Error> {
-        self.check(definition)?;
+    /// Checks `definition`, saved after `previous` if it is an edit,
+    /// against the facts and its owner's `shared` facts, and against the
+    /// database, which must know its time zone.
+    async fn checked(
+        &self,
+        conn: &mut PgConnection,
+        shared: &[SharedFact],
+        definition: &Definition,
+        previous: Option<&Definition>,
+    ) -> Result<(), Error> {
+        check::check(
+            definition,
+            &self.facts(),
+            shared,
+            check::Mode::Save(previous),
+            self.0.executor.as_deref(),
+        )?;
         let (zone, offset) = crate::query::time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
         if !offset {
@@ -75,12 +89,15 @@ impl Engine {
     }
 
     /// Saves a new rule of `owner` named `name`, inactive, as its version 1,
-    /// once checked; `by` is who saved it, as the application names them.
+    /// once checked, with the owner's shared facts
+    /// ([`SharedFacts`](super::SharedFacts)); `by` is who saved it, as the
+    /// application names them.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
-    /// for a name the owner has.
+    /// for a name the owner has, [`Error::Failure`] when the shared facts
+    /// cannot be read.
     pub async fn create(
         &self,
         owner: &str,
@@ -92,8 +109,9 @@ impl Engine {
             return Err(Invalid::new("name", "a rule has a name").into());
         }
         let now = clamped(self.now());
+        let shared = self.shared_of(owner).await?;
         let mut tx = self.pool().begin().await?;
-        self.checked(&mut tx, &definition).await?;
+        self.checked(&mut tx, &shared, &definition, None).await?;
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
              VALUES ($1, $2, 1, $3) ON CONFLICT (owner, name) DO NOTHING RETURNING id",
@@ -112,15 +130,18 @@ impl Engine {
         self.rule(RuleId(id)).await
     }
 
-    /// Saves `definition` as the rule's next version, once checked: what
-    /// fires from now on is it, and every run says which version ran.
+    /// Saves `definition` as the rule's next version, once checked, with
+    /// its owner's shared facts — a fact of its own keeps a shared fact's
+    /// name it had before that one came: what fires from now on is it, and
+    /// every run says which version ran.
     /// Its follow-ups and approvals that wait, of the versions before, are
     /// cancelled, each logged; its other jobs run as their version said.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check,
-    /// [`Error::UnknownRule`].
+    /// [`Error::UnknownRule`], [`Error::Failure`] when the shared facts
+    /// cannot be read.
     pub async fn edit(
         &self,
         rule: RuleId,
@@ -128,8 +149,8 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<Rule, Error> {
         let now = clamped(self.now());
+        let shared = self.shared_of(&self.rule(rule).await?.owner).await?;
         let mut tx = self.pool().begin().await?;
-        self.checked(&mut tx, &definition).await?;
         let previous: Option<(i32, Json<Definition>)> = sqlx::query_as(
             "SELECT r.version, v.definition FROM magic_automations.rules r \
              JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version \
@@ -139,6 +160,8 @@ impl Engine {
         .fetch_optional(&mut *tx)
         .await?;
         let (version, previous) = previous.ok_or(Error::UnknownRule(rule))?;
+        self.checked(&mut tx, &shared, &definition, Some(&previous.0))
+            .await?;
         let version = version + 1;
         insert_version(&mut tx, rule.0, version, &definition, by, now).await?;
         let next = first_tick(&mut tx, &definition, self.now()).await?;

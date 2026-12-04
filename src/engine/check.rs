@@ -2,9 +2,12 @@
 //! runs: its subject, trigger, conditions, guards, and every `{{…}}`.
 
 use super::template::{self, is_context};
-use super::{Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, Trigger};
+use super::{
+    Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, Saving, SharedFact,
+    Trigger,
+};
 use crate::catalog::is_name;
-use crate::Facts;
+use crate::{Facts, Formula};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -51,6 +54,28 @@ impl Invalid {
     pub fn reason(&self) -> &str {
         &self.reason
     }
+
+    /// The same, its part a part of `whole`.
+    pub(crate) fn within(mut self, whole: &str) -> Self {
+        self.part = if self.part.is_empty() {
+            whole.to_owned()
+        } else {
+            format!("{whole}.{}", self.part)
+        };
+        self
+    }
+}
+
+/// Whether a rule is checked to be saved, or read to run.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Mode<'a> {
+    /// To be saved, after the version given if any: a fact of its own may
+    /// not have the name of a shared fact, unless that version had the
+    /// fact already — the shared one came after it.
+    Save(Option<&'a Definition>),
+    /// To run: a fact of its own is read in place of a shared fact of its
+    /// subject that has its name.
+    Run,
 }
 
 impl fmt::Display for Invalid {
@@ -92,15 +117,18 @@ impl Scope {
     }
 }
 
-/// Checks `definition` against `facts` (and the operations `executor`
-/// knows, if any), and says what it reads, and the facts it is read
-/// against: `facts` and the rule's own calculated facts.
+/// Checks `definition` against `facts` and the owner's `shared` facts (and
+/// the operations `executor` knows, if any), and says what it reads, and
+/// the facts it is read against: `facts`, the shared facts and the rule's
+/// own calculated facts.
 pub(crate) fn check<'a>(
     definition: &Definition,
     facts: &'a Facts,
+    shared: &[SharedFact],
+    mode: Mode<'_>,
     executor: Option<&dyn ActionExecutor>,
 ) -> Result<(Reads, Cow<'a, Facts>), Invalid> {
-    let (reads, facts, mut problems) = examine(definition, facts, executor);
+    let (reads, facts, mut problems) = examine(definition, facts, shared, mode, executor);
     if problems.is_empty() {
         Ok((reads, facts))
     } else {
@@ -114,19 +142,77 @@ pub(crate) fn check<'a>(
 pub(crate) fn problems(
     definition: &Definition,
     facts: &Facts,
+    shared: &[SharedFact],
+    mode: Mode<'_>,
     executor: Option<&dyn ActionExecutor>,
 ) -> (Reads, Vec<Invalid>) {
-    let (reads, _, problems) = examine(definition, facts, executor);
+    let (reads, _, problems) = examine(definition, facts, shared, mode, executor);
     (reads, problems)
 }
 
-/// `facts` with the calculated facts of `definition` defined on its
-/// subject, each that checks; and what is wrong with the others.
-fn own_facts<'a>(definition: &Definition, facts: &'a Facts) -> (Cow<'a, Facts>, Vec<Invalid>) {
-    if definition.facts.is_empty() {
+/// What is wrong with `formula` before it is checked against the
+/// catalogue — too many terms, too long a text — as a part under it.
+fn bounded(formula: &Formula) -> Result<(), Invalid> {
+    if formula.terms() > MOST_TERMS {
+        return Err(Invalid::new(
+            "",
+            format!("a formula has {MOST_TERMS} aggregations and numbers at most"),
+        ));
+    }
+    let long = formula.aggregations().into_iter().any(|a| {
+        [Some(a.list()), a.field(), a.condition(), a.time()]
+            .into_iter()
+            .flatten()
+            .any(|t| t.chars().count() > LONGEST_TEXT)
+    });
+    if long {
+        return Err(Invalid::new(
+            "",
+            format!("it holds a text longer than {LONGEST_TEXT} characters"),
+        ));
+    }
+    Ok(())
+}
+
+/// `facts` with the owner's `shared` facts, each that checks, but those a
+/// fact of `definition`'s own takes the place of.
+pub(crate) fn with_shared(definition: &Definition, facts: &Facts, shared: &[SharedFact]) -> Facts {
+    let mut with = facts.clone();
+    for fact in shared {
+        let mine = fact.subject == definition.subject
+            && definition.facts.iter().any(|f| f.name == fact.name);
+        if !mine && bounded(&fact.formula).is_ok() {
+            // A shared fact that does not check is none: what names it is
+            // refused, saying so.
+            let _ = with.define_at(&fact.subject, &fact.name, fact.formula.clone());
+        }
+    }
+    with
+}
+
+/// `facts` as a run of `definition` reads them: with the owner's `shared`
+/// facts and the rule's own, each that checks.
+pub(crate) fn context<'a>(
+    definition: &Definition,
+    facts: &'a Facts,
+    shared: &[SharedFact],
+) -> Cow<'a, Facts> {
+    own_facts(definition, facts, shared, Mode::Run).0
+}
+
+/// `facts` with the owner's `shared` facts and the calculated facts of
+/// `definition` defined, each that checks; and what is wrong with the
+/// rule's own.
+fn own_facts<'a>(
+    definition: &Definition,
+    facts: &'a Facts,
+    shared: &[SharedFact],
+    mode: Mode<'_>,
+) -> (Cow<'a, Facts>, Vec<Invalid>) {
+    if definition.facts.is_empty() && shared.is_empty() {
         return (Cow::Borrowed(facts), Vec::new());
     }
-    let mut own = facts.clone();
+    let mut own = with_shared(definition, facts, shared);
     let mut problems = Vec::new();
     if definition.facts.len() > MOST_FACTS {
         problems.push(Invalid::new(
@@ -136,25 +222,22 @@ fn own_facts<'a>(definition: &Definition, facts: &'a Facts) -> (Cow<'a, Facts>, 
     }
     for (i, fact) in definition.facts.iter().enumerate().take(MOST_FACTS) {
         let part = format!("facts[{i}]");
-        if fact.formula.terms() > MOST_TERMS {
-            problems.push(Invalid::new(
-                format!("{part}.formula"),
-                format!("a formula has {MOST_TERMS} aggregations and numbers at most"),
-            ));
+        if let Err(problem) = bounded(&fact.formula) {
+            problems.push(problem.within(&format!("{part}.formula")));
             continue;
         }
-        let long = fact.formula.aggregations().into_iter().any(|a| {
-            [Some(a.list()), a.field(), a.condition(), a.time()]
-                .into_iter()
-                .flatten()
-                .any(|t| t.chars().count() > LONGEST_TEXT)
-        });
-        if long {
-            problems.push(Invalid::new(
-                format!("{part}.formula"),
-                format!("it holds a text longer than {LONGEST_TEXT} characters"),
-            ));
-            continue;
+        if let Mode::Save(previous) = mode {
+            let kept = previous.is_some_and(|p| p.facts.iter().any(|f| f.name == fact.name));
+            if !kept && shared.iter().any(|s| s.name == fact.name) {
+                problems.push(Invalid::new(
+                    format!("{part}.name"),
+                    format!(
+                        "a shared fact is named `{}` already: a fact of the rule's own has \
+                         another name",
+                        fact.name
+                    ),
+                ));
+            }
         }
         if let Err(placed) = own.define_at(&definition.subject, &fact.name, fact.formula.clone()) {
             let (at, error) = *placed;
@@ -164,9 +247,93 @@ fn own_facts<'a>(definition: &Definition, facts: &'a Facts) -> (Cow<'a, Facts>, 
     (Cow::Owned(own), problems)
 }
 
+/// Checks `fact` as a shared fact of an owner whose other shared facts
+/// are `others`: its subject, its name — no other shared fact, field,
+/// relation or fact of its subject has it — its formula and its
+/// description. Parts are of the fact: `name`, `formula.aggregate.list`.
+pub(crate) fn shared_fact(
+    facts: &Facts,
+    fact: &SharedFact,
+    others: &[SharedFact],
+) -> Result<(), Invalid> {
+    if facts.catalog().subject(&fact.subject).is_none() {
+        return Err(Invalid::new(
+            "subject",
+            format!("no subject is named `{}`", fact.subject),
+        ));
+    }
+    if is_name(&fact.name) && others.iter().any(|o| o.name == fact.name) {
+        return Err(Invalid::new(
+            "name",
+            format!("a shared fact is named `{}` already", fact.name),
+        ));
+    }
+    bounded(&fact.formula).map_err(|e| e.within("formula"))?;
+    facts
+        .clone()
+        .define_at(&fact.subject, &fact.name, fact.formula.clone())
+        .map_err(|placed| {
+            let (at, error) = *placed;
+            Invalid::new(at.trim_start_matches('.'), error.to_string())
+        })?;
+    if let Some(description) = &fact.description {
+        if description.chars().count() > LONGEST_TEXT {
+            return Err(Invalid::new(
+                "description",
+                format!("it is longer than {LONGEST_TEXT} characters"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks `saving` — each shared fact it creates or changes, then its rule
+/// with the shared facts as they will be — against `facts` and the owner's
+/// `shared` facts as they are, the rule saved after `previous` if it is an
+/// edit. Says the owner's shared facts once it is saved.
+pub(crate) fn saving(
+    saving: &Saving,
+    facts: &Facts,
+    shared: &[SharedFact],
+    previous: Option<&Definition>,
+    executor: Option<&dyn ActionExecutor>,
+) -> Result<Vec<SharedFact>, Invalid> {
+    let mut after = shared.to_vec();
+    for (i, fact) in saving.create.iter().enumerate() {
+        shared_fact(facts, fact, &after).map_err(|e| e.within(&format!("create[{i}]")))?;
+        after.push(fact.clone());
+    }
+    for (i, fact) in saving.update.iter().enumerate() {
+        let at = after
+            .iter()
+            .position(|s| s.name == fact.name)
+            .ok_or_else(|| {
+                Invalid::new(
+                    format!("update[{i}].name"),
+                    format!("no shared fact is named `{}`", fact.name),
+                )
+            })?;
+        let mut others = after.clone();
+        others.remove(at);
+        shared_fact(facts, fact, &others).map_err(|e| e.within(&format!("update[{i}]")))?;
+        after[at] = fact.clone();
+    }
+    check(
+        &saving.definition,
+        facts,
+        &after,
+        Mode::Save(previous),
+        executor,
+    )
+    .map_err(|e| e.within("definition"))?;
+    Ok(after)
+}
+
 fn examine<'a>(
     definition: &Definition,
     facts: &'a Facts,
+    shared: &[SharedFact],
+    mode: Mode<'_>,
     executor: Option<&dyn ActionExecutor>,
 ) -> (Reads, Cow<'a, Facts>, Vec<Invalid>) {
     let subject = match facts.catalog().subject(&definition.subject) {
@@ -192,7 +359,7 @@ fn examine<'a>(
         );
     };
     let key = key.len();
-    let (own, mut found) = own_facts(definition, facts);
+    let (own, mut found) = own_facts(definition, facts, shared, mode);
     let mut checker = Checker {
         facts: &own,
         definition,
@@ -548,6 +715,7 @@ impl Checker<'_> {
 mod tests {
     use super::*;
     use crate::catalog::tests::sample;
+    use crate::engine::Saving;
     use crate::engine::{AiCondition, Channel, Interval, Variable};
     use serde_json::json;
 
@@ -575,7 +743,7 @@ mod tests {
     }
 
     fn part(definition: &Definition) -> String {
-        check(definition, &facts(), None)
+        check(definition, &facts(), &[], Mode::Run, None)
             .map(|(reads, _)| reads)
             .unwrap_err()
             .part()
@@ -596,7 +764,7 @@ mod tests {
             .action(notify(
                 "{{status}} order of {{customer.name}}, because {{ai.why}}",
             ));
-        let (reads, _) = check(&definition, &facts(), None).unwrap();
+        let (reads, _) = check(&definition, &facts(), &[], Mode::Run, None).unwrap();
         assert_eq!(reads.paths, ["customer.vip", "customer.name", "status"]);
     }
 
@@ -610,7 +778,7 @@ mod tests {
                 then: vec![notify("{{ai.answer}} {{document.url}}")],
             }],
         });
-        assert!(check(&document, &facts(), None).is_ok());
+        assert!(check(&document, &facts(), &[], Mode::Run, None).is_ok());
         assert_eq!(
             part(&rule().action(notify("{{document.url}}"))),
             "actions[0].title"
@@ -724,9 +892,9 @@ mod tests {
                 input: json!({"order": "{{id}}", "note": ["{{customer.name}}"]}),
             })
         };
-        let (reads, _) = check(&write("ship"), &facts(), Some(&Known)).unwrap();
+        let (reads, _) = check(&write("ship"), &facts(), &[], Mode::Run, Some(&Known)).unwrap();
         assert_eq!(reads.paths, ["customer.name", "id"]);
-        let refused = check(&write("sink"), &facts(), Some(&Known)).unwrap_err();
+        let refused = check(&write("sink"), &facts(), &[], Mode::Run, Some(&Known)).unwrap_err();
         assert_eq!(
             (refused.part(), refused.reason()),
             ("actions[0].operation", "unknown")
@@ -755,7 +923,7 @@ mod tests {
             .condition("paid_30d >= 3 && average > 100.0")
             .action(notify("{{name}} paid {{paid_30d}} orders"));
         let facts = facts();
-        let (reads, own) = check(&definition, &facts, None).unwrap();
+        let (reads, own) = check(&definition, &facts, &[], Mode::Run, None).unwrap();
         assert_eq!(reads.paths, ["name", "paid_30d"]);
         assert!(own.defined("customers", "paid_30d").is_some());
         assert!(facts.defined("customers", "paid_30d").is_none());
@@ -764,7 +932,7 @@ mod tests {
             let definition = Definition::new("customers", Trigger::Manual)
                 .fact(fact)
                 .action(notify("x"));
-            let error = check(&definition, &facts, None).unwrap_err();
+            let error = check(&definition, &facts, &[], Mode::Run, None).unwrap_err();
             (error.part().to_owned(), error.reason().to_owned())
         };
         let count = || Formula::from(Aggregation::count("orders_by_customer"));
@@ -834,14 +1002,21 @@ mod tests {
             .fact(CalculatedFact::new("n", count()))
             .action(notify("x"));
         assert_eq!(
-            check(&twice, &facts, None).unwrap_err().part(),
+            check(&twice, &facts, &[], Mode::Run, None)
+                .unwrap_err()
+                .part(),
             "facts[1].name"
         );
         let mut many = Definition::new("customers", Trigger::Manual).action(notify("x"));
         for i in 0..=MOST_FACTS {
             many = many.fact(CalculatedFact::new(format!("n{i}"), count()));
         }
-        assert_eq!(check(&many, &facts, None).unwrap_err().part(), "facts");
+        assert_eq!(
+            check(&many, &facts, &[], Mode::Run, None)
+                .unwrap_err()
+                .part(),
+            "facts"
+        );
         // A fact that does not check is no fact: the condition naming it is
         // refused too.
         let broken = Definition::new("customers", Trigger::Manual)
@@ -851,11 +1026,238 @@ mod tests {
             ))
             .condition("x > 0")
             .action(notify("x"));
-        let parts: Vec<String> = problems(&broken, &facts, None)
+        let parts: Vec<String> = problems(&broken, &facts, &[], Mode::Run, None)
             .1
             .iter()
             .map(|p| p.part().to_owned())
             .collect();
         assert_eq!(parts, ["facts[0].formula.aggregate.list", "condition"]);
+    }
+
+    fn spent() -> SharedFact {
+        SharedFact::new(
+            "customers",
+            "spent",
+            crate::Aggregation::sum("orders_by_customer", "total").into(),
+        )
+    }
+
+    fn own_count(name: &str) -> crate::engine::CalculatedFact {
+        crate::engine::CalculatedFact::new(
+            name,
+            crate::Aggregation::count("orders_by_customer").into(),
+        )
+    }
+
+    #[test]
+    fn a_rule_names_its_owners_shared_facts_as_any_fact() {
+        let facts = facts();
+        let shared = [spent()];
+        let rule = Definition::new("orders", Trigger::Manual)
+            .condition("customer.spent > 100.0")
+            .action(notify("{{customer.spent}}"));
+        let (reads, _) = check(&rule, &facts, &shared, Mode::Save(None), None).unwrap();
+        assert_eq!(reads.paths, ["customer.spent"]);
+        assert_eq!(
+            check(&rule, &facts, &[], Mode::Save(None), None)
+                .unwrap_err()
+                .part(),
+            "condition"
+        );
+        // A shared fact that no longer checks is none.
+        let broken = [SharedFact::new(
+            "customers",
+            "spent",
+            crate::Aggregation::sum("purchases", "total").into(),
+        )];
+        assert_eq!(
+            check(&rule, &facts, &broken, Mode::Run, None)
+                .unwrap_err()
+                .part(),
+            "condition"
+        );
+    }
+
+    #[test]
+    fn a_fact_of_the_rules_own_takes_the_place_of_a_shared_fact_of_its_name() {
+        let facts = facts();
+        let shared = [spent()];
+        let rule = Definition::new("customers", Trigger::Manual)
+            .fact(own_count("spent"))
+            .condition("spent == 1")
+            .action(notify("x"));
+        // Read to run, its own is the one read: a count, an int.
+        let (_, own) = check(&rule, &facts, &shared, Mode::Run, None).unwrap();
+        assert_eq!(
+            own.defined("customers", "spent"),
+            Some(crate::ValueType::Int)
+        );
+        // Saved, a fact of its own does not take a shared fact's name…
+        let refused = check(&rule, &facts, &shared, Mode::Save(None), None).unwrap_err();
+        assert_eq!(refused.part(), "facts[0].name");
+        assert!(refused.reason().contains("a shared fact is named `spent`"));
+        // …unless the version it follows had it, before the shared one came.
+        assert!(check(&rule, &facts, &shared, Mode::Save(Some(&rule)), None).is_ok());
+        let renamed = Definition::new("customers", Trigger::Manual)
+            .fact(own_count("orders"))
+            .action(notify("x"));
+        assert!(check(&rule, &facts, &shared, Mode::Save(Some(&renamed)), None).is_err());
+        // Nor the name of a field or of another fact of the subject.
+        let field = rule.clone().fact(own_count("name"));
+        let refused = check(&field, &facts, &[], Mode::Save(None), None).unwrap_err();
+        assert_eq!(
+            (refused.part(), refused.reason()),
+            (
+                "facts[1].name",
+                "`customers` has a field or relation named `name` already"
+            )
+        );
+        let twice = rule.clone().fact(own_count("spent"));
+        let refused = check(&twice, &facts, &[], Mode::Save(None), None).unwrap_err();
+        assert_eq!(
+            (refused.part(), refused.reason()),
+            (
+                "facts[1].name",
+                "`customers` has a fact named `spent` already"
+            )
+        );
+    }
+
+    #[test]
+    fn a_shared_fact_is_checked_against_the_catalogue_and_the_other_shared_facts() {
+        let facts = facts();
+        let refused = |fact: SharedFact, others: &[SharedFact]| {
+            let invalid = shared_fact(&facts, &fact, others).unwrap_err();
+            (invalid.part().to_owned(), invalid.reason().to_owned())
+        };
+        assert!(shared_fact(&facts, &spent(), &[]).is_ok());
+        let on = |subject: &str, name: &str| {
+            SharedFact::new(
+                subject,
+                name,
+                crate::Aggregation::count("orders_by_customer").into(),
+            )
+        };
+        assert_eq!(
+            refused(spent(), &[on("districts", "spent")]),
+            (
+                "name".into(),
+                "a shared fact is named `spent` already".into()
+            )
+        );
+        assert_eq!(
+            refused(on("customers", "name"), &[]),
+            (
+                "name".into(),
+                "`customers` has a field or relation named `name` already".into()
+            )
+        );
+        assert_eq!(refused(on("customers", "Spent 30d"), &[]).0, "name");
+        assert_eq!(refused(on("planets", "x"), &[]).0, "subject");
+        assert_eq!(
+            refused(on("districts", "x"), &[]).0,
+            "formula.aggregate.list"
+        );
+        let mut long = spent();
+        long.description = Some("x".repeat(LONGEST_TEXT + 1));
+        assert_eq!(refused(long, &[]).0, "description");
+        let mut app = facts.clone();
+        app.define(
+            "customers",
+            "orders",
+            crate::Aggregation::count("orders_by_customer").into(),
+        )
+        .unwrap();
+        let invalid = shared_fact(&app, &on("customers", "orders"), &[]).unwrap_err();
+        assert_eq!(invalid.part(), "name");
+    }
+
+    #[test]
+    fn what_an_editor_saves_is_checked_whole_each_part_where_it_is() {
+        let facts = facts();
+        let shared = vec![spent()];
+        let rule = Definition::new("customers", Trigger::Manual)
+            .condition("spent > 10.0 && orders_7d > 1")
+            .action(notify("x"));
+        let week = crate::Aggregation::count("orders_by_customer")
+            .within(crate::Window::Days(7))
+            .by("placed_at");
+        let made = SharedFact::new("customers", "orders_7d", week.clone().into());
+        let saving = Saving::new(rule.clone()).create(made.clone());
+        let after = super::saving(&saving, &facts, &shared, None, None).unwrap();
+        assert_eq!(after, [spent(), made.clone()]);
+        // Without it, the rule names what is not there.
+        let refused =
+            super::saving(&Saving::new(rule.clone()), &facts, &shared, None, None).unwrap_err();
+        assert_eq!(refused.part(), "definition.condition");
+        // Made twice, it is refused.
+        let refused = super::saving(&saving, &facts, &after, None, None).unwrap_err();
+        assert_eq!(refused.part(), "create[0].name");
+        // Changed, it is what it is from now on; one that is not there is
+        // refused.
+        let month = SharedFact::new(
+            "customers",
+            "spent",
+            crate::Aggregation::sum("orders_by_customer", "total")
+                .within(crate::Window::Days(30))
+                .by("placed_at")
+                .into(),
+        );
+        let changed = super::saving(
+            &Saving::new(rule.clone()).update(month.clone()),
+            &facts,
+            &after,
+            Some(&rule),
+            None,
+        )
+        .unwrap();
+        assert_eq!(changed, [month.clone(), made.clone()]);
+        let refused = super::saving(
+            &Saving::new(rule.clone()).update(SharedFact::new("customers", "nothing", week.into())),
+            &facts,
+            &after,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(refused.part(), "update[0].name");
+        let mut wrong = month;
+        wrong.formula = crate::Aggregation::sum("orders_by_customer", "status").into();
+        let refused = super::saving(
+            &Saving::new(rule.clone()).update(wrong),
+            &facts,
+            &after,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(refused.part(), "update[0].formula.aggregate.field");
+        // A private fact shared: it leaves the rule, and becomes the owner's.
+        let private = Definition::new("customers", Trigger::Manual)
+            .fact(own_count("orders_ever"))
+            .condition("orders_ever > 1")
+            .action(notify("x"));
+        let shared_now = Definition::new("customers", Trigger::Manual)
+            .condition("orders_ever > 1")
+            .action(notify("x"));
+        let made = SharedFact::new("customers", "orders_ever", own_count("x").formula);
+        assert!(super::saving(
+            &Saving::new(shared_now).create(made.clone()),
+            &facts,
+            &shared,
+            Some(&private),
+            None
+        )
+        .is_ok());
+        // Kept private beside a shared one of its name, it is refused.
+        let refused = super::saving(
+            &Saving::new(private).create(made),
+            &facts,
+            &shared,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(refused.part(), "definition.facts[0].name");
     }
 }

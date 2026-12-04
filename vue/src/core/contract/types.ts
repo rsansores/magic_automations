@@ -115,6 +115,76 @@ name: string,
 formula: Formula, };
 
 /**
+ * A calculated fact an owner shares among its rules: a name on a
+ * subject, the value of a formula for each of its rows, which any rule of
+ * the owner names as it names a field. The application keeps the owner's
+ * shared facts and hands them to the engine (`SharedFacts`),
+ * which reads each rule with those of its owner: a change to one changes
+ * every rule that names it, from its next run.
+ *
+ * Its name is unique among the owner's shared facts, and no field,
+ * relation or fact of its subject has it.
+ *
+ * ```
+ * use magic_automations::engine::SharedFact;
+ * use magic_automations::{Aggregation, Window};
+ *
+ * let spent = Aggregation::sum("orders_by_customer", "total")
+ *     .within(Window::Days(30))
+ *     .by("placed_at");
+ * let fact = SharedFact::new("customers", "spent_30d", spent.into())
+ *     .description("What the customer spent in the last 30 days");
+ * # let _ = fact;
+ * ```
+ */
+export type SharedFact = { 
+/**
+ * The subject it is a fact of.
+ */
+subject: string, 
+/**
+ * Its name: an ASCII letter or `_`, then letters, digits and `_`, and
+ * no word CEL reserves or `now`.
+ */
+name: string, 
+/**
+ * What it is.
+ */
+formula: Formula, 
+/**
+ * What it means, in words, for a person who picks it.
+ */
+description?: string | null, 
+/**
+ * How many of the owner's rules name it, as the application counts
+ * them ([`Definition::shared_uses`]): what an editor says before it is
+ * changed. The engine reads nothing of it.
+ */
+rules?: number | null, };
+
+/**
+ * What an editor saves: a rule, and the shared facts it creates or
+ * changes on the way — a fact made in the rule for every rule of the
+ * owner, a private one shared, a shared one edited from inside the rule.
+ * `Engine::check_saving` checks it whole;
+ * the application stores the shared facts, then the rule.
+ */
+export type Saving = { 
+/**
+ * The rule.
+ */
+definition: Definition, 
+/**
+ * The shared facts it creates: no shared fact has the name of one.
+ */
+create?: Array<SharedFact>, 
+/**
+ * The shared facts it changes, each by its name: what it is from now
+ * on, for every rule that names it.
+ */
+update?: Array<SharedFact>, };
+
+/**
  * A calculated fact's formula, stored as data: aggregations, numbers, and
  * arithmetic between them — no other language. Built with `+`, `-`, `*`
  * and `/`; a division by zero has no value (null).

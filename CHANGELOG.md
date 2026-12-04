@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.8.0 — unreleased
+
+Shared calculated facts: a calculated fact made inside a rule is the
+rule's alone, or used in every rule of its owner. The application keeps
+the shared ones, as it keeps everything else of its owners; the crate
+checks them, reads every rule with its owner's, finds and renames them in
+a rule, and the editor makes, shares, changes and copies them without
+leaving the rule.
+
+- **`SharedFact`** (a subject, a name, a `Formula`, a description, and the
+  number of rules that name it, for an editor) and the **`SharedFacts`**
+  trait, `Builder::shared_facts`: the engine asks for an owner's shared
+  facts when it saves one of its rules and each time one runs, so a shared
+  fact changed changes every rule that names it from its next run — no new
+  version of any of them — and its backtests, which test the past with the
+  facts as they are now. A rule names one as it names any fact: `spent_30d`
+  on its subject, `customer.spent_30d` through a relation. One that no
+  longer checks is none, and a rule that names it fails its runs, saying so.
+- **A fact of a rule's own takes the place of a shared fact of its subject
+  and name** in that rule: when it runs, it is the one read. Saved, a fact
+  of a rule's own may not have a shared fact's name — refused at
+  `facts[i].name` — unless the version the rule follows had it already,
+  before the shared one came.
+- **`Saving`** — a rule, and the shared facts it creates and those it
+  changes, as an editor sends them — and **`Engine::check_saving`**, which
+  checks it whole against the owner's shared facts and answers them as they
+  will be once saved, each refusal at its part (`create[0].name`,
+  `update[0].formula.aggregate.window`, `definition.condition`).
+  **`Engine::check_shared`** checks one shared fact against the others: its
+  name unique among them, no field, relation or fact of its subject, its
+  formula as `Facts::define` checks one. `Saving::from_json` reads one
+  strictly.
+- **`Definition::shared_uses`** says which of an owner's shared facts a rule
+  names — in its condition, its question to the AI and the facts it is told,
+  its texts and its follow-ups' rechecks — and
+  **`Definition::rename_shared`** renames one wherever it does: what an
+  application needs to say which rules use a shared fact, refuse to archive
+  one in use, and rename one.
+- **`Engine::describe`** is told the owner's shared facts
+  (`Vocabulary::shared`), among the facts of their subjects: a fact the AI
+  drafts whose formula a shared fact of its subject has already is left
+  out, the draft naming the shared one; one that has a shared fact's name
+  and another formula is named anew. A fact the AI drafts is the rule's own.
+- **Breaking:** `DefinitionError::NameTaken` is a field's or a relation's
+  name; a defined fact's is the new `DefinitionError::FactTaken`, whose
+  reason says so — so a refusal tells a field from a fact.
+- **`magic_automations_vue`**: the catalogue lists the owner's shared facts
+  (`Catalogue.shared`), offered beside the fields in every picker, each
+  rule's own taking the place of one of its name. In "Only if", a fact made
+  in the rule is used in other rules once ticked; the shared facts the rule
+  names are listed, each changed for every rule that uses it — the editor
+  asks first how, when other rules do (`others`), and offers a copy for
+  this rule alone, which the rule's conditions then name. `useRuleEditor`
+  says what to save (`saving`, a `Saving`; `RuleEditor` emits `saving`) and
+  shows a refusal of it beside its fact, and has `factScope`, `setShared`,
+  `sharedNamed`, `others`, `canChange`, `changeShared`, `copyShared`,
+  `changing`, `editShared` and `answerChange`; a shared fact the catalogue
+  comes to hold as the editor made it leaves the rule's facts. The core
+  has `withSharedFacts`, `sharedUses`, `renameShared` and `renameUses`;
+  `problemsOf` takes the catalogue's shared facts and what is being shared
+  (`Sharing`). The archive of a rule's own facts is the rule's: they are
+  in its definition.
+
 ## 0.7.0 — 2026-12-04
 
 - **Breaking: a rule's JSON refuses a key it does not have.** Every shape

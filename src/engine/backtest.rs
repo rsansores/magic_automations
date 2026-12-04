@@ -3,7 +3,7 @@
 //! no AI asked.
 
 use super::log::{key_text, plain};
-use super::run::held;
+use super::run::{held, Around};
 use super::{time, Engine, Error, Rule, RuleId, Trigger};
 use crate::value::rfc3339 as moment;
 use crate::{Scope, Value};
@@ -72,8 +72,11 @@ impl Engine {
     /// most per hour and its most per run hold it back as they would have.
     /// Rows are read as the history has them at each moment
     /// ([`History::table_at`](super::History::table_at)), as they are now
-    /// without one, aggregations by their time in either case. A rule run
-    /// only when asked has no moment of its own: it fires for nothing.
+    /// without one, aggregations by their time in either case. The shared
+    /// facts it names are as its owner shares them now
+    /// ([`SharedFacts`](super::SharedFacts)): a backtest says what a rule
+    /// as it is would have done. A rule run only when asked has no moment
+    /// of its own: it fires for nothing.
     ///
     /// # Errors
     ///
@@ -81,7 +84,7 @@ impl Engine {
     /// now, or holds more moments than the engine evaluates
     /// ([`Builder::most_moments`](super::Builder::most_moments));
     /// [`Error::NoHistory`] for an event rule, without a history;
-    /// [`Error::Failure`] when the history fails.
+    /// [`Error::Failure`] when the history or the shared facts fail.
     pub async fn backtest(
         &self,
         rule: RuleId,
@@ -107,6 +110,11 @@ impl Engine {
                 .collect::<BTreeMap<_, _>>()
         });
         let past = past.filter(|p| !p.is_empty());
+        let shared = self.shared_of(&rule.owner).await?;
+        let around = Around {
+            shared: &shared,
+            past: past.as_ref(),
+        };
         let definition = &rule.definition;
         let guards = &definition.guards;
         let sweep = matches!(definition.trigger, Trigger::Sweep { .. });
@@ -122,7 +130,7 @@ impl Engine {
                     definition.condition.as_deref(),
                     &moment.scope,
                     moment.at,
-                    past.as_ref(),
+                    &around,
                 )
                 .await?;
             let holds: Vec<_> = rows.iter().filter(|r| r.holds()).collect();

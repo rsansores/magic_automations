@@ -86,9 +86,17 @@ pub enum DefinitionError {
     /// condition says for the moment of the read.
     #[error("`{0}` is no name: an ASCII letter or _, then letters, digits and _, and not now")]
     InvalidName(String),
-    /// The subject has a field, a relation or a fact of that name already.
-    #[error("`{subject}` has a field, relation or fact named `{name}` already")]
+    /// The subject has a field or a relation of that name already.
+    #[error("`{subject}` has a field or relation named `{name}` already")]
     NameTaken {
+        /// The subject.
+        subject: String,
+        /// The name.
+        name: String,
+    },
+    /// The subject has a defined fact of that name already.
+    #[error("`{subject}` has a fact named `{name}` already")]
+    FactTaken {
         /// The subject.
         subject: String,
         /// The name.
@@ -238,11 +246,14 @@ impl Facts {
         if !is_name(name) || name == "now" {
             return Err(DefinitionError::InvalidName(name.to_owned()));
         }
-        if self.names(subject, name) {
-            return Err(DefinitionError::NameTaken {
-                subject: subject.name().to_owned(),
-                name: name.to_owned(),
-            });
+        let taken = |name: &str| (subject.name().to_owned(), name.to_owned());
+        if subject.field(name).is_some() || subject.relation(name).is_some() {
+            let (subject, name) = taken(name);
+            return Err(DefinitionError::NameTaken { subject, name });
+        }
+        if self.defined.contains_key(&taken(name)) {
+            let (subject, name) = taken(name);
+            return Err(DefinitionError::FactTaken { subject, name });
         }
         Ok(())
     }
@@ -848,7 +859,7 @@ mod tests {
         facts.define("customers", "orders", count()).unwrap();
         assert!(matches!(
             facts.define("customers", "orders", count()),
-            Err(DefinitionError::NameTaken { .. })
+            Err(DefinitionError::FactTaken { .. })
         ));
         assert_eq!(
             facts.define("payouts", "x", count()),
@@ -887,7 +898,7 @@ mod tests {
         ));
         assert!(matches!(
             facts.register_fact("customers", "tier", ValueType::Int, &[], |_| Value::Null),
-            Err(DefinitionError::NameTaken { .. })
+            Err(DefinitionError::FactTaken { .. })
         ));
     }
 

@@ -336,6 +336,9 @@ pub(crate) struct Conjunct {
 pub(crate) struct Checked {
     pub(crate) facts: Vec<FactUse>,
     pub(crate) conjuncts: Vec<Conjunct>,
+    /// Where each path is written: the fact it reads, by its place in
+    /// `facts`, and the character its last segment starts at.
+    pub(crate) written: Vec<(usize, usize)>,
 }
 
 /// What a name may be: any fact, or a field reached through many-to-one
@@ -384,6 +387,7 @@ pub(crate) fn check(
         info: &info,
         uses: Vec::new(),
         enums: Vec::new(),
+        written: Vec::new(),
     };
     let mut parts = Vec::new();
     let mut ands = Vec::new();
@@ -410,6 +414,7 @@ pub(crate) fn check(
     Ok(Checked {
         facts: checker.uses,
         conjuncts,
+        written: checker.written,
     })
 }
 
@@ -487,6 +492,8 @@ struct Checker<'a> {
     uses: Vec<FactUse>,
     /// The values of each use's enum, when it is one.
     enums: Vec<Option<Vec<String>>>,
+    /// Where each path is written.
+    written: Vec<(usize, usize)>,
 }
 
 impl Checker<'_> {
@@ -657,6 +664,7 @@ impl Checker<'_> {
                 self.uses.len() - 1
             }
         };
+        self.written.push((index, last_at));
         Ok(Node {
             kind: Kind::Fact(index),
             ty: Ty::of(ty),

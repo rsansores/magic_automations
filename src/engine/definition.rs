@@ -189,6 +189,133 @@ impl CalculatedFact {
     }
 }
 
+/// A calculated fact an owner shares among its rules: a name on a
+/// subject, the value of a formula for each of its rows, which any rule of
+/// the owner names as it names a field. The application keeps the owner's
+/// shared facts and hands them to the engine ([`SharedFacts`](super::SharedFacts)),
+/// which reads each rule with those of its owner: a change to one changes
+/// every rule that names it, from its next run.
+///
+/// Its name is unique among the owner's shared facts, and no field,
+/// relation or fact of its subject has it.
+///
+/// ```
+/// use magic_automations::engine::SharedFact;
+/// use magic_automations::{Aggregation, Window};
+///
+/// let spent = Aggregation::sum("orders_by_customer", "total")
+///     .within(Window::Days(30))
+///     .by("placed_at");
+/// let fact = SharedFact::new("customers", "spent_30d", spent.into())
+///     .description("What the customer spent in the last 30 days");
+/// # let _ = fact;
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SharedFact {
+    /// The subject it is a fact of.
+    pub subject: String,
+    /// Its name: an ASCII letter or `_`, then letters, digits and `_`, and
+    /// no word CEL reserves or `now`.
+    pub name: String,
+    /// What it is.
+    pub formula: Formula,
+    /// What it means, in words, for a person who picks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// How many of the owner's rules name it, as the application counts
+    /// them ([`Definition::shared_uses`]): what an editor says before it is
+    /// changed. The engine reads nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<u32>,
+}
+
+impl SharedFact {
+    /// The fact `name` of `subject`, the value of `formula`.
+    pub fn new(subject: impl Into<String>, name: impl Into<String>, formula: Formula) -> Self {
+        SharedFact {
+            subject: subject.into(),
+            name: name.into(),
+            formula,
+            description: None,
+            rules: None,
+        }
+    }
+
+    /// Described as `description`.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Named by `rules` of the owner's rules.
+    #[must_use]
+    pub fn rules(mut self, rules: u32) -> Self {
+        self.rules = Some(rules);
+        self
+    }
+}
+
+/// What an editor saves: a rule, and the shared facts it creates or
+/// changes on the way — a fact made in the rule for every rule of the
+/// owner, a private one shared, a shared one edited from inside the rule.
+/// [`Engine::check_saving`](super::Engine::check_saving) checks it whole;
+/// the application stores the shared facts, then the rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Saving {
+    /// The rule.
+    pub definition: Definition,
+    /// The shared facts it creates: no shared fact has the name of one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub create: Vec<SharedFact>,
+    /// The shared facts it changes, each by its name: what it is from now
+    /// on, for every rule that names it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub update: Vec<SharedFact>,
+}
+
+impl Saving {
+    /// `definition`, and no shared fact.
+    pub fn new(definition: Definition) -> Self {
+        Saving {
+            definition,
+            create: Vec::new(),
+            update: Vec::new(),
+        }
+    }
+
+    /// With the shared fact `fact` created.
+    #[must_use]
+    pub fn create(mut self, fact: SharedFact) -> Self {
+        self.create.push(fact);
+        self
+    }
+
+    /// With the shared fact of `fact`'s name changed to `fact`.
+    #[must_use]
+    pub fn update(mut self, fact: SharedFact) -> Self {
+        self.update.push(fact);
+        self
+    }
+
+    /// What an editor sends, read as [`Definition::from_json`] reads a
+    /// rule: a key no part has, or anything else that does not read, is an
+    /// [`Invalid`] at its part (`definition.condition`, `create[0].name`).
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part and why.
+    pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
+        crate::strict::read(json).map_err(|(part, reason)| Invalid::new(part, reason))
+    }
+}
+
 /// What sets a rule off. Any rule also runs when it is asked to
 /// ([`Engine::run`](super::Engine::run)).
 // Read through `shapes::TriggerShape`, which holds how its JSON reads.

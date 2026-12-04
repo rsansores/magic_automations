@@ -4,7 +4,7 @@
 //! types and read by its tests. A change on either side shows on the other.
 //! `UPDATE_CONTRACT=1` writes them anew.
 
-use super::check::{check, Invalid, MOST_FACTS, MOST_TERMS};
+use super::check::{self, check, Invalid, Mode, MOST_FACTS, MOST_TERMS};
 use super::*;
 use crate::catalog::tests::sample;
 use crate::{Aggregation, FactKind, Facts, Formula, ListedFact, ListedRelation, ListedSubject};
@@ -487,7 +487,7 @@ fn fixture(file: &str, ty: &str, value: impl serde::Serialize) {
 fn the_json_the_package_reads_is_the_contract() {
     let facts = facts();
     for (name, definition) in definitions() {
-        check(&definition, &facts, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        check(&definition, &facts, &[], Mode::Run, None).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
     let invalid = check(
         &Definition::new("customers", Trigger::Manual)
@@ -498,6 +498,8 @@ fn the_json_the_package_reads_is_the_contract() {
                 body: "b".into(),
             }),
         &facts,
+        &[],
+        Mode::Run,
         None,
     )
     .unwrap_err();
@@ -510,6 +512,154 @@ fn the_json_the_package_reads_is_the_contract() {
     fixture("backtest", "Backtest", backtest());
     fixture("invalid", "Invalid", invalid);
     fixture("drafted", "Drafted", drafted());
+}
+
+/// What a customer spent in the last 30 days.
+fn spent_30d() -> Formula {
+    Aggregation::sum("orders_by_customer", "total")
+        .within(Window::Days(30))
+        .by("placed_at")
+        .into()
+}
+
+/// The facts the sample's owner shares: what a customer spent in 30 days,
+/// named by two rules, and how many orders a district had.
+fn shared() -> Vec<SharedFact> {
+    vec![
+        SharedFact::new("customers", "spent_30d", spent_30d())
+            .description("What the customer spent in the last 30 days.")
+            .rules(2),
+        SharedFact::new(
+            "districts",
+            "customers_count",
+            Aggregation::count("customers_by_district").into(),
+        )
+        .rules(0),
+    ]
+}
+
+/// A rule an editor saves with a fact of its own, a shared fact it makes
+/// and one it changes: what the engine takes, and a part it refuses.
+#[test]
+fn what_an_editor_saves_is_the_contract() {
+    let facts = facts();
+    let week = Aggregation::count("orders_by_customer")
+        .within(Window::Days(7))
+        .by("placed_at");
+    let saving = Saving::new(
+        Definition::new("customers", Trigger::Manual)
+            .fact(CalculatedFact::new(
+                "paid_7d",
+                week.clone().filter("status == 'paid'").into(),
+            ))
+            .condition("spent_30d > 100.0 && orders_7d > 2 && paid_7d == 0")
+            .action(Action::Notify {
+                audience: "sales".into(),
+                title: "{{name}}".into(),
+                body: "{{district.customers_count}}".into(),
+            }),
+    )
+    .create(SharedFact::new("customers", "orders_7d", week.into()))
+    .update(SharedFact::new(
+        "districts",
+        "customers_count",
+        Aggregation::count("customers_by_district")
+            .filter("vip == true")
+            .into(),
+    ));
+    let after = check::saving(&saving, &facts, &shared(), None, None).unwrap();
+    assert_eq!(after.len(), 3);
+    let json = serde_json::to_value(&saving).unwrap();
+    assert_eq!(Saving::from_json(json.clone()).unwrap(), saving);
+    let mut typo = json;
+    typo["create"][0]["widow"] = "30d".into();
+    assert_eq!(
+        Saving::from_json(typo).unwrap_err().part(),
+        "create[0].widow"
+    );
+    fixture("saving", "Saving", &saving);
+    let mut taken = saving.clone();
+    taken.create[0].name = "spent_30d".into();
+    let refused = check::saving(&taken, &facts, &shared(), None, None).unwrap_err();
+    assert_eq!(refused.part(), "create[0].name");
+    fixture("saving_invalid", "Invalid", refused);
+}
+
+/// Rules that name shared facts, which the package finds and renames as
+/// the crate does: each rule, the shared facts it names, and the rule once
+/// `spent_30d` is `spent_month`.
+#[test]
+fn the_package_finds_and_renames_shared_facts_as_the_crate_does() {
+    let facts = facts();
+    let shared = shared();
+    let own = || CalculatedFact::new("spent_30d", Aggregation::count("orders_by_customer").into());
+    let notify = |text: &str| Action::Notify {
+        audience: "sales".into(),
+        title: text.into(),
+        body: "-".into(),
+    };
+    let rules = [
+        Definition::new("customers", Trigger::Manual)
+            .condition("spent_30d > 100.0 && (vip == true || spent_30d < 1.0)")
+            .ask(AiCondition::new(
+                "Is {{ spent_30d }} a lot?",
+                ["spent_30d", "name"],
+                0.5,
+            ))
+            .action(Action::FollowUp {
+                after: Interval::days(1),
+                recheck: Some("spent_30d>200.0".into()),
+                then: vec![
+                    notify("{{spent_30d}} by {{name}}, 'spent_30d'"),
+                    Action::Execute {
+                        operation: "hold".into(),
+                        input: serde_json::json!({"note": ["{{spent_30d}}"]}),
+                    },
+                ],
+            }),
+        Definition::new("orders", Trigger::Manual)
+            .condition(r#"customer.spent_30d > 1.0 && customer.name.startsWith("spent_30d")"#)
+            .action(notify("{{customer.district.customers_count}}")),
+        Definition::new("customers", Trigger::Manual)
+            .fact(own())
+            .condition("spent_30d > 2")
+            .action(notify("{{spent_30d}}")),
+        Definition::new("customers", Trigger::Manual)
+            .condition("district.customers_count > 1")
+            .action(notify("x")),
+    ];
+    let cases: Vec<serde_json::Value> = rules
+        .iter()
+        .map(|rule| {
+            serde_json::json!({
+                "definition": rule,
+                "uses": rule.shared_uses(&facts, &shared),
+                "renamed": rule.rename_shared(&facts, &shared, "spent_30d", "spent_month"),
+            })
+        })
+        .collect();
+    assert_eq!(cases[0]["uses"], serde_json::json!(["spent_30d"]));
+    assert_eq!(
+        cases[1]["uses"],
+        serde_json::json!(["spent_30d", "customers_count"])
+    );
+    assert_eq!(cases[2]["uses"], serde_json::json!([]));
+    let json = serde_json::to_string_pretty(&serde_json::json!({
+        "shared": shared,
+        "cases": cases,
+    }))
+    .unwrap();
+    matches_contract(
+        "fixtures/shared.ts",
+        &format!(
+            "// Generated by magic_automations' \
+             `the_package_finds_and_renames_shared_facts_as_the_crate_does`: UPDATE_CONTRACT=1 \
+             rewrites it.\n\
+             import type {{ Definition, SharedFact }} from '../types.js'\n\n\
+             export default {json} satisfies {{\n  shared: SharedFact[]\n  cases: {{ definition: \
+             Definition; uses: string[]; renamed: Definition }}[]\n}}\n"
+        ),
+    );
 }
 
 /// Every rule of the fixtures reads as the crate reads a rule.
@@ -619,7 +769,12 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
                 .label("Reminder")
                 .description("A reminder of what is owed."),
         )
-        .channels([Channel::Email, Channel::WhatsApp]);
+        .channels([Channel::Email, Channel::WhatsApp])
+        .shared(
+            SharedFact::new("customers", "spent_30d", spent_30d())
+                .description("What the customer spent in the last 30 days.")
+                .rules(2),
+        );
     let mut catalogue = serde_json::to_value(&vocabulary).unwrap();
     catalogue["templates"][0]["language"] = "es_MX".into();
     catalogue["facts"] = serde_json::to_value(facts().listing()).unwrap();
@@ -636,6 +791,7 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
     assert!(serde_json::from_value::<Vocabulary>(typo).is_err());
     assert_eq!(read.templates[0].language.as_deref(), Some("es_MX"));
     assert_eq!(read.events, vocabulary.events);
+    assert_eq!(read.shared, vocabulary.shared);
     let json = serde_json::to_string_pretty(&vocabulary).unwrap();
     matches_contract(
         "fixtures/vocabulary.ts",
@@ -1006,7 +1162,7 @@ fn the_package_refuses_what_the_crate_refuses() {
     let verdicts: Vec<serde_json::Value> = cases
         .into_iter()
         .map(|(case, definition)| {
-            let refused = check(&definition, &facts, None)
+            let refused = check(&definition, &facts, &[], Mode::Run, None)
                 .err()
                 .map(|e| e.part().to_owned());
             serde_json::json!({ "case": case, "definition": definition, "refused": refused })
@@ -1058,6 +1214,8 @@ fn the_packages_types_are_generated_from_these() {
         (Definition::docs(), Definition::decl(&cfg)),
         (Trigger::docs(), Trigger::decl(&cfg)),
         (CalculatedFact::docs(), CalculatedFact::decl(&cfg)),
+        (SharedFact::docs(), SharedFact::decl(&cfg)),
+        (Saving::docs(), Saving::decl(&cfg)),
         (Formula::docs(), Formula::decl(&cfg)),
         (Aggregation::docs(), Aggregation::decl(&cfg)),
         (Function::docs(), Function::decl(&cfg)),

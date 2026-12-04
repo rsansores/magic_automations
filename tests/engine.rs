@@ -11,7 +11,7 @@ use magic_automations::engine::{
     Content, Cost, Decision, Definition, Document, DocumentRequest, Documents, DraftReply,
     DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure, Guard,
     Guards, History, Interval, JobState, MissingKind, Named, Notice, Notifier, Outcome, Question,
-    QuietHours, Reply, RunOutcome, Trigger, Variable, Vocabulary,
+    QuietHours, Reply, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
@@ -284,6 +284,38 @@ impl History for Past {
     }
 }
 
+/// The facts each owner shares, as the application keeps them.
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<BTreeMap<String, Vec<SharedFact>>>>);
+
+#[async_trait]
+impl SharedFacts for Shared {
+    async fn shared(&self, owner: &str) -> Result<Vec<SharedFact>, Failure> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(owner)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+impl Shared {
+    fn of(&self, owner: &str) -> Vec<SharedFact> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(owner)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn keep(&self, owner: &str, facts: Vec<SharedFact>) {
+        self.0.lock().unwrap().insert(owner.to_owned(), facts);
+    }
+}
+
 struct Shop {
     pool: PgPool,
     engine: Engine,
@@ -292,6 +324,7 @@ struct Shop {
     outbox: Outbox,
     oracle: Oracle,
     writes: Writes,
+    shared: Shared,
 }
 
 /// A role of the whole server with `attributes`, made once.
@@ -343,6 +376,7 @@ async fn shop(pool: PgPool) -> Shop {
         outbox: Outbox::default(),
         oracle: Oracle::default(),
         writes: Writes::default(),
+        shared: Shared::default(),
     };
     shop.engine = shop.another(pool, clock).await;
     shop
@@ -361,6 +395,7 @@ impl Shop {
             .executor(self.writes.clone())
             .documents(Statements)
             .history(Past)
+            .shared_facts(self.shared.clone())
             .retries(3, Duration::from_secs(30), Duration::from_secs(60))
             .build()
     }
@@ -1870,6 +1905,183 @@ async fn a_rules_own_calculated_fact_is_read_as_any_other_fact(pool: PgPool) {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// What a customer spent in the last 7 days, as an owner shares it.
+fn spent_7d() -> SharedFact {
+    let week = Aggregation::sum("orders_by_customer", "total")
+        .within(Window::Days(7))
+        .by("placed_at");
+    SharedFact::new("customers", "spent_7d", week.into())
+}
+
+/// Ann's orders: one of 10 two days ago and one of 5 three weeks ago.
+async fn anns_orders(shop: &Shop) {
+    sqlx::raw_sql(
+        "INSERT INTO orders (id, customer_id, status, total, placed_at) VALUES
+             (gen_random_uuid(), 1, 'paid', 10, '2026-11-30 08:00Z'),
+             (gen_random_uuid(), 1, 'paid', 5, '2026-11-10 08:00Z');",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+}
+
+/// The facts read when a rule ran for Ann, and whether it fired.
+async fn ran_for_ann(
+    shop: &Shop,
+    rule: engine::RuleId,
+    request: &str,
+) -> (bool, serde_json::Value) {
+    let run = shop
+        .engine
+        .run(rule, vec![vec![Value::Int(1)]], request, None)
+        .await
+        .unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    let read = log
+        .iter()
+        .find_map(|e| match &e.entry {
+            Entry::Evaluated { facts, .. } => Some(facts.clone()),
+            _ => None,
+        })
+        .expect("Ann evaluated");
+    let fact = read
+        .iter()
+        .find(|(k, _)| k.ends_with("_7d"))
+        .map(|(_, v)| v.clone())
+        .unwrap_or(json!(null));
+    (fired(&log) == 1, fact)
+}
+
+#[sqlx::test]
+async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    let rule = Definition::new("orders", Trigger::Manual)
+        .condition("customer.spent_7d > 5.0")
+        .action(Action::Notify {
+            audience: "sales".into(),
+            title: "{{customer.name}} spent {{customer.spent_7d}}".into(),
+            body: "-".into(),
+        });
+    let on_customers = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(notify("{{name}} spent {{spent_7d}}"));
+
+    // Not shared yet, it is no fact.
+    match shop
+        .engine
+        .create("acme", "Big week", on_customers.clone(), None)
+        .await
+    {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "condition"),
+        other => panic!("{other:?}"),
+    }
+    // Made from inside the rule and stored by the application, then the
+    // rule saved.
+    let saving = Saving::new(on_customers.clone()).create(spent_7d());
+    let after = shop.engine.check_saving(&saving, &[], None).unwrap();
+    shop.shared.keep("acme", after);
+    let big = active(&shop, "Big week", on_customers.clone()).await;
+    assert!(shop
+        .engine
+        .check_saving(&Saving::new(rule.clone()), &shop.shared.of("acme"), None)
+        .is_ok());
+    assert_eq!(
+        on_customers.shared_uses(&shop.engine.facts(), &shop.shared.of("acme")),
+        ["spent_7d"]
+    );
+    assert_eq!(ran_for_ann(&shop, big.id, "r-1").await, (true, json!(10.0)));
+    // Another owner shares nothing of that name.
+    match shop
+        .engine
+        .create("other", "Big week", on_customers.clone(), None)
+        .await
+    {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "condition"),
+        other => panic!("{other:?}"),
+    }
+
+    // Changed, it changes every rule that names it from its next run: a
+    // month, Ann's 15.
+    let mut month = spent_7d();
+    month.formula = Aggregation::sum("orders_by_customer", "total")
+        .within(Window::Days(30))
+        .by("placed_at")
+        .into();
+    let after = shop
+        .engine
+        .check_saving(
+            &Saving::new(on_customers.clone()).update(month),
+            &shop.shared.of("acme"),
+            Some(&on_customers),
+        )
+        .unwrap();
+    shop.shared.keep("acme", after);
+    assert_eq!(ran_for_ann(&shop, big.id, "r-2").await, (true, json!(15.0)));
+    assert_eq!(shop.engine.rule(big.id).await.unwrap().version, 1);
+
+    // Renamed, the application rewrites each rule that names it.
+    let shared = shop.shared.of("acme");
+    let renamed =
+        big.definition
+            .rename_shared(&shop.engine.facts(), &shared, "spent_7d", "spent_month");
+    assert_eq!(renamed.condition.as_deref(), Some("spent_month > 5.0"));
+    let mut fact = shared[0].clone();
+    fact.name = "spent_month".into();
+    shop.engine.check_shared(&fact, &[]).unwrap();
+    shop.shared.keep("acme", vec![fact]);
+    // Until it is, the rule names what is not there, and its run says so.
+    let run = shop
+        .engine
+        .run(big.id, vec![vec![Value::Int(1)]], "r-3", None)
+        .await
+        .unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert!(matches!(outcome(&log).2, RunOutcome::Failed { .. }));
+    shop.engine.edit(big.id, renamed, None).await.unwrap();
+    let (fires, _) = ran_for_ann(&shop, big.id, "r-4").await;
+    assert!(fires);
+}
+
+#[sqlx::test]
+async fn a_rules_own_fact_takes_the_place_of_a_shared_fact_of_its_name(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    // The rule's own: how many orders in 7 days. Ann has 1.
+    let count = Aggregation::count("orders_by_customer")
+        .within(Window::Days(7))
+        .by("placed_at");
+    let own = Definition::new("customers", Trigger::Manual)
+        .fact(CalculatedFact::new("spent_7d", count.into()))
+        .condition("spent_7d == 1")
+        .action(notify("{{name}}"));
+    let rule = active(&shop, "One order", own.clone()).await;
+    // Shared later, under the same name: what another rule's own fact is
+    // called does not hold a shared fact back.
+    let after = shop
+        .engine
+        .check_saving(&Saving::new(on_spent()).create(spent_7d()), &[], None)
+        .unwrap();
+    shop.shared.keep("acme", after);
+    assert_eq!(ran_for_ann(&shop, rule.id, "r-1").await, (true, json!(1)));
+    assert!(own
+        .shared_uses(&shop.engine.facts(), &shop.shared.of("acme"))
+        .is_empty());
+    // Edited, it keeps it, as its version had it before the shared one came.
+    shop.engine.edit(rule.id, own.clone(), None).await.unwrap();
+    // A new rule may not name a fact of its own as a shared one is named.
+    match shop.engine.create("acme", "Another", own, None).await {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "facts[0].name"),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn on_spent() -> Definition {
+    Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 0.0")
+        .action(notify("{{name}}"))
 }
 
 // The schema.

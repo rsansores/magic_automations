@@ -4,7 +4,9 @@
 // from what a person typed, what keeps it from being saved found as it is
 // made, and the sentence it reads as. A view only binds these.
 //
-// It saves nothing: the host sends `draft` to its own handler (which calls
+// It saves nothing: the host sends `saving` — the draft, and the shared
+// facts it makes or changes — to its own handler (which calls
+// `Engine::check_saving`, stores the shared facts, then calls
 // `Engine::create` or `Engine::edit`) and hands back the refusal, if any,
 // as `invalid`, which is shown beside the part it names.
 
@@ -50,6 +52,8 @@ import type {
   Invalid,
   Formula,
   Missing,
+  Saving,
+  SharedFact,
   TimeWindow,
   Trigger,
 } from '../core/contract/types.js'
@@ -58,8 +62,8 @@ import {
   arithmetic,
   factParts,
   fieldsFor,
-  freeName,
   listsOf,
+  nameTaken,
   newAggregation,
   renameFact as renamed,
   replaceTerm,
@@ -100,6 +104,7 @@ import {
   type TriggerKind,
 } from '../core/rule.js'
 import { sentenceOf } from '../core/sentence.js'
+import { renameUses, sharedUses, withSharedFacts } from '../core/shared.js'
 import { lengthText, readWhen } from '../core/values.js'
 import { useCondition, type ConditionEditor } from './useCondition.js'
 import { useSpeech, type Speech } from './i18n.js'
@@ -124,10 +129,25 @@ export interface Said {
 
 const clone = (definition: Definition): Definition => JSON.parse(JSON.stringify(definition)) as Definition
 
+/** Whether a fact being edited is to be shared, and the catalogue's shared
+ * fact it changes, if it changes one. */
+export interface FactScope {
+  shared: boolean
+  changes?: string
+}
+
+const privateScopes = (definition: Definition): FactScope[] =>
+  (definition.facts ?? []).map(() => ({ shared: false }))
+
 export function useRuleEditor(options: RuleEditorOptions) {
   const catalogue = computed(() => toValue(options.catalogue))
   const { t, locale, names, say } = useSpeech(options, catalogue)
-  const draft = ref<Definition>(clone(toValue(options.definition)))
+  const work = ref<Definition>(clone(toValue(options.definition)))
+  /** For each of `work`'s own facts, by index: whether it is to be shared,
+   * and the catalogue's shared fact it changes, if it changes one. A fact
+   * to be shared is one of the rule's while it is edited, and leaves it
+   * once sent: the draft names it, and `saving` makes or changes it. */
+  const scopes = ref<FactScope[]>(privateScopes(work.value))
   const saved = computed(() => toValue(options.definition))
   /** The follow-ups' conditions, each at the place of its action, which an
    * add, a move or a remove moves with the action. */
@@ -169,70 +189,129 @@ export function useRuleEditor(options: RuleEditorOptions) {
   // over.
   /** A draft the AI made, and the gaps it left. */
   const drafted = shallowRef<{ definition: Definition; missing: Missing[] } | null>(null)
-  watch(
-    saved,
-    (definition) => {
-      if (sameDefinition(definition, draft.value)) return
-      forgetRechecks()
-      forgetFilters()
-      drafted.value = null
-      draft.value = clone(definition)
-    },
-    { deep: true },
-  )
-
-  /** Whether the draft says something other than what is saved. */
-  const dirty = computed(() => !sameDefinition(draft.value, saved.value))
-  /** The draft starts over: from what is saved, or from `definition`. */
-  const reset = (definition?: Definition) => {
+  const catalogueShared = computed(() => catalogue.value.shared ?? [])
+  /** The rule to save: its own facts, but those to be shared. */
+  const draft = computed<Definition>(() => {
+    const facts = (work.value.facts ?? []).filter((_, i) => !scopes.value[i]?.shared)
+    const next: Definition = { ...work.value, facts }
+    if (facts.length === 0) delete next.facts
+    return next
+  })
+  /** The shared facts the draft makes, and those it changes. */
+  const sharing = computed(() => {
+    const create: SharedFact[] = []
+    const update: SharedFact[] = []
+    ;(work.value.facts ?? []).forEach((fact, i) => {
+      const scope = scopes.value[i]
+      if (!scope?.shared) return
+      const was = catalogueShared.value.find((s) => s.name === scope.changes)
+      const made: SharedFact = {
+        subject: was?.subject ?? work.value.subject,
+        name: fact.name,
+        formula: fact.formula,
+      }
+      if (was?.description != null) made.description = was.description
+      if (was) update.push(made)
+      else create.push(made)
+    })
+    return { create, update }
+  })
+  /** What the host saves: the draft, and the shared facts it makes or
+   * changes (`Engine::check_saving`). */
+  const saving = computed<Saving>(() => ({
+    definition: draft.value,
+    ...(sharing.value.create.length > 0 ? { create: sharing.value.create } : {}),
+    ...(sharing.value.update.length > 0 ? { update: sharing.value.update } : {}),
+  }))
+  const start = (definition: Definition) => {
     forgetRechecks()
     forgetFilters()
     drafted.value = null
-    draft.value = clone(definition ?? saved.value)
+    work.value = clone(definition)
+    scopes.value = privateScopes(definition)
+    changing.value = null
   }
+  watch(
+    saved,
+    (definition) => {
+      if (!sameDefinition(definition, draft.value)) start(definition)
+    },
+    { deep: true },
+  )
+  // A shared fact made or changed here that the catalogue now has as it
+  // is here was saved: it is the catalogue's, and leaves the rule's facts.
+  watch(catalogueShared, (shared) => {
+    const facts = work.value.facts ?? []
+    const stored = facts.map((fact, i) => {
+      const found = shared.find((s) => s.name === fact.name && s.subject === work.value.subject)
+      return (
+        scopes.value[i]?.shared === true &&
+        found !== undefined &&
+        JSON.stringify(found.formula) === JSON.stringify(fact.formula)
+      )
+    })
+    if (!stored.some(Boolean)) return
+    forgetFilters()
+    scopes.value = scopes.value.filter((_, i) => !stored[i])
+    setOwnFacts(facts.filter((_, i) => !stored[i]))
+  })
+
+  /** Whether the draft says something other than what is saved, or makes
+   * or changes a shared fact. */
+  const dirty = computed(
+    () =>
+      !sameDefinition(draft.value, saved.value) ||
+      sharing.value.create.length > 0 ||
+      sharing.value.update.length > 0,
+  )
+  /** The draft starts over: from what is saved, or from `definition`. */
+  const reset = (definition?: Definition) => start(definition ?? saved.value)
   /** The draft starts over from one the AI made (`Engine::describe`), each
    * part it left missing marked until it is filled. */
   const fill = (made: Drafted) => {
-    reset(made.definition)
+    start(made.definition)
     drafted.value = { definition: clone(made.definition), missing: made.missing }
   }
   /** What the AI's draft left missing that the draft still lacks. */
   const gaps = computed<Missing[]>(() =>
-    drafted.value ? gapsLeft(drafted.value.missing, drafted.value.definition, draft.value) : [],
+    drafted.value ? gapsLeft(drafted.value.missing, drafted.value.definition, work.value) : [],
   )
-  const change = (patch: Partial<Definition>) => (draft.value = { ...draft.value, ...patch })
+  const change = (patch: Partial<Definition>) => (work.value = { ...work.value, ...patch })
 
   // ------------------------------------------------------------ when
   const listing = computed(() => catalogue.value.facts)
   /** The subjects a rule can be about. */
   const subjects = computed(() => ruleSubjects(listing.value))
-  const subject = computed(() => subjectOf(listing.value, draft.value.subject))
+  const subject = computed(() => subjectOf(listing.value, work.value.subject))
   const setSubject = (name: string) => change({ subject: name })
-  /** The facts, the rule's own calculated facts among its subject's. */
-  const ruleListing = computed(() => withRuleFacts(listing.value, draft.value))
+  /** The facts, the owner's shared facts and the rule's own calculated
+   * facts among their subjects'. */
+  const ruleListing = computed(() =>
+    withRuleFacts(withSharedFacts(listing.value, work.value, catalogueShared.value), work.value),
+  )
   const depth = () => toValue(options.depth) ?? 2
   /** The facts a condition, a question or a text can name. */
   const facts = computed<FactOption[]>(() =>
-    factsOf(ruleListing.value, draft.value.subject, { depth: depth() }),
+    factsOf(ruleListing.value, work.value.subject, { depth: depth() }),
   )
   /** The fact a path reaches, however far. */
-  const factOf = (path: string) => factAt(ruleListing.value, draft.value.subject, path)
+  const factOf = (path: string) => factAt(ruleListing.value, work.value.subject, path)
 
-  const trigger = computed(() => draft.value.trigger)
+  const trigger = computed(() => work.value.trigger)
   const setTrigger = (kind: TriggerKind) => {
-    if (kind !== draft.value.trigger.on) change({ trigger: newTrigger(kind) })
+    if (kind !== work.value.trigger.on) change({ trigger: newTrigger(kind) })
   }
   /** Whether an event can name a row of the subject: its key is one column. */
-  const canListen = computed(() => eventsName(listing.value, draft.value.subject))
+  const canListen = computed(() => eventsName(listing.value, work.value.subject))
   /** The event types a rule of this subject can listen to. */
-  const events = computed(() => eventsOf(catalogue.value, draft.value.subject))
+  const events = computed(() => eventsOf(catalogue.value, work.value.subject))
   const setEvents = (types: string[]) => {
-    const now = draft.value.trigger
+    const now = work.value.trigger
     if (now.on === 'event') change({ trigger: { ...now, types } })
   }
   /** One event type listened to, or not. */
   const toggleEvent = (type: string, on: boolean) => {
-    const now = draft.value.trigger
+    const now = work.value.trigger
     if (now.on !== 'event') return
     const rest = now.types.filter((x) => x !== type)
     setEvents(on ? [...rest, type] : rest)
@@ -242,23 +321,23 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const setKeyKind = (kind: 'subject' | 'body') =>
     setEventKey(kind === 'subject' ? 'subject' : { body: `/${subject.value?.key?.[0] ?? 'id'}` })
   const setEventKey = (key: EventKey) => {
-    const now = draft.value.trigger
+    const now = work.value.trigger
     if (now.on === 'event') change({ trigger: { ...now, key } })
   }
   /** A sweep's schedule as its fields show it, as typed; null for another
    * trigger. */
   const schedule = computed(() =>
-    draft.value.trigger.on === 'sweep' ? readWhen(draft.value.trigger.schedule) : null,
+    work.value.trigger.on === 'sweep' ? readWhen(work.value.trigger.schedule) : null,
   )
   const setSchedule = (text: string) => {
-    if (draft.value.trigger.on !== 'sweep') return
+    if (work.value.trigger.on !== 'sweep') return
     const read = parseSchedule(text)
     change({ trigger: { on: 'sweep', schedule: read ? scheduleOf(read) : text } as Trigger })
   }
   /** A daily sweep at the times typed, by spaces or commas: in order when
    * they read, as typed when they do not. */
   const setDailyTimes = (text: string) => {
-    if (draft.value.trigger.on !== 'sweep') return
+    if (work.value.trigger.on !== 'sweep') return
     const times = text.split(/[\s,]+/).filter(Boolean)
     if (times.every((x) => parseTimeOfDay(x) != null)) setSchedule(['daily', ...times].join(' '))
     else change({ trigger: { on: 'sweep', schedule: ['daily', ...times].join(' ') } })
@@ -272,46 +351,133 @@ export function useRuleEditor(options: RuleEditorOptions) {
 
   // ------------------------------------------------------------ only if
   const condition = useCondition({
-    condition: () => draft.value.condition,
+    condition: () => work.value.condition,
     set: (text) => change({ condition: text }),
     facts,
     factOf,
-    timeZone: () => draft.value.time_zone,
+    timeZone: () => work.value.time_zone,
   })
 
   // ------------------------------------------------------------ calculated facts
   /** The rule's own calculated facts. */
-  const ownFacts = computed<CalculatedFact[]>(() => draft.value.facts ?? [])
+  const ownFacts = computed<CalculatedFact[]>(() => work.value.facts ?? [])
   const setOwnFacts = (list: CalculatedFact[]) => {
-    const next: Definition = { ...draft.value, facts: list }
+    const next: Definition = { ...work.value, facts: list }
     if (list.length === 0) delete next.facts
-    draft.value = next
+    work.value = next
   }
   /** The lists a calculated fact can aggregate. */
-  const lists = computed(() => listsOf(listing.value, draft.value.subject, { depth: depth() }))
+  const lists = computed(() => listsOf(listing.value, work.value.subject, { depth: depth() }))
+  /** Adds a calculated fact, a count of the first list, named apart. */
+  /** A name nothing of the subject and no shared fact has: `base_1`,
+   * `base_2`… */
+  const unusedName = (base: string) => {
+    const shared = catalogueShared.value.map((s) => s.name)
+    for (let n = 1; ; n++) {
+      const name = `${base}_${n}`
+      if (!shared.includes(name) && !nameTaken(listing.value, work.value, name)) return name
+    }
+  }
   /** Adds a calculated fact, a count of the first list, named apart. */
   const addFact = () => {
     forgetFilters()
+    scopes.value = [...scopes.value, { shared: false }]
     setOwnFacts([
       ...ownFacts.value,
-      {
-        name: freeName(listing.value, draft.value),
-        formula: newAggregation(listing.value, draft.value.subject),
-      },
+      { name: unusedName('fact'), formula: newAggregation(listing.value, work.value.subject) },
     ])
   }
+  /** Takes a calculated fact out; one that changes a shared fact leaves it
+   * as it is. */
   const removeFact = (index: number) => {
     forgetFilters()
+    scopes.value = scopes.value.filter((_, i) => i !== index)
     setOwnFacts(ownFacts.value.filter((_, i) => i !== index))
   }
-  /** Names a calculated fact, as typed: what names it is left as it is. */
-  const setFactName = (index: number, name: string) =>
-    (draft.value = renamed(listing.value, draft.value, index, name, name))
+  /** Names a calculated fact, as typed: what names it is left as it is. A
+   * shared fact changed here keeps its name: it is renamed where the host
+   * keeps it. */
+  const setFactName = (index: number, name: string) => {
+    if (scopes.value[index]?.changes == null)
+      work.value = renamed(listing.value, work.value, index, name, name)
+  }
   /** Renames a calculated fact, and what names it `from` (its name by
    * default) with it: a field calls it once the name is typed, with the
    * name it started from. */
-  const renameFact = (index: number, name: string, from?: string) =>
-    (draft.value = renamed(listing.value, draft.value, index, name, from))
+  const renameFact = (index: number, name: string, from?: string) => {
+    if (scopes.value[index]?.changes == null)
+      work.value = renamed(listing.value, work.value, index, name, from)
+  }
+
+  // ------------------------------------------------------------ shared facts
+  /** Whether the `index`th fact is to be shared, and which shared fact it
+   * changes. */
+  const factScope = (index: number): FactScope => scopes.value[index] ?? { shared: false }
+  /** The `index`th fact used in other rules, or this one's alone: one that
+   * changes a shared fact stays shared. */
+  const setShared = (index: number, shared: boolean) => {
+    if (scopes.value[index] == null || scopes.value[index]!.changes != null) return
+    scopes.value = scopes.value.map((s, i) => (i === index ? { shared } : s))
+  }
+  /** The owner's shared facts the draft names, but those it changes here. */
+  const sharedNamed = computed<SharedFact[]>(() => {
+    const named = sharedUses(listing.value, work.value, catalogueShared.value)
+    return catalogueShared.value.filter((s) => named.includes(s.name))
+  })
+  /** The shared facts the rule as saved names. */
+  const savedNamed = computed(() => sharedUses(listing.value, saved.value, catalogueShared.value))
+  /** How many rules but this one name the shared fact `name`, as the host
+   * counts them. */
+  const others = (name: string): number => {
+    const fact = catalogueShared.value.find((s) => s.name === name)
+    return Math.max(0, (fact?.rules ?? 0) - (savedNamed.value.includes(name) ? 1 : 0))
+  }
+  /** Whether a shared fact can be changed from inside the rule: it is a
+   * fact of the rule's subject, as the rule's own facts are. */
+  const canChange = (name: string) =>
+    catalogueShared.value.some((s) => s.name === name && s.subject === work.value.subject)
+  /** The shared fact `name` changed from here, for every rule that names
+   * it: it joins the rule's facts to be edited, its name kept. */
+  const changeShared = (name: string) => {
+    const fact = catalogueShared.value.find((s) => s.name === name)
+    if (!fact || !canChange(name) || ownFacts.value.some((f) => f.name === name)) return
+    forgetFilters()
+    scopes.value = [...scopes.value, { shared: true, changes: name }]
+    setOwnFacts([...ownFacts.value, { name, formula: JSON.parse(JSON.stringify(fact.formula)) as Formula }])
+  }
+  /** The shared fact a person asked to change that other rules use, while
+   * the screen says so and asks how: for every rule, or as a copy for this
+   * one alone. The host's API never asks. */
+  const changing = ref<string | null>(null)
+  /** Asks to change the shared fact `name`: at once when no other rule
+   * uses it, else once the person says how (`answerChange`). */
+  const editShared = (name: string) => {
+    if (!canChange(name)) return
+    if (others(name) > 0) changing.value = name
+    else changeShared(name)
+  }
+  /** How the shared fact asked about is changed: for every rule that uses
+   * it, as a copy for this rule alone, or not at all. */
+  const answerChange = (how: 'all' | 'copy' | null) => {
+    const name = changing.value
+    changing.value = null
+    if (name != null && how === 'all') changeShared(name)
+    if (name != null && how === 'copy') copyShared(name)
+  }
+  /** A copy of the shared fact `name` for this rule alone, named apart:
+   * what named the shared one names the copy, and the shared one is as it
+   * was for every other rule. */
+  const copyShared = (name: string) => {
+    const fact = catalogueShared.value.find((s) => s.name === name)
+    if (!fact || !canChange(name)) return
+    const copy = unusedName(name)
+    forgetFilters()
+    const index = ownFacts.value.findIndex((f) => f.name === name)
+    const facts = ownFacts.value.filter((_, i) => i !== index)
+    scopes.value = [...scopes.value.filter((_, i) => i !== index), { shared: false }]
+    const formula = index === -1 ? fact.formula : ownFacts.value[index]!.formula
+    work.value = renameUses({ ...work.value, facts: [...facts, { name: copy, formula }] }, name, copy)
+  }
   /** The term at `path` of the `index`th calculated fact's formula. */
   const term = (index: number, path: TermPath): Formula | undefined => {
     const fact = ownFacts.value[index]
@@ -326,7 +492,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const now = term(index, path)
     if (now && 'aggregate' in now) setTerm(index, path, { aggregate: change(now.aggregate) })
   }
-  const subjectName = () => draft.value.subject
+  const subjectName = () => work.value.subject
   /** What it makes of the rows: a field it does not take gives way to one
    * it does. */
   const setFunction = (index: number, path: TermPath, fn: AggregateFunction) =>
@@ -428,7 +594,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
               ? rowField(listing.value, subjectName(), now.aggregate.list, p)
               : undefined
           },
-          timeZone: () => draft.value.time_zone,
+          timeZone: () => work.value.time_zone,
         }),
       )!
       found = { scope, editor }
@@ -453,7 +619,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The AI is asked: an empty question, at 80 % at least. */
   const startAsk = () => setAsk({ question: '', facts: [], fields: [], threshold: 0.8 })
   const updateAsk = (patch: Partial<AiCondition>) => {
-    if (draft.value.ask) setAsk({ ...draft.value.ask, ...patch })
+    if (work.value.ask) setAsk({ ...work.value.ask, ...patch })
   }
   /** The fields a yes extracts, typed by spaces or commas. */
   const setAskFields = (text: string) => updateAsk({ fields: text.split(/[\s,]+/).filter(Boolean) })
@@ -462,15 +628,15 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const setThreshold = (raw: string) => updateAsk({ threshold: raw.trim() === '' ? Number.NaN : Number(raw) })
   /** One fact told the AI, or not. */
   const toggleAskFact = (path: string, on: boolean) => {
-    const told = (draft.value.ask?.facts ?? []).filter((f) => f !== path)
+    const told = (work.value.ask?.facts ?? []).filter((f) => f !== path)
     updateAsk({ facts: on ? [...told, path] : told })
   }
 
   // ------------------------------------------------------------ do this
-  const action = (path: ActionPath) => actionAt(draft.value, path)
+  const action = (path: ActionPath) => actionAt(work.value, path)
   /** The actions under `parent`: the rule's own for `[]`. */
   const under = (parent: ActionPath) => {
-    if (parent.length === 0) return draft.value.actions
+    if (parent.length === 0) return work.value.actions
     const at = action(parent)
     return at && holdsThen(at) ? at.then : []
   }
@@ -479,9 +645,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const add = (parent: ActionPath, kind: ActionKind, index?: number) => {
     const at = index ?? under(parent).length
     reindex(parent, (i) => (i >= at ? i + 1 : i))
-    draft.value = addAction(draft.value, parent, newAction(kind), at)
+    work.value = addAction(work.value, parent, newAction(kind), at)
   }
-  const replace = (path: ActionPath, next: Action) => (draft.value = replaceAction(draft.value, path, next))
+  const replace = (path: ActionPath, next: Action) => (work.value = replaceAction(work.value, path, next))
   /** The action at `path`, some of its fields changed. */
   const patch = (path: ActionPath, fields: Record<string, unknown>) => {
     const old = action(path)
@@ -491,7 +657,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const k = path[path.length - 1]
     if (k === undefined) return
     reindex(path.slice(0, -1), (i) => (i === k ? undefined : i > k ? i - 1 : i))
-    draft.value = removeAction(draft.value, path)
+    work.value = removeAction(work.value, path)
   }
   /** The action at `path` moved `by` places among its siblings, as far as
    * they go. */
@@ -503,15 +669,15 @@ export function useRuleEditor(options: RuleEditorOptions) {
     reindex(parent, (i) =>
       i === k ? to : k < to && i > k && i <= to ? i - 1 : to < k && i >= to && i < k ? i + 1 : i,
     )
-    draft.value = moveAction(draft.value, path, by)
+    work.value = moveAction(work.value, path, by)
   }
   /** What a text of the action at `path` may name: the facts, and what the
    * AI and the actions before it said. */
   const placeholders = (path: ActionPath) => ({
     facts: facts.value.map((f) => f.path),
-    context: placeholdersAt(draft.value, path),
+    context: placeholdersAt(work.value, path),
   })
-  const operations = computed(() => operationsOf(catalogue.value, draft.value.subject))
+  const operations = computed(() => operationsOf(catalogue.value, work.value.subject))
   /** The fields of an operation's input form. */
   const inputOf = (operation: string): InputField[] =>
     inputFields(operations.value.find((o) => o.name === operation)?.input)
@@ -609,7 +775,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
           set: (text) => patch(at.value, { recheck: text }),
           facts,
           factOf,
-          timeZone: () => draft.value.time_zone,
+          timeZone: () => work.value.time_zone,
         }),
       )!
       found = { at, scope, editor, custom: ref(false) }
@@ -626,7 +792,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
       setOwn(on: boolean) {
         entry.custom.value = on
         if (!on) return patch(entry.at.value, { recheck: null })
-        if (draft.value.condition) return patch(entry.at.value, { recheck: draft.value.condition })
+        if (work.value.condition) return patch(entry.at.value, { recheck: work.value.condition })
         entry.editor.setText('')
         entry.editor.add()
       },
@@ -641,7 +807,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
 
   // ------------------------------------------------------------ limits
   const setGuards = (patch: Partial<Guards>) => {
-    const guards: Guards = { ...draft.value.guards, ...patch }
+    const guards: Guards = { ...work.value.guards, ...patch }
     for (const key of Object.keys(guards) as (keyof Guards)[]) if (guards[key] == null) delete guards[key]
     change({ guards })
   }
@@ -652,7 +818,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     setGuards({ quiet_hours: on ? { from: '21:00', to: '08:00' } : null })
   /** When the quiet hours start or end. */
   const setQuietTime = (end: 'from' | 'to', time: string) => {
-    const quiet = draft.value.guards.quiet_hours
+    const quiet = work.value.guards.quiet_hours
     if (quiet) setGuards({ quiet_hours: { ...quiet, [end]: time } })
   }
   /** A most, as typed: none when empty; a check names one that is no whole
@@ -664,7 +830,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** What keeps the draft from being saved, found here: the catalogue's
    * checks, and a clause that lacks its value. */
   const problems = computed<Problem[]>(() => {
-    const found = problemsOf(draft.value, catalogue.value)
+    const found = problemsOf(work.value, catalogue.value, { facts: scopes.value, previous: saved.value })
     const incomplete = (part: string, editor: ConditionEditor) => {
       const index = editor.incomplete.value[0]
       if (index === undefined || found.some((p) => p.part === part)) return
@@ -686,10 +852,30 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The server's refusal of the last save: the host clears it as it sees
    * fit. */
   const invalid = computed(() => toValue(options.invalid) ?? null)
+  /** Where in the draft as it is edited a part of what was sent is: the
+   * rule's (`definition.condition`, or `condition` for a refusal of the
+   * rule alone), and each fact sent apart — one of its own
+   * (`definition.facts[1]`), one it makes (`create[0]`) or changes
+   * (`update[0]`) — at its place among the facts edited. */
+  const editedPart = (part: string): string => {
+    const rule = part.startsWith('definition.') ? part.slice('definition.'.length) : part
+    const match = /^(facts|create|update)\[(\d+)\](.*)$/.exec(rule)
+    if (!match) return rule
+    const [, list, n, rest] = match
+    const which = (i: number) => {
+      const scope = scopes.value[i]
+      if (list === 'facts') return !scope?.shared
+      return scope?.shared === true && (list === 'update') === (scope.changes != null)
+    }
+    const index = scopes.value.map((_, i) => i).filter(which)[Number(n)]
+    if (index === undefined) return rule
+    const within = /^\.(subject|description)$/.test(rest ?? '') ? '' : rest
+    return `facts[${index}]${within}`
+  }
   /** Every problem, said: the server's refusal first, then what the AI's
    * draft left missing. */
   const said = computed<Said[]>(() => [
-    ...(invalid.value ? [{ part: invalid.value.part, message: invalid.value.reason }] : []),
+    ...(invalid.value ? [{ part: editedPart(invalid.value.part), message: invalid.value.reason }] : []),
     ...gaps.value.map((g) => ({ part: g.part, message: t(`describe.${g.kind}`, { detail: g.detail }) })),
     ...problems.value.map((p) => ({ part: p.part, message: t(`problem.${p.code}`, p.params) })),
   ])
@@ -711,10 +897,11 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** Whether the draft can be sent: nothing found wrong here. */
   const ready = computed(() => problems.value.length === 0)
 
-  const sentence = computed(() => sentenceOf(draft.value, say.value))
+  const sentence = computed(() => sentenceOf(work.value, say.value))
 
   return {
     draft,
+    saving,
     dirty,
     reset,
     fill,
@@ -722,6 +909,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     t,
     locale,
     names,
+    say,
     // when
     subjects,
     subject,
@@ -767,6 +955,16 @@ export function useRuleEditor(options: RuleEditorOptions) {
     filterFacts,
     filter,
     problemsInFact,
+    factScope,
+    setShared,
+    sharedNamed,
+    others,
+    canChange,
+    changeShared,
+    copyShared,
+    changing,
+    editShared,
+    answerChange,
     condition,
     // ask the AI
     setAsk,

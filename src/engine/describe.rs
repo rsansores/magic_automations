@@ -4,10 +4,11 @@
 //! taken out and said; what the description does not say is left for the
 //! person to fill. Nothing is saved.
 
+use super::check::Mode;
 use super::check::{self, DEEPEST, LONGEST_TEXT, MOST_ACTIONS, MOST_FACTS, MOST_TERMS};
 use super::{
-    Action, AiCondition, CalculatedFact, Channel, Content, Cost, Definition, DraftRequest, Engine,
-    Error, Failure, Guards, Trigger,
+    uses, Action, AiCondition, CalculatedFact, Channel, Content, Cost, Definition, DraftRequest,
+    Engine, Error, Failure, Guards, SharedFact, Trigger,
 };
 use crate::{Facts, Listing};
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,12 @@ pub struct Vocabulary {
     /// The channels a message may go by: none says all three.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<Channel>>,
+    /// The calculated facts the owner shares among its rules: the AI is
+    /// told them with the facts of their subjects, and a fact of the
+    /// draft's own whose formula one of them has already is left out, the
+    /// draft naming the shared one instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<SharedFact>,
     /// The catalogue's facts, which the vocabulary leaves to the listing.
     #[serde(default, rename = "facts", skip_serializing)]
     catalogue_facts: serde::de::IgnoredAny,
@@ -109,6 +116,13 @@ impl Vocabulary {
     #[must_use]
     pub fn channels(mut self, channels: impl IntoIterator<Item = Channel>) -> Self {
         self.channels = Some(channels.into_iter().collect());
+        self
+    }
+
+    /// With the shared fact `fact`.
+    #[must_use]
+    pub fn shared(mut self, fact: SharedFact) -> Self {
+        self.shared.push(fact);
         self
     }
 }
@@ -386,7 +400,8 @@ impl Engine {
             ))
         })?;
         let facts = self.facts();
-        let listing = facts.listing();
+        let everyone = Definition::new("", Trigger::Manual);
+        let listing = check::with_shared(&everyone, &facts, &vocabulary.shared).listing();
         let request = DraftRequest {
             owner: owner.to_owned(),
             instruction: instruction(&listing, vocabulary),
@@ -421,7 +436,7 @@ Answer with JSON that matches the schema you are given: `definition`, the rule, 
 A rule is about one subject, a table of the application; each run is about rows of it. Its parts, in order:
 1. `trigger`, what sets it off: `{{"on": "event", "types": [...], "key": "subject"}}` (an event of the listed types, naming the row in its subject), `{{"on": "sweep", "schedule": "daily 09:00"}}` (a look at every row on a schedule, firing when the condition becomes true of a row: `every 15m`, `daily 09:00 18:30`) or `{{"on": "manual"}}`.
 2. `condition`, a CEL expression over the subject's facts, or null for every row. Write clauses joined by `&&`: `status == "sent"`, `days_overdue >= 3`, `customer.balance > 500.0` (a decimal fact compares with a decimal: `500.0`), `district.name in ["North", "South"]`, `name.contains("x")`, `placed_at < now - duration("72h")`, `note != null`.
-   When the condition needs what no listed fact is — how many, how much, the average, least, greatest or latest of the rows of a list (a relation whose `many` is true) — add a calculated fact to `facts` and name it in the condition as any fact: `{{"name": "events_24h", "formula": {{"aggregate": {{"function": "count", "list": "events_by_device", "filter": "type in [\"A\", \"B\"]", "window": "24h", "time": "recorded_at"}}}}}}`. `function` is `count` (no `field`), `sum` or `avg` (a number field), `min`, `max` or `last` (any field; `last` needs `time`); `list` is a path of relations to the rows; `field`, `time` and `filter`'s facts are fields of a row of the list (and of the rows its many-to-one relations reach); `filter` is clauses as a condition's; `window` is `<n>h`, `<n>d` (days, from midnight) or `<n>sw` (the same weekday of the last n weeks) and needs `time`, a timestamp or date field. A formula may also be `{{"number": 4}}` or arithmetic of two formulas: `{{"divide": [a, b]}}`, `add`, `subtract`, `multiply`. A name is letters, digits and `_`, no word CEL reserves and not `now`, and no fact of the subject has it. At most {MOST_FACTS} facts, each of {MOST_TERMS} aggregations and numbers at most.
+   When the condition needs what no listed fact is — how many, how much, the average, least, greatest or latest of the rows of a list (a relation whose `many` is true) — add a calculated fact to `facts` and name it in the condition as any fact: `{{"name": "events_24h", "formula": {{"aggregate": {{"function": "count", "list": "events_by_device", "filter": "type in [\"A\", \"B\"]", "window": "24h", "time": "recorded_at"}}}}}}`. `function` is `count` (no `field`), `sum` or `avg` (a number field), `min`, `max` or `last` (any field; `last` needs `time`); `list` is a path of relations to the rows; `field`, `time` and `filter`'s facts are fields of a row of the list (and of the rows its many-to-one relations reach); `filter` is clauses as a condition's; `window` is `<n>h`, `<n>d` (days, from midnight) or `<n>sw` (the same weekday of the last n weeks) and needs `time`, a timestamp or date field. A formula may also be `{{"number": 4}}` or arithmetic of two formulas: `{{"divide": [a, b]}}`, `add`, `subtract`, `multiply`. A name is letters, digits and `_`, no word CEL reserves and not `now`, and no fact of the subject or shared fact has it. The vocabulary's `shared` facts are calculated facts the owner has already, listed among the facts of their subject: where one says what the description needs, name it rather than add a fact that computes the same. At most {MOST_FACTS} facts, each of {MOST_TERMS} aggregations and numbers at most.
 3. `ask`, a yes-or-no question to an AI, asked only of the rows the condition holds of, or null. Only when the description needs judgement in words that no condition can make. `facts` lists every fact the question quotes as `{{{{path}}}}`: a fact it does not list it never sees, and quoting one is an error. `fields` names what a yes extracts, used later as `{{{{ai.<field>}}}}`. `threshold` is the least confidence, from 0 to 1, that fires.
 4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or a text), `execute` (one of the operations, its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.
 5. `guards`, its limits: `cooldown` (an interval in which it does not fire for a row again), `max_per_hour`, `max_per_run` (1 or more), `quiet_hours` (`{{"from": "21:00", "to": "08:00"}}`, when a message waits).
@@ -729,11 +744,19 @@ fn settle(
         return (Definition::new("", Trigger::Manual), gaps);
     }
 
+    reuse_shared(&mut definition, facts, &vocabulary.shared, &mut missing);
+
     // One repair at a time, the problems found again after each: what is
     // taken out leaves at most an empty part, which is a gap.
     let mut clean = false;
     for _ in 0..4 * MOST_ACTIONS {
-        let (_, mut problems) = check::problems(&definition, facts, executor);
+        let (_, mut problems) = check::problems(
+            &definition,
+            facts,
+            &vocabulary.shared,
+            Mode::Save(None),
+            executor,
+        );
         problems.extend(foreign(&definition, vocabulary));
         problems.sort_by_key(|p| segments(p.part()));
         let json = serde_json::to_value(&definition).expect("a rule serializes");
@@ -788,6 +811,68 @@ fn settle(
     });
     missing.sort_by_key(|m| (step(&m.part), segments(&m.part)));
     (definition, missing)
+}
+
+/// The draft with each fact of its own that a shared fact of its subject
+/// computes already — the same formula — left out, what named it naming
+/// the shared fact; and each other fact of its own that has the name of a
+/// shared fact named anew, so that what names it does not name the shared
+/// one.
+fn reuse_shared(
+    definition: &mut Definition,
+    facts: &Facts,
+    shared: &[SharedFact],
+    missing: &mut Vec<Missing>,
+) {
+    let subject = definition.subject.clone();
+    let computed = |fact: &CalculatedFact| {
+        shared
+            .iter()
+            .find(|s| s.subject == subject && s.formula == fact.formula)
+            .map(|s| s.name.clone())
+    };
+    // Its own, read without the shared facts, so a name it shares with one
+    // names it.
+    let rename = |definition: &Definition, from: &str, to: &str| {
+        uses::rewrite(definition, facts, &[], |s, name| {
+            (s == subject && name == from).then(|| to.to_owned())
+        })
+    };
+    for i in 0..definition.facts.len() {
+        let own = &definition.facts[i];
+        if computed(own).is_some() || !shared.iter().any(|s| s.name == own.name) {
+            continue;
+        }
+        let taken = |name: &str| {
+            shared.iter().any(|s| s.name == name)
+                || definition.facts.iter().any(|f| f.name == name)
+                || facts
+                    .catalog()
+                    .subject(&subject)
+                    .is_some_and(|s| facts.names(s, name))
+        };
+        let from = own.name.clone();
+        let to = (2..)
+            .map(|n| format!("{from}_{n}"))
+            .find(|name| !taken(name))
+            .expect("a free name");
+        let mut renamed = rename(definition, &from, &to);
+        renamed.facts[i].name = to;
+        *definition = renamed;
+    }
+    let list = [Segment::Field("facts".into())];
+    let mut i = 0;
+    while i < definition.facts.len() {
+        let Some(to) = computed(&definition.facts[i]) else {
+            i += 1;
+            continue;
+        };
+        let from = definition.facts[i].name.clone();
+        let mut renamed = rename(definition, &from, &to);
+        renamed.facts.remove(i);
+        shift(missing, &list, i);
+        *definition = renamed;
+    }
 }
 
 /// The rule as far as `written` reads as one. What does not read is left
@@ -1412,7 +1497,7 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<super::Inval
 mod tests {
     use super::*;
     use crate::catalog::tests::sample;
-    use crate::engine::{Ai, Decision, DraftReply, Question, Reply};
+    use crate::engine::{template, Ai, Decision, DraftReply, Question, Reply};
     use std::sync::Mutex;
 
     fn vocabulary() -> Vocabulary {
@@ -1467,7 +1552,7 @@ mod tests {
         );
         assert_eq!(missing[0].detail, "Who is told?");
         assert_eq!(
-            check::problems(&definition, &Facts::new(sample()), None)
+            check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None)
                 .1
                 .iter()
                 .map(|p| p.part())
@@ -1549,7 +1634,7 @@ mod tests {
             panic!()
         };
         assert_eq!((question.as_str(), then.len()), ("", 1));
-        let left = check::problems(&definition, &Facts::new(sample()), None).1;
+        let left = check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None).1;
         assert!(left.iter().all(|p| p.reason() == "it is empty"), "{left:?}");
     }
 
@@ -1689,9 +1774,11 @@ mod tests {
                 ("facts", MissingKind::Refused),
             ]
         );
-        assert!(check::problems(&definition, &Facts::new(sample()), None)
-            .1
-            .is_empty());
+        assert!(
+            check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None)
+                .1
+                .is_empty()
+        );
     }
 
     struct Drafter(Mutex<Option<DraftRequest>>);
@@ -1768,7 +1855,8 @@ mod tests {
     /// and each of it is said.
     fn only_gaps_left(definition: &Definition, missing: &[Missing], vocabulary: &Vocabulary) {
         let json = serde_json::to_value(definition).unwrap();
-        let (_, mut left) = check::problems(definition, &Facts::new(sample()), None);
+        let (_, mut left) =
+            check::problems(definition, &Facts::new(sample()), &[], Mode::Run, None);
         left.extend(foreign(definition, vocabulary));
         for problem in left {
             assert!(is_gap(&json, problem.part()), "{problem}");
@@ -1973,9 +2061,11 @@ mod tests {
             "definition": {"subject": "orders", "trigger": {"on": "manual"}, "actions": many},
             "unresolved": [],
         }));
-        assert!(check::problems(&definition, &Facts::new(sample()), None)
-            .1
-            .is_empty());
+        assert!(
+            check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None)
+                .1
+                .is_empty()
+        );
         assert_eq!(definition.actions.len(), MOST_ACTIONS - DEEPEST + 1);
         assert_eq!(
             parts(&missing),
@@ -2027,5 +2117,59 @@ mod tests {
                 Segment::Index(0),
             ]
         );
+    }
+
+    #[test]
+    fn a_drafted_fact_a_shared_fact_computes_already_is_the_shared_one() {
+        let spent = || json!({"aggregate": {"function": "sum", "list": "orders_by_customer", "field": "total"}});
+        let count = json!({"aggregate": {"function": "count", "list": "orders_by_customer"}});
+        let shared = SharedFact::new(
+            "customers",
+            "spent",
+            serde_json::from_value(spent()).unwrap(),
+        );
+        let answer = json!({
+            "definition": {
+                "subject": "customers",
+                "trigger": {"on": "manual"},
+                "facts": [
+                    {"name": "money_in", "formula": spent()},
+                    {"name": "spent", "formula": count},
+                ],
+                "condition": "money_in > 100.0 && spent > 2",
+                "actions": [{"do": "notify", "audience": "sales", "title": "{{money_in}} in {{spent}} orders", "body": "-"}],
+            },
+            "unresolved": [{"part": "facts[1].name", "question": "A better name?"}],
+        });
+        let (definition, missing) = settle(
+            answer.as_object().unwrap(),
+            &Facts::new(sample()),
+            None,
+            &vocabulary().shared(shared.clone()),
+        );
+        // The first is the shared one; the second keeps its count, named
+        // anew, as it is not the shared one of its name.
+        assert_eq!(definition.facts.len(), 1);
+        assert_eq!(definition.facts[0].name, "spent_2");
+        assert_eq!(
+            definition.condition.as_deref(),
+            Some("spent > 100.0 && spent_2 > 2")
+        );
+        assert_eq!(
+            template::texts(&definition.actions[0])[1].1,
+            "{{spent}} in {{spent_2}} orders"
+        );
+        assert_eq!(
+            parts(&missing),
+            [("facts[0].name", MissingKind::Unresolved)]
+        );
+        assert!(check::check(
+            &definition,
+            &Facts::new(sample()),
+            &[shared],
+            Mode::Save(None),
+            None
+        )
+        .is_ok());
     }
 }

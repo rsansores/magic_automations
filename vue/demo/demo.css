@@ -555,6 +555,20 @@ input[type='checkbox'] {
 .ma-calculated-fact[data-invalid] {
   border-color: var(--bad);
 }
+/* Used in other rules: the owner's, kept by the app. */
+.ma-calculated-fact[data-shared] {
+  border-left: 3px solid var(--accent);
+}
+.ma-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ma-confirm p {
+  flex-basis: 100%;
+  margin: 0;
+}
 .ma-calculated-fact > .ma-field input[type='text'] {
   width: 240px;
   font-family: ui-monospace, monospace;

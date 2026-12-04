@@ -19,8 +19,10 @@ import {
   type Drafted,
   type Messages,
   type Rule,
+  type Saving,
+  type SharedFact,
 } from '../src/index.js'
-import { catalogue, listing, names } from './catalogue.js'
+import { catalogue, listing, names, shared } from './catalogue.js'
 import { draft as drafter, example } from './describe.js'
 import { backtest } from './ledger.js'
 import { log, rules, versions } from './rules.js'
@@ -59,16 +61,27 @@ const draft = computed(() => (rule.value ? (drafts.get(rule.value.id) ?? rule.va
 // What each running rule did lately: made up, as the ledger is — its own
 // definition tested over the last 30 days.
 const activity = new Map(
-  rules.filter((r) => r.active && !r.halted).map((r) => [r.id, backtest(r.definition, 30).firings.length]),
+  rules
+    .filter((r) => r.active && !r.halted)
+    .map((r) => [r.id, backtest(r.definition, 30, r.id, r.version, shared).firings.length]),
 )
+
+// What the editor on screen would save: the shared facts it makes or
+// changes are tested as they would be, beside the app's.
+const saving = shallowRef<Saving | null>(null)
+const sharedNow = computed<SharedFact[]>(() => {
+  const changed = [...(saving.value?.update ?? []), ...(saving.value?.create ?? [])]
+  return [...shared.filter((s) => !changed.some((c) => c.name === s.name)), ...changed]
+})
 
 function run(days: number): Promise<Backtest> {
   const tested = draft.value!
   const { id, version } = rule.value!
+  const facts = sharedNow.value
   return new Promise((resolve, reject) =>
     setTimeout(() => {
       try {
-        resolve(backtest(tested, days, id, version))
+        resolve(backtest(tested, days, id, version, facts))
       } catch (e) {
         reject(e)
       }
@@ -106,10 +119,11 @@ const describe = (text: string) =>
   new Promise<Drafted>((resolve) => setTimeout(() => resolve(drafter(text)), 700))
 function runFresh(days: number): Promise<Backtest> {
   const tested = fresh.value
+  const facts = sharedNow.value
   return new Promise((resolve, reject) =>
     setTimeout(() => {
       try {
-        resolve(backtest(tested, days, 0, 1))
+        resolve(backtest(tested, days, 0, 1, facts))
       } catch (e) {
         reject(e)
       }
@@ -188,6 +202,7 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
           :names="names"
           :messages="messages"
           @change="fresh = $event"
+          @saving="saving = $event"
         >
           <template #describe="{ editor }">
             <div class="demo-describe">
@@ -239,6 +254,7 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
           :names="names"
           :messages="messages"
           @change="drafts.set(rule.id, $event)"
+          @saving="saving = $event"
         >
           <template #runs-as>
             <p class="ma-hint">

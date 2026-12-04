@@ -3,7 +3,7 @@
 //! what happened in the past. The engine knows no AI provider and no
 //! operation of the application; each comes through one of these traits.
 
-use super::{Event, JobId, Rule, RuleId};
+use super::{Event, JobId, Rule, RuleId, SharedFact};
 use crate::{Subject, Value};
 use async_trait::async_trait;
 use magic_channels::{Chat, Disabled, Mailer, SendError, WhatsApp};
@@ -384,6 +384,23 @@ pub trait Channels: Send + Sync {
         let _ = owner;
         Ok(Arc::new(Disabled))
     }
+}
+
+/// The calculated facts each owner shares among its rules, as the
+/// application keeps them: the engine asks for an owner's when it saves
+/// one of its rules and each time one runs, so a shared fact changed
+/// changes every rule that names it from its next run — and its backtests,
+/// which test the past with the facts as they are now. A shared fact that
+/// no longer checks against the catalogue is none, and a rule that names it
+/// fails its runs, saying so.
+///
+/// An application that shares no fact gives none, and its rules have only
+/// their own and the catalogue's.
+#[async_trait]
+pub trait SharedFacts: Send + Sync {
+    /// The facts `owner` shares; a transient [`Failure`] when they cannot
+    /// be read now, and the run is tried again as any run that failed.
+    async fn shared(&self, owner: &str) -> Result<Vec<SharedFact>, Failure>;
 }
 
 /// The past, for a backtest: the rows as they were at a moment, and the

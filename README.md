@@ -533,6 +533,114 @@ let rule = Definition::new("devices", Trigger::Manual)
 # let _ = rule;
 ```
 
+### Shared facts
+
+A calculated fact made in a rule can also be its owner's, for every rule of
+the owner to name as a field: a `SharedFact`, a subject, a name and a
+formula. The application keeps its owners' shared facts — a table of its
+own, beside whatever else it keeps of them — and hands them to the engine
+through `SharedFacts`; the crate checks them, reads each rule with its
+owner's, and finds and renames them in a rule.
+
+```sql
+CREATE TABLE shared_facts (
+    owner       text NOT NULL,
+    name        text NOT NULL,
+    subject     text NOT NULL,
+    formula     jsonb NOT NULL,       -- a Formula, as it serializes
+    description text,
+    PRIMARY KEY (owner, name)         -- unique among an owner's shared facts
+);
+```
+
+```rust,no_run
+use async_trait::async_trait;
+use magic_automations::engine::{Failure, SharedFact, SharedFacts};
+use magic_automations::Formula;
+
+struct Kept(sqlx::PgPool);
+
+#[async_trait]
+impl SharedFacts for Kept {
+    async fn shared(&self, owner: &str) -> Result<Vec<SharedFact>, Failure> {
+        let rows: Vec<(String, String, sqlx::types::Json<Formula>, Option<String>)> = sqlx::query_as(
+            "SELECT subject, name, formula, description FROM shared_facts WHERE owner = $1",
+        )
+        .bind(owner)
+        .fetch_all(&self.0)
+        .await
+        .map_err(|e| Failure::transient(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(subject, name, formula, description)| {
+                let fact = SharedFact::new(subject, name, formula.0);
+                match description {
+                    Some(d) => fact.description(d),
+                    None => fact,
+                }
+            })
+            .collect())
+    }
+}
+// Engine::builder(pool.clone(), facts).shared_facts(Kept(pool)).build()
+```
+
+The engine asks for an owner's shared facts when it saves one of its rules
+and every time one runs, and evaluates the formula it is given then. So a
+shared fact changed changes every rule that names it from its next run,
+with no new version of any rule — no follow-up or approval of theirs
+cancelled — and a backtest tests the past with the facts as they are now:
+it says what the rule as it now reads would have done. What a run read is
+in its log, value by value, whatever the formula was then. A shared fact
+that no longer checks is none: a rule that names it fails its runs, saying
+so.
+
+Inside a rule, a fact of the rule's own takes the place of a shared fact
+of its subject and name: it is the one read. A shared fact's name is unique
+among its owner's and no field, relation or fact of its subject has it; a
+fact of a rule's own has none of those names either, nor a shared fact's —
+unless the version the rule follows had it before the shared one came.
+
+What the editor saves is a `Saving`: the rule, the shared facts it creates
+(a fact made in the rule and ticked to be shared, or one of its own shared
+later) and those it changes (a shared fact edited from inside the rule).
+`Engine::check_saving` checks it whole — each shared fact
+(`Engine::check_shared`), then the rule with the shared facts as they will
+be — and answers the owner's shared facts once saved; the application
+stores them, then saves the rule:
+
+```rust,no_run
+use magic_automations::engine::{Engine, Error, Rule, Saving, SharedFact};
+
+async fn save(
+    engine: &Engine,
+    owner: &str,
+    current: Option<&Rule>,
+    saving: Saving,
+    shared: Vec<SharedFact>, // the owner's, as stored
+) -> Result<Rule, Error> {
+    let previous = current.map(|r| &r.definition);
+    let after = engine.check_saving(&saving, &shared, previous)?;
+    // Store `after` (or `saving.create` and `saving.update`) in the
+    // owner's shared facts, then the rule:
+    # let _ = after;
+    match current {
+        Some(rule) => engine.edit(rule.id, saving.definition, None).await,
+        None => engine.create(owner, "name", saving.definition, None).await,
+    }
+}
+```
+
+The rest is the application's, over two functions: `Definition::shared_uses`
+says which shared facts a rule names — so how many rules use one (the
+editor's `SharedFact::rules`), which, and whether one may be archived —
+and `Definition::rename_shared` renames one in a rule, which the
+application saves as a new version of each rule that uses it once it has
+renamed the shared fact. A rule's own facts are in its definition, so they
+are archived and restored with it. `Engine::describe` is told the owner's
+shared facts (`Vocabulary::shared`): a fact the AI drafts is the rule's
+own, unless a shared one computes the same, which the draft names instead.
+
 ## Reading facts
 
 A `Query` reads facts of the rows of a subject — every row the role sees,
@@ -762,7 +870,9 @@ What a front end reads is serialized as JSON: `Rule`, `Version`,
 path into the rule's JSON), each moment in RFC 3339 and each row's key as
 the JSON of its values; a `Definition` is read and written as it is
 stored, and `Definition::from_json` reads what an editor sends: a key no
-rule has, or anything else that does not read, is an `Invalid` at its part. `Facts::listing` lists every subject, the facts a path reaches on
+rule has, or anything else that does not read, is an `Invalid` at its part.
+An editor that shares facts sends a `Saving` (`Saving::from_json`), whose
+refusals name a part of it (`definition.condition`, `create[0].name`). `Facts::listing` lists every subject, the facts a path reaches on
 it and its relations, for an editor's pickers.
 [`magic_automations_vue`](vue/README.md) is the editor over them, released
 with the crate at its version; its types are generated from these.
