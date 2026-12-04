@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 — unreleased
+## 0.9.0 — 2026-12-04
 
 Facts an owner declares of its own: the fields a tenant adds to its
 records, kept as rows of a key/value list rather than columns, offered to
