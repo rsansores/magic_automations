@@ -42,6 +42,16 @@ pub enum Error {
         /// How many values the key has.
         got: usize,
     },
+    /// A view's keys were declared ([`View`](crate::View)) so that they
+    /// cannot be: no view of the schemas introspected is so named, or a
+    /// column or the subject referenced is not there.
+    #[error("the keys declared of the view `{view}`: {reason}")]
+    InvalidView {
+        /// The view, as declared.
+        view: String,
+        /// What is wrong with the declaration.
+        reason: String,
+    },
     /// The role can read two tables of one name, in two of the schemas
     /// introspected: a subject is named by its table alone.
     #[error("two readable tables are named {name}, in the schemas {} and {}: introspect one of them", schemas[0], schemas[1])]

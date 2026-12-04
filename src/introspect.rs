@@ -1,14 +1,18 @@
 use crate::catalog::{build, Raw, RawColumn, RawForeignKey, RawTable, RawTrigger};
 use crate::model::FieldType;
+use crate::options::declare;
 use crate::role::holds_row_security;
-use crate::{Catalog, Error};
+use crate::{Catalog, Error, Introspection};
 use sqlx::PgPool;
 
-/// The ordinary and partitioned tables of the schemas — partitions left
-/// out, a partition is read through its table, and an extension's tables,
-/// which are the extension's and not the application's — with their
-/// primary keys. A privilege function answers NULL for a table dropped
-/// since the transaction began: that table is no subject.
+/// The ordinary and partitioned tables and the views of the schemas —
+/// partitions left out, a partition is read through its table, and an
+/// extension's tables and views, which are the extension's and not the
+/// application's — with their primary keys, and whether a view is
+/// `security_barrier` or `security_invoker`. A materialized view is left
+/// out: no row-level security applies to one, and it cannot filter by the
+/// session reading it. A privilege function answers NULL for a table
+/// dropped since the transaction began: that table is no subject.
 const TABLES: &str = "
 SELECT c.oid::int8, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg_class'),
        COALESCE(has_schema_privilege($1, n.oid, 'USAGE')
@@ -19,10 +23,13 @@ SELECT c.oid::int8, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg
               CROSS JOIN LATERAL unnest(pk.conkey) WITH ORDINALITY k(attnum, i)
                JOIN pg_attribute a ON a.attrelid = pk.conrelid AND a.attnum = k.attnum
               WHERE pk.conrelid = c.oid AND pk.contype = 'p'
-              ORDER BY k.i)
+              ORDER BY k.i),
+       c.relkind = 'v',
+       EXISTS (SELECT 1 FROM unnest(c.reloptions) o
+                WHERE o ~* '^security_(barrier|invoker)=(t|tr|tru|true|y|ye|yes|on|1)$')
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+ WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p', 'v') AND NOT c.relispartition
    AND NOT EXISTS (SELECT 1 FROM pg_depend d
                     WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')";
 
@@ -37,7 +44,7 @@ WITH RECURSIVE columns AS (
       FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+     WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p', 'v') AND NOT c.relispartition
        AND a.attnum > 0 AND NOT a.attisdropped
 ), base(start, oid) AS (
     SELECT DISTINCT atttypid, atttypid FROM columns
@@ -103,7 +110,16 @@ SELECT t.tgrelid::int8, t.tgname::text, pn.nspname::text, p.proname::text
  WHERE NOT t.tgisinternal AND n.nspname = ANY($1) AND NOT c.relispartition
  ORDER BY t.tgrelid, t.tgname";
 
-type TableRow = (i64, String, String, Option<String>, bool, Vec<String>);
+type TableRow = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    bool,
+    Vec<String>,
+    bool,
+    bool,
+);
 
 type ForeignKeyRow = (
     String,
@@ -163,13 +179,29 @@ impl Catalog {
         Catalog::introspect_in(pool, role, &["public"]).await
     }
 
-    /// Reads the catalogue of `schemas` for `role`, the role automations
-    /// read the application's data as: its subjects are the tables it can
-    /// read (`SELECT` on the table, or on some of its columns, and `USAGE`
-    /// on its schema), each with the columns it can read and the foreign
-    /// keys between them, both ways; its tables, every ordinary and
-    /// partitioned table of the schemas but an extension's. Everything is
-    /// read in one read-only transaction.
+    /// The catalogue of `schemas` for `role`, no view's keys declared: see
+    /// [`Catalog::introspect_with`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Catalog::introspect_with`].
+    pub async fn introspect_in(
+        pool: &PgPool,
+        role: &str,
+        schemas: &[&str],
+    ) -> Result<Catalog, Error> {
+        Catalog::introspect_with(pool, role, &Introspection::new().schemas(schemas)).await
+    }
+
+    /// Reads the catalogue of the schemas `options` name for `role`, the
+    /// role automations read the application's data as: its subjects are
+    /// the tables and views it can read (`SELECT` on the table, or on some
+    /// of its columns, and `USAGE` on its schema), each with the columns it
+    /// can read and the foreign keys between them, both ways, and the keys
+    /// `options` declare of the views ([`View`](crate::View)); its tables,
+    /// every ordinary and partitioned table and view of the schemas but an
+    /// extension's. A materialized view is none: no row-level security
+    /// applies to one. Everything is read in one read-only transaction.
     ///
     /// The pool's own role needs only to see the system catalogues, which
     /// every role does.
@@ -181,24 +213,36 @@ impl Catalog {
     /// (`FORCE ROW LEVEL SECURITY`); that is not checked, and keeping
     /// `role` from owning what it reads is the application's part.
     ///
+    /// A view keeps the boundary itself. The row-level security of the
+    /// tables under it applies as the view's owner, not as `role`, unless
+    /// the view is `security_invoker` (PostgreSQL 15 and later); a view
+    /// over a table without it filters by the tenant itself — reading the
+    /// tenant from the session as the policies do — and is
+    /// `security_barrier`, so no condition is evaluated before its filter.
+    /// The linter reports a view that is neither
+    /// ([`Finding::UnguardedView`](crate::Finding::UnguardedView)).
+    ///
     /// # Errors
     ///
-    /// [`Error::NoSchemas`] when `schemas` is empty, and
+    /// [`Error::NoSchemas`] when no schema is named, and
     /// [`Error::UnknownSchema`] when one of them does not exist;
     /// [`Error::UnknownRole`] when no role is named `role`;
     /// [`Error::BypassesRowSecurity`] when it is a superuser or has
     /// `BYPASSRLS`;
-    /// [`Error::DuplicateSubject`] when it can read two tables of one name
-    /// in two of the schemas; [`Error::Database`] when a query fails.
-    pub async fn introspect_in(
+    /// [`Error::InvalidView`] when a view's keys are declared of what is no
+    /// view, or of a column or a subject that is not there;
+    /// [`Error::DuplicateSubject`] when it can read two tables or views of
+    /// one name in two of the schemas; [`Error::Database`] when a query
+    /// fails.
+    pub async fn introspect_with(
         pool: &PgPool,
         role: &str,
-        schemas: &[&str],
+        options: &Introspection,
     ) -> Result<Catalog, Error> {
+        let schemas = &options.schemas;
         if schemas.is_empty() {
             return Err(Error::NoSchemas);
         }
-        let schemas: Vec<String> = schemas.iter().map(|s| (*s).to_owned()).collect();
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
@@ -210,7 +254,7 @@ impl Catalog {
               WHERE NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = s)
               ORDER BY s LIMIT 1",
         )
-        .bind(&schemas)
+        .bind(schemas)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(schema) = missing {
@@ -219,35 +263,39 @@ impl Catalog {
 
         let tables: Vec<TableRow> = sqlx::query_as(TABLES)
             .bind(role)
-            .bind(&schemas)
+            .bind(schemas)
             .fetch_all(&mut *tx)
             .await?;
         let columns: Vec<ColumnRow> = sqlx::query_as(COLUMNS)
             .bind(role)
-            .bind(&schemas)
+            .bind(schemas)
             .fetch_all(&mut *tx)
             .await?;
         let foreign_keys: Vec<ForeignKeyRow> = sqlx::query_as(FOREIGN_KEYS)
-            .bind(&schemas)
+            .bind(schemas)
             .fetch_all(&mut *tx)
             .await?;
         let triggers: Vec<(i64, String, String, String)> = sqlx::query_as(TRIGGERS)
-            .bind(&schemas)
+            .bind(schemas)
             .fetch_all(&mut *tx)
             .await?;
         tx.commit().await?;
 
-        let raw = Raw {
+        let mut raw = Raw {
             tables: tables
                 .into_iter()
                 .map(
-                    |(id, schema, name, description, readable, primary_key)| RawTable {
-                        id,
-                        schema,
-                        name,
-                        description,
-                        readable,
-                        primary_key,
+                    |(id, schema, name, description, readable, primary_key, view, guarded)| {
+                        RawTable {
+                            id,
+                            schema,
+                            name,
+                            description,
+                            readable,
+                            primary_key,
+                            view,
+                            guarded,
+                        }
                     },
                 )
                 .collect(),
@@ -304,6 +352,7 @@ impl Catalog {
                 })
                 .collect(),
         };
+        declare(&mut raw, &options.views)?;
         build(role, raw)
     }
 }

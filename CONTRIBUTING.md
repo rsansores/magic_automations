@@ -15,8 +15,10 @@ row-level security, in `tests/introspect.rs` and `tests/engine.rs`, make
 the roles `automations_superuser`, `automations_bypass` and
 `automations_both`, which only a superuser may. `tests/facts.rs` adds rows
 of its own, and checks that what the database computes of a condition
-holds of the rows memory would have it hold of. `tests/engine.rs` runs the
-engine, the application played by recorders; `tests/jetstream.rs` (the
+holds of the rows memory would have it hold of. `tests/views.rs` loads a
+schema of its own instead: devices behind row-level security, and their
+reports in a table without it read through a view that filters by tenant.
+`tests/engine.rs` runs the engine, the application played by recorders; `tests/jetstream.rs` (the
 `jetstream` feature) relays events through
 [magic_events](https://github.com/rsansores/magic_events) to streams of its
 own on the server at `NATS_URL`.
@@ -29,8 +31,9 @@ cargo test --all-features
 ```
 
 Where the server has TimescaleDB, the schema test installs it in its
-database and checks that the run log is a hypertable;
-`MAGIC_AUTOMATIONS_TIMESCALEDB=1` fails that test on a server without it.
+database and checks that the run log is a hypertable, and the tests of
+`tests/views.rs` make the reports one; `MAGIC_AUTOMATIONS_TIMESCALEDB=1`
+fails those tests on a server without it.
 
 The unit tests (`src/`) build catalogues by hand and need no database: the
 relation names, the fact paths, the linter's findings, the checking of

@@ -119,8 +119,8 @@ magic_automations = "0.4"
 
 ## Concepts
 
-- **A subject is a table the automations' role can read.** `SELECT` on the
-  table or on some of its columns, and `USAGE` on its schema. What the role
+- **A subject is a table or view the automations' role can read.**
+  `SELECT` on it or on some of its columns, and `USAGE` on its schema. What the role
   is not granted is not in the catalogue, so what an automation can see is
   what the database says it can. Which rows it sees is still row-level
   security's to decide, when a fact is read — so the role must be one it
@@ -132,14 +132,16 @@ magic_automations = "0.4"
 - **A relation is a foreign key, walked either way.** From the table that
   holds it, many-to-one (`orders.customer`); from the table it references,
   one-to-many (`customers.orders_by_customer`). A relation to a table the
-  role cannot read is not there.
+  role cannot read is not there. A view has no foreign key: the
+  application declares its keys ([Views](#views)).
 - **A fact path** walks relations to a field — `customer.district.name` from
   an order — and resolves to the typed, described field, or is refused with
   the segment that is not there.
 - **A schema linter** says what keeps the schema from serving its
   automations: an audited table that emits no event, a table that emits and
   that no subject reaches, a column without a comment, a foreign key without
-  an index — and a name a fact path cannot say. It runs as a test of the
+  an index, a view that does not keep the tenant boundary — and a name a
+  fact path cannot say. It runs as a test of the
   application's own suite.
 - **The engine** runs rules kept as data, each edit a version: on events
   (NATS JetStream, with the `jetstream` feature), on sweeps that fire when a
@@ -215,11 +217,14 @@ async fn facts(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `Catalog::introspect` reads the schema `public`; `Catalog::introspect_in`
-takes the schemas, and refuses one that does not exist. A subject is named
-by its table, so the role may not read two tables of one name in two of
-them. Tables an extension owns and partitions (a partition is read through
-its table) are left out. Each subject has its primary key, when the role
-can read all of it: what names the row an event is about.
+takes the schemas, and refuses one that does not exist;
+`Catalog::introspect_with` takes an `Introspection`, the schemas and the
+keys of the views ([Views](#views)). A subject is named by its table or
+view, so the role may not read two of one name in two of them. Tables and
+views an extension owns, partitions (a partition is read through its
+table) and materialized views are left out. Each subject has its primary
+key, when the role can read all of it: what names the row an event is
+about.
 
 ### Names
 
@@ -229,22 +234,87 @@ and none of the words CEL reserves (`in`, `null`, `package`…). A table,
 column or relation named otherwise is left out of the catalogue, and the
 linter says so.
 
-A relation's name comes from its own foreign key alone, so a change
-elsewhere in the schema never renames it:
+A relation's name comes from its own foreign key:
 
-- many-to-one: its column without `_id` (`customer_id` → `customer`), or
-  its constraint's name when the key is not one such column (name a
-  composite key's constraint for the relation: `CONSTRAINT line FOREIGN KEY
-  (product_id, order_id) …`);
+- many-to-one: its column without `_id` (`customer_id` → `customer`). A
+  column the key shares by name with the table it references is not
+  counted: a tenant's, which a composite key carries — `FOREIGN KEY
+  (tenant_id, responsible_user_id) REFERENCES users (tenant_id, id)` is
+  `responsible_user`. A key that leaves not one such column is named after
+  its constraint (name a composite key's constraint for the relation:
+  `CONSTRAINT line FOREIGN KEY (product_id, order_id) REFERENCES
+  order_lines (product_id, order_id)`);
 - one-to-many, back: `<the table holding the key>_by_<that name>`
   (`customers.orders_by_customer`, `districts.transfers_by_origin`,
-  `districts.transfers_by_destination`).
+  `users.agents_by_responsible_user`).
 
-A relation whose name a field or another relation of its subject has too
-— a column `customer` beside `customer_id` — is left out rather than
-renamed, and the linter reports it. So a column added, or granted, under a
-relation's name takes the relation away from the paths that walk it, and
-the lint of the schema says so before they break.
+A name a field or another relation of its subject has too — a column
+`customer` beside `customer_id`, or two keys of one table that both read
+as `customer` — is taken: each relation that wanted it is named after its
+constraint instead (`orders_customer_id_fkey`, and
+`orders_by_orders_customer_id_fkey` back), and the linter reports the
+name. A relation whose constraint's name is taken too is left out. So a
+column added, or granted, under a relation's name renames the relation the
+paths walk, and the lint of the schema says so before they break.
+
+### Views
+
+A view the role can read is a subject, as a table is: its columns are its
+fields, described by their comments (`COMMENT ON COLUMN view.column`).
+It has no constraint, so its keys are declared — its primary key, which
+names the row a rule is about, and its references to other subjects, each
+a relation both ways named as a foreign key's is. A view that declares
+nothing is a subject with neither: a rule cannot be about one of its rows,
+and no aggregation reaches it.
+
+```sql
+-- Every tenant's reports, without row-level security, and a view of the
+-- session's tenant's, which is all the role is granted.
+CREATE TABLE device_reports (
+    tenant_id int NOT NULL, device_id int NOT NULL,
+    event_type_id text NOT NULL, reported_at timestamptz NOT NULL
+);
+CREATE VIEW device_events WITH (security_barrier) AS
+SELECT tenant_id, device_id, event_type_id, reported_at
+  FROM device_reports
+ WHERE tenant_id = NULLIF(current_setting('app.tenant', true), '')::int;
+GRANT SELECT ON device_events TO automations_reader;
+```
+
+```rust,no_run
+use magic_automations::{Aggregation, Catalog, Facts, Introspection, View, Window};
+
+async fn events(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    let options = Introspection::new().view(
+        View::new("device_events")
+            .references(&["tenant_id", "device_id"], "devices", &["tenant_id", "id"]),
+    );
+    let mut facts = Facts::new(Catalog::introspect_with(&pool, "automations_reader", &options).await?);
+    // A device's alarms of the last 24 hours: one grouped subquery of the
+    // statement that reads the devices.
+    facts.define(
+        "devices",
+        "alarms_24h",
+        Aggregation::count("device_events_by_device")
+            .filter("event_type_id in ['a', 'b', 'c']")
+            .within(Window::Hours(24))
+            .by("reported_at")
+            .into(),
+    )?;
+    Ok(())
+}
+```
+
+A reference's constraint is `<view>_<its columns>_fkey`; nothing declared
+is checked against the rows, so a key must name one row, as a constraint
+would make it. A declaration of what is no view, or of a column or a
+subject that is not there, is `Error::InvalidView`. The index a walk to
+the view's rows uses is its table's, which the linter cannot see through
+the view.
+
+A view keeps the tenant boundary itself ([Security](#security)). A
+materialized view is never a subject: no row-level security applies to
+one, and it cannot filter by the session that reads it.
 
 ## The linter
 
@@ -292,7 +362,8 @@ async fn the_schema_serves_its_automations(pool: sqlx::PgPool) {
 | `UndescribedColumn` | `undescribed-column:<schema>.<table>.<column>` | a field — a column the role can read — has no comment, so its fact has no description |
 | `UnindexedForeignKey` | `unindexed-foreign-key:<schema>.<table>.<constraint>` | a key between subjects that no valid, whole B-tree index of its table leads with (or hash index, for one column): every walk of the one-to-many relation scans the table |
 | `InvalidName` | `invalid-name:<schema>.<table>.<name>` | a readable table, column or relation whose name a fact path cannot say: the catalogue leaves it out |
-| `NameTaken` | `name-taken:<schema>.<table>.<name>` | two fields or relations of a subject share a name: the catalogue leaves the relations out |
+| `NameTaken` | `name-taken:<schema>.<table>.<name>` | two fields or relations of a subject share a name: the catalogue names the relations after their constraints, or leaves out one whose constraint's name is taken too |
+| `UnguardedView` | `unguarded-view:<schema>.<view>` | a view the role can read is neither `security_barrier` nor `security_invoker`: the rows it hides may not be hidden from an automation ([Security](#security)) |
 
 A finding the application lives with is accepted by its key. An accepted
 key that no longer names a finding is reported too — the thing was fixed,
@@ -672,6 +743,16 @@ it does not set up, the application keeps behind that boundary:
 - The engine checks the role, not what a `History::table_at` reads: a
   history table needs the policies of its live table, and a view over one
   `security_invoker`.
+- A view reads the tables under it as the view's owner, not as the role
+  that reads the view, unless it is `security_invoker` (PostgreSQL 15 and
+  later): their row-level security does not apply to the role through a
+  view that is not. A view keeps the boundary either way: one
+  `security_invoker` over tables with policies, or one that filters by the
+  tenant itself — reading it from the session as the policies do — and is
+  `security_barrier`, so no condition of an automation is evaluated before
+  its filter. The linter reports a view that is neither
+  (`unguarded-view`); granting the role the view and not the table under
+  it is the application's part.
 - A table's owner bypasses row-level security on it too, unless the table
   says `FORCE ROW LEVEL SECURITY`. That is not checked: make the
   automations' role own nothing it reads, or force security on what it

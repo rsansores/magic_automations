@@ -79,8 +79,9 @@ pub enum Finding {
         name: String,
     },
     /// Two fields or relations of a subject share a name — a column and a
-    /// relation named after another column, or two relations — and the
-    /// catalogue leaves the relations out: no path could tell them apart.
+    /// relation named after another column, or two relations — so no path
+    /// could tell them apart: each relation among them is named after its
+    /// constraint instead, or left out when that is taken too.
     NameTaken {
         /// The subject's schema.
         schema: String,
@@ -88,6 +89,18 @@ pub enum Finding {
         table: String,
         /// The name they share.
         name: String,
+    },
+    /// A view the role can read is neither `security_barrier` nor
+    /// `security_invoker`. Row-level security of the tables under a view
+    /// applies as the view's owner, not as the role, unless the view is
+    /// `security_invoker`; a view that filters by tenant itself needs
+    /// `security_barrier`, or a condition of the automation's can be
+    /// evaluated before its filter and see the rows it hides.
+    UnguardedView {
+        /// The view's schema.
+        schema: String,
+        /// The view.
+        view: String,
     },
 }
 
@@ -98,7 +111,8 @@ impl Finding {
     /// `undescribed-column:<schema>.<table>.<column>`,
     /// `unindexed-foreign-key:<schema>.<table>.<constraint>`,
     /// `invalid-name:<schema>.<table>.<name>`,
-    /// `name-taken:<schema>.<table>.<name>`.
+    /// `name-taken:<schema>.<table>.<name>`,
+    /// `unguarded-view:<schema>.<view>`.
     pub fn key(&self) -> String {
         match self {
             Finding::AuditedWithoutEvent { schema, table } => {
@@ -133,6 +147,9 @@ impl Finding {
                 name,
             } => {
                 format!("name-taken:{schema}.{table}.{name}")
+            }
+            Finding::UnguardedView { schema, view } => {
+                format!("unguarded-view:{schema}.{view}")
             }
         }
     }
@@ -181,6 +198,10 @@ impl fmt::Display for Finding {
             } => write!(
                 f,
                 "{schema}.{table}: `{name}` names more than one field or relation"
+            ),
+            Finding::UnguardedView { schema, view } => write!(
+                f,
+                "{schema}.{view} is a view neither security_barrier nor security_invoker"
             ),
         }
     }
@@ -276,7 +297,9 @@ impl Catalog {
     /// - [`Finding::UnindexedForeignKey`]: a key between subjects no index
     ///   of its table leads with;
     /// - [`Finding::InvalidName`] and [`Finding::NameTaken`]: what the
-    ///   catalogue left out for its name.
+    ///   catalogue left out, or named after its constraint, for its name;
+    /// - [`Finding::UnguardedView`]: a view of the subjects that is neither
+    ///   `security_barrier` nor `security_invoker`.
     ///
     /// Reads nothing: what it lints is what the catalogue read.
     pub fn lint(&self, conventions: &dyn Conventions) -> Report {
