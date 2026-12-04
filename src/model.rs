@@ -213,16 +213,21 @@ pub enum Cardinality {
 /// named after its column without `_id` (`customer_id` → `customer`); a
 /// column the key shares by name with the referenced one — the tenant's,
 /// in a composite key `(tenant_id, customer_id)` to `(tenant_id, id)` — is
-/// not counted. A key that leaves not one such column is named after its
-/// constraint. The one-to-many relation back is `<the holder>_by_<that
-/// name>` (`orders_by_customer`).
+/// not counted, and where every column is shared, the tenant's alone is
+/// not, when it was said
+/// ([`Introspection::tenant_column`](crate::Introspection::tenant_column)).
+/// A key that leaves not one such column is named after its constraint.
+/// The one-to-many relation back is `<the holder>_by_<that name>`
+/// (`orders_by_customer`).
 ///
-/// A name another field or relation of the subject has too is taken: the
-/// relation is named after its constraint instead (`orders_customer_id_fkey`,
-/// and `orders_by_orders_customer_id_fkey` back), and the linter reports
-/// the name ([`Finding::NameTaken`](crate::Finding::NameTaken)). A relation
-/// whose constraint's name is taken too, or no name a fact path can say
-/// ([`Finding::InvalidName`](crate::Finding::InvalidName)), is left out.
+/// Each of the two is named on its own subject. A name another field or
+/// relation of the subject has too
+/// ([`Finding::NameTaken`](crate::Finding::NameTaken)), or that is no name
+/// a fact path can say
+/// ([`Finding::InvalidName`](crate::Finding::InvalidName)), is given up
+/// for the constraint's: `orders_customer_id_fkey` beside a column
+/// `customer`, while `orders_by_customer` back keeps its name. A relation
+/// whose constraint's name is taken too, or is no name, is left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relation {
     pub(crate) name: String,

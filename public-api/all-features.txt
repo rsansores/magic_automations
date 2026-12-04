@@ -2329,6 +2329,7 @@ pub struct magic_automations::Introspection
 impl magic_automations::Introspection
 pub fn magic_automations::Introspection::new() -> Self
 pub fn magic_automations::Introspection::schemas(self, &[&str]) -> Self
+pub fn magic_automations::Introspection::tenant_column(self, &str) -> Self
 pub fn magic_automations::Introspection::view(self, magic_automations::View) -> Self
 impl core::clone::Clone for magic_automations::Introspection
 pub fn magic_automations::Introspection::clone(&self) -> Self

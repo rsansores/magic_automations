@@ -57,6 +57,8 @@ pub(crate) struct Raw {
     pub(crate) columns: Vec<RawColumn>,
     pub(crate) foreign_keys: Vec<RawForeignKey>,
     pub(crate) triggers: Vec<RawTrigger>,
+    /// The column that names a row's tenant, if one was said.
+    pub(crate) tenant: Option<String>,
 }
 
 #[derive(Debug)]
@@ -154,21 +156,21 @@ struct Candidate {
 
 /// The name a foreign key's many-to-one relation reads as: its one column
 /// without `_id`, a column the key shares by name with the table it
-/// references — a tenant's, carried by a composite key — not counted. None
-/// when that leaves not one such column.
-fn readable_name(key: &RawForeignKey) -> Option<&str> {
-    let own: Vec<&String> = key
-        .columns
-        .iter()
-        .zip(&key.target_columns)
-        .filter(|(c, t)| c != t)
-        .map(|(c, _)| c)
-        .collect();
-    let own = if own.is_empty() {
-        key.columns.iter().collect()
-    } else {
-        own
-    };
+/// references — a tenant's, carried by a composite key — not counted, or
+/// where every column is shared, the tenant's alone. None when that leaves
+/// not one such column.
+fn readable_name<'k>(key: &'k RawForeignKey, tenant: Option<&str>) -> Option<&'k str> {
+    let pairs = || key.columns.iter().zip(&key.target_columns);
+    let mut own: Vec<&String> = pairs().filter(|(c, t)| c != t).map(|(c, _)| c).collect();
+    if own.is_empty() {
+        own = pairs()
+            .filter(|(c, _)| Some(c.as_str()) != tenant)
+            .map(|(c, _)| c)
+            .collect();
+    }
+    if own.is_empty() {
+        own = key.columns.iter().collect();
+    }
     match own.as_slice() {
         [column] => column.strip_suffix("_id").filter(|s| !s.is_empty()),
         _ => None,
@@ -271,7 +273,7 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
                 columns: k.columns.clone(),
             });
         }
-        let forward = readable_name(k).unwrap_or(&k.name);
+        let forward = readable_name(k, raw.tenant.as_deref()).unwrap_or(&k.name);
         let description = described(k.description.clone());
         candidates.push(Candidate {
             subject: k.target,
@@ -490,6 +492,7 @@ pub(crate) mod tests {
                 key("transfers_destination_id_fkey", 4, 1, "destination_id"),
             ],
             triggers: Vec::new(),
+            tenant: None,
         };
         build("automations", raw).expect("a catalogue")
     }
@@ -558,6 +561,7 @@ pub(crate) mod tests {
                 .collect(),
             foreign_keys,
             triggers: Vec::new(),
+            tenant: None,
         }
     }
 
@@ -608,6 +612,7 @@ pub(crate) mod tests {
                 .collect(),
             foreign_keys: keys,
             triggers: Vec::new(),
+            tenant: None,
         }
     }
 
@@ -790,7 +795,47 @@ pub(crate) mod tests {
         let err = build("r", raw).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "two readable tables are named orders, in the schemas one and two: introspect one of them"
+            "two readable tables or views are named orders, in the schemas one and two: introspect one of them"
         );
+    }
+
+    #[test]
+    fn a_key_whose_columns_are_all_shared_counts_all_but_the_tenants() {
+        let keys = || {
+            vec![composite(
+                "agents_tenant_id_user_id_fkey",
+                &["tenant_id", "user_id"],
+                &["tenant_id", "user_id"],
+            )]
+        };
+        let columns = ["tenant_id", "id", "user_id"];
+        let names = |catalog: &Catalog| -> Vec<String> {
+            relations(catalog, "agents")
+                .into_iter()
+                .map(|r| r.0)
+                .collect()
+        };
+        let unsaid = build("r", tenanted(keys(), &columns)).unwrap();
+        assert_eq!(names(&unsaid), ["agents_tenant_id_user_id_fkey"]);
+        let raw = Raw {
+            tenant: Some("tenant_id".into()),
+            ..tenanted(keys(), &columns)
+        };
+        assert_eq!(names(&build("r", raw).unwrap()), ["user"]);
+    }
+
+    #[test]
+    fn a_readable_name_no_path_can_say_falls_back_to_the_constraint() {
+        let keys = vec![composite("agents_in_fkey", &["in_id"], &["id"])];
+        let catalog = build("r", tenanted(keys, &["id", "in_id"])).unwrap();
+        let agents = catalog.subject("agents").unwrap();
+        assert_eq!(agents.relation("agents_in_fkey").unwrap().target(), "users");
+        assert!(catalog
+            .subject("users")
+            .unwrap()
+            .relation("agents_by_in")
+            .is_some());
+        let keys: Vec<String> = catalog.findings.iter().map(Finding::key).collect();
+        assert_eq!(keys, ["invalid-name:public.agents.in"]);
     }
 }

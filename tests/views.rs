@@ -251,12 +251,23 @@ async fn a_count_in_a_window_over_a_barrier_view_keeps_to_the_tenant(pool: PgPoo
         .await
         .is_empty());
 
-    // The role reads the reports only through the view.
+    // The role reads the reports only through the view, and the view only
+    // the session's tenant's.
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!("SET LOCAL ROLE {ROLE}"))
         .execute(&mut *tx)
         .await
         .unwrap();
+    sqlx::query("SELECT set_config('app.tenant', '1', true)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let seen: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(DISTINCT tenant_id) FROM device_events")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(seen, (9, 1));
     let err = sqlx::query("SELECT count(*) FROM device_reports")
         .execute(&mut *tx)
         .await
@@ -394,11 +405,39 @@ async fn a_key_that_carries_the_tenant_is_named_after_its_other_column(pool: PgP
              PRIMARY KEY (tenant_id, id),
              FOREIGN KEY (tenant_id, device_id) REFERENCES devices (tenant_id, id)
          );
-         GRANT SELECT ON users, agents, notes TO automations_reader;",
+         CREATE TABLE owners (owner_id int PRIMARY KEY);
+         CREATE TABLE pets (id int PRIMARY KEY, owner_id int REFERENCES owners (owner_id));
+         CREATE TABLE accounts (tenant_id int, user_id int, PRIMARY KEY (tenant_id, user_id));
+         CREATE TABLE memberships (
+             tenant_id int,
+             id        int,
+             user_id   int,
+             PRIMARY KEY (tenant_id, id),
+             FOREIGN KEY (tenant_id, user_id) REFERENCES accounts (tenant_id, user_id)
+         );
+         GRANT SELECT ON users, agents, notes, owners, pets, accounts, memberships
+            TO automations_reader;",
     )
     .execute(&pool)
     .await
     .unwrap();
+    let said = Catalog::introspect_with(
+        &pool,
+        ROLE,
+        &Introspection::new().tenant_column("tenant_id"),
+    )
+    .await
+    .unwrap();
+    assert!(said
+        .subject("memberships")
+        .unwrap()
+        .relation("user")
+        .is_some());
+    assert!(said
+        .subject("accounts")
+        .unwrap()
+        .relation("memberships_by_user")
+        .is_some());
     let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
     let names = |subject: &str| -> Vec<String> {
         catalog
@@ -413,6 +452,10 @@ async fn a_key_that_carries_the_tenant_is_named_after_its_other_column(pool: PgP
     assert_eq!(names("users"), ["agents_by_responsible_user"]);
     assert_eq!(names("devices"), ["notes_by_device", "site"]);
     assert_eq!(names("sites"), ["devices_by_site"]);
+    // One column, shared by name with the one it references.
+    assert_eq!(names("pets"), ["owner"]);
+    // Every column shared, and no tenant's said: the constraint's.
+    assert_eq!(names("memberships"), ["memberships_tenant_id_user_id_fkey"]);
     // A column takes the name: the relation is its constraint's.
     assert_eq!(names("notes"), ["notes_tenant_id_device_id_fkey"]);
     let responsible = catalog
@@ -449,7 +492,7 @@ impl Conventions for Nothing {
 
 #[sqlx::test(migrations = false)]
 async fn the_linter_finds_a_view_neither_barrier_nor_invoker(pool: PgPool) {
-    telemetry(&pool).await;
+    let hypertable = telemetry(&pool).await;
     let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
         .fetch_one(&pool)
         .await
@@ -459,9 +502,20 @@ async fn the_linter_finds_a_view_neither_barrier_nor_invoker(pool: PgPool) {
          CREATE VIEW barred_devices WITH (security_barrier = on) AS SELECT * FROM devices;
          CREATE VIEW unbarred_devices WITH (security_barrier = false) AS SELECT * FROM devices;
          CREATE VIEW hidden_devices AS SELECT * FROM devices;
+         CREATE VIEW checked_devices WITH (check_option = local, security_barrier)
+             AS SELECT * FROM devices;
+         CREATE VIEW named_devices WITH (security_barrier) AS SELECT tenant_id, id, name FROM devices;
+         CREATE VIEW extension_view AS SELECT 1 AS x;
+         ALTER EXTENSION plpgsql ADD VIEW extension_view;
          CREATE MATERIALIZED VIEW device_counts AS SELECT tenant_id, count(*) FROM devices GROUP BY 1;
-         GRANT SELECT ON open_devices, barred_devices, unbarred_devices, device_counts
-            TO automations_reader;",
+         GRANT SELECT ON open_devices, barred_devices, unbarred_devices, checked_devices,
+                         extension_view, device_counts
+            TO automations_reader;
+         GRANT SELECT (tenant_id, id) ON named_devices TO automations_reader;
+         CREATE SCHEMA other;
+         CREATE VIEW other.devices WITH (security_barrier) AS SELECT 1 AS x;
+         GRANT USAGE ON SCHEMA other TO automations_reader;
+         GRANT SELECT ON other.devices TO automations_reader;",
     )
     .execute(&pool)
     .await
@@ -475,6 +529,22 @@ async fn the_linter_finds_a_view_neither_barrier_nor_invoker(pool: PgPool) {
         .await
         .unwrap();
     }
+    // A TimescaleDB continuous aggregate is a view to PostgreSQL, over
+    // every tenant's rows.
+    if hypertable {
+        sqlx::query(
+            "CREATE MATERIALIZED VIEW hourly_reports WITH (timescaledb.continuous) AS
+             SELECT tenant_id, time_bucket('1 hour', reported_at) AS hour, count(*)
+               FROM device_reports GROUP BY 1, 2 WITH NO DATA",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("GRANT SELECT ON hourly_reports TO automations_reader")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
     let views: Vec<String> = catalog
         .lint(&Nothing)
@@ -485,7 +555,12 @@ async fn the_linter_finds_a_view_neither_barrier_nor_invoker(pool: PgPool) {
             _ => None,
         })
         .collect();
-    assert_eq!(views, ["public.open_devices", "public.unbarred_devices"]);
+    let mut unguarded = vec!["public.open_devices", "public.unbarred_devices"];
+    if hypertable {
+        unguarded.insert(0, "public.hourly_reports");
+        assert!(catalog.subject("hourly_reports").is_some());
+    }
+    assert_eq!(views, unguarded);
     assert_eq!(
         Finding::UnguardedView {
             schema: "public".into(),
@@ -507,4 +582,32 @@ async fn the_linter_finds_a_view_neither_barrier_nor_invoker(pool: PgPool) {
     .await
     .unwrap_err();
     assert!(matches!(err, Error::InvalidView { ref view, .. } if view == "device_counts"));
+
+    // An extension's view is the extension's.
+    assert!(catalog
+        .tables()
+        .iter()
+        .all(|t| t.name() != "extension_view"));
+    // A view's fields are the columns the role is granted, and a key is
+    // declared only of those.
+    let named = catalog.subject("named_devices").unwrap();
+    let fields: Vec<&str> = named.fields().iter().map(|f| f.name()).collect();
+    assert_eq!(fields, ["tenant_id", "id"]);
+    let err = Catalog::introspect_with(
+        &pool,
+        ROLE,
+        &Introspection::new().view(View::new("named_devices").primary_key(&["tenant_id", "name"])),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the keys declared of the view `named_devices`: \
+         `named_devices` has no column `name` the role can read"
+    );
+    // A view is named by its name alone, as a table is.
+    let err = Catalog::introspect_in(&pool, ROLE, &["public", "other"])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::DuplicateSubject { ref name, .. } if name == "devices"));
 }

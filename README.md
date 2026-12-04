@@ -120,9 +120,9 @@ magic_automations = "0.4"
 ## Concepts
 
 - **A subject is a table or view the automations' role can read.**
-  `SELECT` on it or on some of its columns, and `USAGE` on its schema. What the role
-  is not granted is not in the catalogue, so what an automation can see is
-  what the database says it can. Which rows it sees is still row-level
+  `SELECT` on it or on some of its columns, and `USAGE` on its schema.
+  What the role is not granted is not in the catalogue, so what an
+  automation can see is what the database says it can. Which rows it sees is still row-level
   security's to decide, when a fact is read — so the role must be one it
   holds ([Security](#security)).
 - **A field is a column the role can read**, typed in a small closed set —
@@ -240,27 +240,34 @@ A relation's name comes from its own foreign key:
   column the key shares by name with the table it references is not
   counted: a tenant's, which a composite key carries — `FOREIGN KEY
   (tenant_id, responsible_user_id) REFERENCES users (tenant_id, id)` is
-  `responsible_user`. A key that leaves not one such column is named after
-  its constraint (name a composite key's constraint for the relation:
+  `responsible_user`. Where every column is shared — `(tenant_id,
+  user_id)` to `accounts (tenant_id, user_id)` — the tenant's alone is not
+  counted, when `Introspection::tenant_column` names it. A key that leaves
+  not one such column is named after its constraint (name a composite key's constraint for the relation:
   `CONSTRAINT line FOREIGN KEY (product_id, order_id) REFERENCES
   order_lines (product_id, order_id)`);
 - one-to-many, back: `<the table holding the key>_by_<that name>`
   (`customers.orders_by_customer`, `districts.transfers_by_origin`,
   `users.agents_by_responsible_user`).
 
-A name a field or another relation of its subject has too — a column
-`customer` beside `customer_id`, or two keys of one table that both read
-as `customer` — is taken: each relation that wanted it is named after its
-constraint instead (`orders_customer_id_fkey`, and
-`orders_by_orders_customer_id_fkey` back), and the linter reports the
-name. A relation whose constraint's name is taken too is left out. So a
-column added, or granted, under a relation's name renames the relation the
-paths walk, and the lint of the schema says so before they break.
+Each of the two is named on its own subject. A name a field or another
+relation of its subject has too — a column `customer` beside
+`customer_id`, or two keys of one table that both read as `customer` — is
+taken: each relation that wanted it is named after its constraint instead
+(`orders_customer_id_fkey`; `orders_by_customer` back keeps its name,
+unless it is taken on its side too, as
+`orders_by_orders_customer_id_fkey`), and the linter reports the name. So
+is a name no fact path can say (`in_id` → `in`). A relation whose
+constraint's name is taken too, or is no name, is left out. So a column
+added, or granted, under a relation's name renames the relation the paths
+walk, and the lint of the schema says so before they break.
 
 ### Views
 
-A view the role can read is a subject, as a table is: its columns are its
-fields, described by their comments (`COMMENT ON COLUMN view.column`).
+A view the role can read is a subject, as a table is: the columns it is
+granted are its fields, described by their comments (`COMMENT ON COLUMN
+view.column`), and nullable, as PostgreSQL holds no `NOT NULL` of a
+view's column.
 It has no constraint, so its keys are declared — its primary key, which
 names the row a rule is about, and its references to other subjects, each
 a relation both ways named as a foreign key's is. A view that declares
@@ -305,16 +312,21 @@ async fn events(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A reference's constraint is `<view>_<its columns>_fkey`; nothing declared
-is checked against the rows, so a key must name one row, as a constraint
-would make it. A declaration of what is no view, or of a column or a
-subject that is not there, is `Error::InvalidView`. The index a walk to
-the view's rows uses is its table's, which the linter cannot see through
-the view.
+A reference names the target's primary key — a table's, or the key a
+view target declares — and its constraint is `<view>_<its columns>_fkey`.
+A declaration of what is no view the role can read, of a column it cannot
+read, of a target it cannot read or by other columns than its key, is
+`Error::InvalidView`. Nothing declared is checked against the rows, so a
+view's key must name one row, as a constraint would make it. The index a
+walk to the view's rows uses is its table's, which the linter cannot see
+through the view.
 
 A view keeps the tenant boundary itself ([Security](#security)). A
 materialized view is never a subject: no row-level security applies to
-one, and it cannot filter by the session that reads it.
+one, and it cannot filter by the session that reads it. A TimescaleDB
+continuous aggregate is a view to PostgreSQL over every tenant's rows,
+and is read as one, and reported (`unguarded-view`): grant the role a
+`security_barrier` view of it that filters by tenant, not the aggregate.
 
 ## The linter
 
@@ -361,7 +373,7 @@ async fn the_schema_serves_its_automations(pool: sqlx::PgPool) {
 | `UnreachableEmitter` | `unreachable-emitter:<schema>.<table>` | the table emits and is no subject: no condition can look at the row an event is about |
 | `UndescribedColumn` | `undescribed-column:<schema>.<table>.<column>` | a field — a column the role can read — has no comment, so its fact has no description |
 | `UnindexedForeignKey` | `unindexed-foreign-key:<schema>.<table>.<constraint>` | a key between subjects that no valid, whole B-tree index of its table leads with (or hash index, for one column): every walk of the one-to-many relation scans the table |
-| `InvalidName` | `invalid-name:<schema>.<table>.<name>` | a readable table, column or relation whose name a fact path cannot say: the catalogue leaves it out |
+| `InvalidName` | `invalid-name:<schema>.<table>.<name>` | a readable table, column or relation whose name a fact path cannot say: the catalogue leaves it out, or names the relation after its constraint |
 | `NameTaken` | `name-taken:<schema>.<table>.<name>` | two fields or relations of a subject share a name: the catalogue names the relations after their constraints, or leaves out one whose constraint's name is taken too |
 | `UnguardedView` | `unguarded-view:<schema>.<view>` | a view the role can read is neither `security_barrier` nor `security_invoker`: the rows it hides may not be hidden from an automation ([Security](#security)) |
 

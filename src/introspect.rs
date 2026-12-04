@@ -25,8 +25,9 @@ SELECT c.oid::int8, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg
               WHERE pk.conrelid = c.oid AND pk.contype = 'p'
               ORDER BY k.i),
        c.relkind = 'v',
-       EXISTS (SELECT 1 FROM unnest(c.reloptions) o
-                WHERE o ~* '^security_(barrier|invoker)=(t|tr|tru|true|y|ye|yes|on|1)$')
+       EXISTS (SELECT 1 FROM pg_options_to_table(c.reloptions)
+                WHERE CASE WHEN option_name IN ('security_barrier', 'security_invoker')
+                           THEN option_value::bool END)
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = ANY($2) AND c.relkind IN ('r', 'p', 'v') AND NOT c.relispartition
@@ -201,7 +202,10 @@ impl Catalog {
     /// `options` declare of the views ([`View`](crate::View)); its tables,
     /// every ordinary and partitioned table and view of the schemas but an
     /// extension's. A materialized view is none: no row-level security
-    /// applies to one. Everything is read in one read-only transaction.
+    /// applies to one. A TimescaleDB continuous aggregate is a view to
+    /// PostgreSQL, over every tenant's rows, and is read as one: grant the
+    /// role a view of it that filters by tenant, not the aggregate.
+    /// Everything is read in one read-only transaction.
     ///
     /// The pool's own role needs only to see the system catalogues, which
     /// every role does.
@@ -230,7 +234,8 @@ impl Catalog {
     /// [`Error::BypassesRowSecurity`] when it is a superuser or has
     /// `BYPASSRLS`;
     /// [`Error::InvalidView`] when a view's keys are declared of what is no
-    /// view, or of a column or a subject that is not there;
+    /// view the role can read, or name a column it cannot read, or a target
+    /// by other columns than its primary key;
     /// [`Error::DuplicateSubject`] when it can read two tables or views of
     /// one name in two of the schemas; [`Error::Database`] when a query
     /// fails.
@@ -351,6 +356,7 @@ impl Catalog {
                     function,
                 })
                 .collect(),
+            tenant: options.tenant.clone(),
         };
         declare(&mut raw, &options.views)?;
         build(role, raw)

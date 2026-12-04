@@ -19,6 +19,7 @@ use std::collections::HashSet;
 pub struct Introspection {
     pub(crate) schemas: Vec<String>,
     pub(crate) views: Vec<View>,
+    pub(crate) tenant: Option<String>,
 }
 
 impl Default for Introspection {
@@ -33,18 +34,33 @@ impl Introspection {
         Introspection {
             schemas: vec!["public".to_owned()],
             views: Vec::new(),
+            tenant: None,
         }
     }
 
     /// Reads `schemas` instead.
+    #[must_use]
     pub fn schemas(mut self, schemas: &[&str]) -> Self {
         self.schemas = schemas.iter().map(|s| (*s).to_owned()).collect();
         self
     }
 
     /// Declares the keys of a view.
+    #[must_use]
     pub fn view(mut self, view: View) -> Self {
         self.views.push(view);
+        self
+    }
+
+    /// The column that names a row's tenant, which a relation's name does
+    /// not count where its key carries it: `(tenant_id, user_id)` to
+    /// `users (tenant_id, user_id)` is `user`. A key's column shared by
+    /// name with the table it references is not counted whatever this
+    /// says, so it is needed only where the referenced key's columns are
+    /// all named as the key's ([`Relation`](crate::Relation)).
+    #[must_use]
+    pub fn tenant_column(mut self, column: &str) -> Self {
+        self.tenant = Some(column.to_owned());
         self
     }
 }
@@ -54,14 +70,16 @@ impl Introspection {
 /// application's to say. They are what the constraints of a table are to
 /// its catalogue: the primary key names the row an event is about, and a
 /// reference is a [`Relation`](crate::Relation) each way, named as a
-/// foreign key's is. Nothing declared is checked against the rows — the
-/// key must name one row, and the columns referenced one row of the
-/// target, as a constraint would make them.
+/// foreign key's is. A declaration names columns the role can read, of a
+/// view and a target it can read, or introspection refuses it
+/// ([`Error::InvalidView`]). Nothing declared is checked against the rows:
+/// the key must name one row, as a constraint would make it.
 ///
 /// A view needs no declaration to be a subject: one the role can read and
 /// that declares nothing is a subject with no primary key — no rule is
 /// about one of its rows, and a query of it reads them all — and no
-/// relation.
+/// relation. A view's fields are nullable whatever the columns under it:
+/// PostgreSQL holds no `NOT NULL` of a view's column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub(crate) name: String,
@@ -91,6 +109,7 @@ impl View {
     }
 
     /// Its primary key's columns, in the key's order.
+    #[must_use]
     pub fn primary_key(mut self, columns: &[&str]) -> Self {
         self.primary_key = owned(columns);
         self
@@ -99,7 +118,9 @@ impl View {
     /// A reference from its `columns` to the `target_columns` of `target`
     /// — a table or a view, named as its subject is — as a foreign key
     /// `FOREIGN KEY (columns) REFERENCES target (target_columns)` would be.
-    /// Its constraint's name is `<view>_<columns joined by _>_fkey`.
+    /// The columns referenced are the target's primary key, in any order;
+    /// its constraint's name is `<view>_<columns joined by _>_fkey`.
+    #[must_use]
     pub fn references(mut self, columns: &[&str], target: &str, target_columns: &[&str]) -> Self {
         self.references.push(Reference {
             columns: owned(columns),
@@ -118,8 +139,15 @@ fn named<'a>(tables: &'a [RawTable], name: &str) -> Option<&'a RawTable> {
         .min_by_key(|t| !t.readable)
 }
 
-/// Adds what `views` declare to what introspection read.
+fn repeated(columns: &[String]) -> Option<&String> {
+    let mut seen = HashSet::new();
+    columns.iter().find(|c| !seen.insert(c.as_str()))
+}
+
+/// Adds what `views` declare to what introspection read: the primary keys
+/// first, so a reference to a view finds its key.
 pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
+    let mut ids = Vec::with_capacity(views.len());
     let mut seen = HashSet::new();
     for view in views {
         let invalid = |reason: String| Error::InvalidView {
@@ -129,29 +157,29 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
         if !seen.insert(view.name.as_str()) {
             return Err(invalid("it is declared twice".to_owned()));
         }
-        let table = named(&raw.tables, &view.name).ok_or_else(|| {
-            invalid("no table or view of the schemas introspected is so named".to_owned())
-        })?;
+        let table = subject(raw, &view.name).map_err(invalid)?;
         if !table.view {
             return Err(invalid(
                 "it is a table, whose keys are its constraints".to_owned(),
             ));
         }
+        readable(raw, table, &view.primary_key).map_err(invalid)?;
         let id = table.id;
-        let has = |table: i64, column: &str| {
-            raw.columns
-                .iter()
-                .any(|c| c.table == table && c.name == column)
+        ids.push(id);
+        let table = raw
+            .tables
+            .iter_mut()
+            .find(|t| t.id == id)
+            .expect("the view found");
+        table.primary_key = view.primary_key.clone();
+    }
+    for (view, id) in views.iter().zip(ids) {
+        let invalid = |reason: String| Error::InvalidView {
+            view: view.name.clone(),
+            reason,
         };
-        let missing = |table: &RawTable, columns: &[String]| {
-            columns
-                .iter()
-                .find(|c| !has(table.id, c))
-                .map(|c| invalid(format!("`{}` has no column `{c}`", table.name)))
-        };
-        if let Some(e) = missing(table, &view.primary_key) {
-            return Err(e);
-        }
+        let table = raw.tables.iter().find(|t| t.id == id).expect("the view");
+        let mut from = HashSet::new();
         let mut keys = Vec::with_capacity(view.references.len());
         for r in &view.references {
             if r.columns.is_empty() || r.columns.len() != r.target_columns.len() {
@@ -162,16 +190,26 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
                     r.target_columns.len()
                 )));
             }
-            let target = named(&raw.tables, &r.target).ok_or_else(|| {
-                invalid(format!(
-                    "it references `{}`, and no table or view of the schemas introspected is so named",
-                    r.target
-                ))
-            })?;
-            if let Some(e) =
-                missing(table, &r.columns).or_else(|| missing(target, &r.target_columns))
-            {
-                return Err(e);
+            let mut sorted = r.columns.clone();
+            sorted.sort();
+            if !from.insert(sorted) {
+                return Err(invalid(format!(
+                    "two of its references are from ({})",
+                    r.columns.join(", ")
+                )));
+            }
+            let target = subject(raw, &r.target)
+                .map_err(|reason| invalid(format!("it references `{}`: {reason}", r.target)))?;
+            readable(raw, table, &r.columns).map_err(invalid)?;
+            readable(raw, target, &r.target_columns).map_err(invalid)?;
+            let key: HashSet<&String> = target.primary_key.iter().collect();
+            if key.is_empty() || key != r.target_columns.iter().collect() {
+                return Err(invalid(format!(
+                    "it references ({}) of `{}`, whose primary key is ({})",
+                    r.target_columns.join(", "),
+                    target.name,
+                    target.primary_key.join(", ")
+                )));
             }
             keys.push(RawForeignKey {
                 name: format!("{}_{}_fkey", view.name, r.columns.join("_")),
@@ -185,14 +223,38 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
             });
         }
         raw.foreign_keys.extend(keys);
-        let table = raw
-            .tables
-            .iter_mut()
-            .find(|t| t.id == id)
-            .expect("the view found");
-        table.primary_key = view.primary_key.clone();
     }
     Ok(())
+}
+
+/// The table or view named `name`, when the role can read it.
+fn subject<'a>(raw: &'a Raw, name: &str) -> Result<&'a RawTable, String> {
+    match named(&raw.tables, name) {
+        Some(t) if t.readable => Ok(t),
+        Some(_) => Err(format!("the role cannot read `{name}`")),
+        None => Err(format!(
+            "no table or view of the schemas introspected is named `{name}`"
+        )),
+    }
+}
+
+/// Refuses `columns` of `table` when one is repeated, or not one the role
+/// can read.
+fn readable(raw: &Raw, table: &RawTable, columns: &[String]) -> Result<(), String> {
+    if let Some(c) = repeated(columns) {
+        return Err(format!("`{c}` is named twice"));
+    }
+    match columns.iter().find(|c| {
+        !raw.columns
+            .iter()
+            .any(|r| r.table == table.id && &r.name == *c && r.readable)
+    }) {
+        Some(c) => Err(format!(
+            "`{}` has no column `{c}` the role can read",
+            table.name
+        )),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -208,7 +270,11 @@ mod tests {
             name: name.into(),
             description: None,
             readable: true,
-            primary_key: if view { Vec::new() } else { vec!["id".into()] },
+            primary_key: if view {
+                Vec::new()
+            } else {
+                vec!["tenant_id".into(), "id".into()]
+            },
             view,
             guarded: view,
         }
@@ -227,19 +293,32 @@ mod tests {
         }
     }
 
-    /// Devices, and a view of their events that declares nothing.
+    /// Devices, a view of their events that declares nothing, and a table
+    /// and a column the role cannot read.
     fn raw() -> Raw {
         Raw {
             tables: vec![
                 relation(1, "devices", false),
                 relation(2, "device_events", true),
+                RawTable {
+                    readable: false,
+                    ..relation(3, "sites", false)
+                },
             ],
             columns: vec![
                 column(1, "tenant_id"),
                 column(1, "id"),
+                column(1, "serial"),
                 column(2, "tenant_id"),
                 column(2, "id"),
                 column(2, "device_id"),
+                column(2, "site_id"),
+                RawColumn {
+                    readable: false,
+                    ..column(2, "payload")
+                },
+                column(3, "tenant_id"),
+                column(3, "id"),
             ],
             ..Raw::default()
         }
@@ -288,33 +367,106 @@ mod tests {
     }
 
     #[test]
-    fn a_declaration_of_what_is_not_there_is_refused() {
-        let refused = |view: View| declare(&mut raw(), &[view]).unwrap_err().to_string();
-        assert_eq!(
-            refused(View::new("devices")),
-            "the keys declared of the view `devices`: it is a table, whose keys are its constraints"
-        );
-        assert_eq!(
-            refused(View::new("events")),
-            "the keys declared of the view `events`: no table or view of the schemas introspected is so named"
-        );
-        assert_eq!(
-            refused(View::new("device_events").primary_key(&["key"])),
-            "the keys declared of the view `device_events`: `device_events` has no column `key`"
-        );
-        assert_eq!(
-            refused(View::new("device_events").references(&["device_id"], "devices", &["uid"])),
-            "the keys declared of the view `device_events`: `devices` has no column `uid`"
-        );
-        assert_eq!(
-            refused(View::new("device_events").references(&["device_id"], "sites", &["id"])),
-            "the keys declared of the view `device_events`: it references `sites`, and no table or view of the schemas introspected is so named"
-        );
-        assert_eq!(
-            refused(View::new("device_events").references(&["device_id"], "devices", &[])),
-            "the keys declared of the view `device_events`: its reference to `devices` has 1 columns and 0 referenced"
-        );
+    fn a_view_references_another_by_the_key_it_declares_whatever_their_order() {
+        let mut raw = raw();
+        raw.tables.push(relation(4, "kinds", true));
+        raw.columns.push(column(4, "code"));
+        raw.columns.push(column(2, "kind_id"));
+        let views = [
+            View::new("device_events").references(&["kind_id"], "kinds", &["code"]),
+            View::new("kinds").primary_key(&["code"]),
+        ];
+        declare(&mut raw, &views).unwrap();
+        let catalog = build("r", raw).unwrap();
+        let kind = catalog
+            .subject("device_events")
+            .unwrap()
+            .relation("kind")
+            .unwrap();
+        assert_eq!(kind.target(), "kinds");
+    }
+
+    #[test]
+    fn a_declaration_of_what_is_not_there_or_not_a_key_is_refused() {
+        let events = || View::new("device_events");
+        let cases = [
+            (
+                View::new("devices"),
+                "it is a table, whose keys are its constraints",
+            ),
+            (
+                View::new("events"),
+                "no table or view of the schemas introspected is named `events`",
+            ),
+            (
+                events().primary_key(&["key"]),
+                "`device_events` has no column `key` the role can read",
+            ),
+            (
+                events().primary_key(&["payload"]),
+                "`device_events` has no column `payload` the role can read",
+            ),
+            (events().primary_key(&["id", "id"]), "`id` is named twice"),
+            (
+                events().references(&["tenant_id", "device_id"], "devices", &["tenant_id", "uid"]),
+                "`devices` has no column `uid` the role can read",
+            ),
+            (
+                events().references(&["tenant_id", "site_id"], "sites", &["tenant_id", "id"]),
+                "it references `sites`: the role cannot read `sites`",
+            ),
+            (
+                events().references(&["device_id"], "zones", &["id"]),
+                "it references `zones`: no table or view of the schemas introspected is named `zones`",
+            ),
+            (
+                events().references(&["device_id"], "devices", &[]),
+                "its reference to `devices` has 1 columns and 0 referenced",
+            ),
+            (
+                events().references(&["device_id"], "devices", &["id"]),
+                "it references (id) of `devices`, whose primary key is (tenant_id, id)",
+            ),
+            (
+                events().references(
+                    &["tenant_id", "device_id"],
+                    "devices",
+                    &["tenant_id", "serial"],
+                ),
+                "it references (tenant_id, serial) of `devices`, whose primary key is (tenant_id, id)",
+            ),
+            (
+                events()
+                    .references(&["tenant_id", "device_id"], "devices", &["tenant_id", "id"])
+                    .references(&["device_id", "tenant_id"], "devices", &["id", "tenant_id"]),
+                "two of its references are from (device_id, tenant_id)",
+            ),
+            (
+                events().references(&["device_id", "device_id"], "devices", &["tenant_id", "id"]),
+                "`device_id` is named twice",
+            ),
+            (
+                events().references(&["tenant_id", "id"], "device_events", &["tenant_id", "id"]),
+                "it references (tenant_id, id) of `device_events`, whose primary key is ()",
+            ),
+        ];
+        for (view, reason) in cases {
+            let name = view.name.clone();
+            assert_eq!(
+                declare(&mut raw(), &[view]).unwrap_err().to_string(),
+                format!("the keys declared of the view `{name}`: {reason}")
+            );
+        }
         let err = declare(&mut raw(), &[events(), events()]).unwrap_err();
         assert!(err.to_string().ends_with("it is declared twice"), "{err}");
+
+        let mut unreadable = raw();
+        unreadable.tables[1].readable = false;
+        assert_eq!(
+            declare(&mut unreadable, &[events()])
+                .unwrap_err()
+                .to_string(),
+            "the keys declared of the view `device_events`: the role cannot read `device_events`"
+        );
     }
 }

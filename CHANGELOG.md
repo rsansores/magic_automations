@@ -24,26 +24,35 @@ change, and the catalogue of a schema that has views changes with them
 - **A relation whose name is taken is named after its
   constraint.** A relation whose name a field or another relation of its
   subject has too was left out; it is now named after its constraint
-  (`orders_customer_id_fkey`, `orders_by_orders_customer_id_fkey` back),
-  and left out only when that name is taken too. `Finding::NameTaken` is
-  reported as before, for the name taken.
+  (`orders_customer_id_fkey`; the relation back is named on its own
+  subject, and keeps `orders_by_customer` unless that is taken too), and
+  left out only when that name is taken too or is no name. So is a name
+  no fact path can say. `Finding::NameTaken` and `Finding::InvalidName`
+  are reported as before, for the name given up.
 - **Breaking: views are subjects.** `Catalog::introspect` reads the views
   of the schemas as it reads tables: one the role can read is a subject,
   and every one is a `Table` (`Table::is_view`, new). A schema with views
   the role can read has new subjects and, in its lint, their columns'
   `UndescribedColumn` and `UnguardedView` findings; a view and a table of
-  one name in two schemas are `Error::DuplicateSubject`. Materialized
-  views, which no row-level security applies to, and an extension's views
-  are left out.
+  one name in two schemas are `Error::DuplicateSubject`, whose message
+  now says "tables or views". Materialized views, which no row-level
+  security applies to, and an extension's views are left out; a
+  TimescaleDB continuous aggregate is a view to PostgreSQL, and is read as
+  one.
 - **`Catalog::introspect_with`**, with an **`Introspection`**: the schemas,
   and the keys of the views, which the database does not hold — a
   **`View`**'s primary key, and its references to tables or views, each a
   relation both ways named as a foreign key's is. An aggregation over a
   view's rows related to a subject — a count of a device's events of some
   types in 24 hours — is a grouped subquery of the one statement, as over
-  a table. A declaration of what is no view, or of a column or subject
-  that is not there, is `Error::InvalidView`, a new variant.
-  `Catalog::introspect_in` is `introspect_with` with its schemas.
+  a table. A reference names the target's primary key. A declaration of
+  what is no view the role can read, of a column it cannot read, of a
+  target it cannot read or by other columns than its key, is
+  `Error::InvalidView`, a new variant. `Catalog::introspect_in` is
+  `introspect_with` with its schemas, kept as the shorthand `introspect`
+  is. `Introspection::tenant_column` names the tenant's column for a key
+  whose columns are all shared by name with the ones it references
+  (`(tenant_id, user_id)` to `accounts (tenant_id, user_id)` is `user`).
 - **`Finding::UnguardedView`** (`unguarded-view:<schema>.<view>`): a view
   the role can read that is neither `security_barrier` nor
   `security_invoker`. Row-level security still decides what the role

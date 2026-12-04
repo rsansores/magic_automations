@@ -69,7 +69,8 @@ pub enum Finding {
     /// A readable table, column or relation whose name a fact path cannot
     /// say — a name is an ASCII letter or `_`, then letters, digits and `_`,
     /// and none of the words CEL reserves (`in`, `null`, `package`…) — and
-    /// that the catalogue leaves out.
+    /// that the catalogue leaves out; a relation's is given up for its
+    /// constraint's, when that is a name.
     InvalidName {
         /// The schema of its table.
         schema: String,

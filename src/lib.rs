@@ -15,10 +15,10 @@
 //! them from the schema — the tables and views the automations' role can
 //! read ([`Subject`]s), their columns typed and described by their comments
 //! ([`Field`]s), and the foreign keys between them, walked either way
-//! ([`Relation`]s); a view's keys are declared ([`View`],
-//! [`Catalog::introspect_with`]). Nothing is declared twice: a fact is a column, its
-//! description the column's comment, and what an automation may see is what
-//! its role is granted. Row-level security still decides which rows it sees:
+//! ([`Relation`]s); a view's keys, which the database does not hold, are
+//! declared ([`View`], [`Catalog::introspect_with`]). Nothing else is
+//! declared: a fact is a column, its description the column's comment, and
+//! what an automation may see is what its role is granted. Row-level security still decides which rows it sees:
 //! a role that bypasses it is refused (see [`Catalog::introspect_in`] and
 //! [`Error::BypassesRowSecurity`]).
 //!

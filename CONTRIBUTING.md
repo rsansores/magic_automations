@@ -18,8 +18,8 @@ of its own, and checks that what the database computes of a condition
 holds of the rows memory would have it hold of. `tests/views.rs` loads a
 schema of its own instead: devices behind row-level security, and their
 reports in a table without it read through a view that filters by tenant.
-`tests/engine.rs` runs the engine, the application played by recorders; `tests/jetstream.rs` (the
-`jetstream` feature) relays events through
+`tests/engine.rs` runs the engine, the application played by recorders;
+`tests/jetstream.rs` (the `jetstream` feature) relays events through
 [magic_events](https://github.com/rsansores/magic_events) to streams of its
 own on the server at `NATS_URL`.
 
