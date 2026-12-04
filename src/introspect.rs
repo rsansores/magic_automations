@@ -10,7 +10,8 @@ use sqlx::PgPool;
 /// partitions left out, a partition is read through its table, and an
 /// extension's tables and views, which are the extension's and not the
 /// application's — with their primary keys, the columns of each of their
-/// unique keys a foreign key may reference, and whether a view is
+/// unique keys a foreign key may reference (whole, valid, not deferrable,
+/// of columns), and whether a view is
 /// `security_barrier` or `security_invoker`. A materialized view is left
 /// out: no row-level security applies to one, and it cannot filter by the
 /// session reading it. A privilege function answers NULL for a table
@@ -33,7 +34,7 @@ SELECT c.oid::int8, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg
                                         WHERE k.o <= i.indnkeyatts
                                         ORDER BY k.o))
                    FROM pg_index i
-                  WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid
+                  WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid AND i.indimmediate
                     AND i.indpred IS NULL AND i.indexprs IS NULL), '[]'::json),
        c.relkind = 'v',
        EXISTS (SELECT 1 FROM pg_options_to_table(c.reloptions)

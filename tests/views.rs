@@ -372,39 +372,73 @@ async fn a_view_declares_a_primary_key_and_a_reference_to_another_view(pool: PgP
         .unwrap()
         .is_many());
 
-    // A unique key is referenced as a foreign key would reference it.
+    // A unique key is referenced as a foreign key would reference it: whole,
+    // valid, immediate, of columns.
     sqlx::raw_sql(
-        "CREATE TABLE machines (id int PRIMARY KEY, tenant_id int NOT NULL, UNIQUE (tenant_id, id));
+        "CREATE TABLE machines (
+             id        int PRIMARY KEY,
+             tenant_id int NOT NULL,
+             serial    int,
+             code      text,
+             batch     int,
+             UNIQUE (tenant_id, id),
+             CONSTRAINT deferred UNIQUE (code, batch) DEFERRABLE
+         );
+         CREATE UNIQUE INDEX ON machines (serial) WHERE tenant_id > 0;
+         CREATE UNIQUE INDEX ON machines (lower(code));
+         CREATE UNIQUE INDEX ON machines (batch) INCLUDE (tenant_id);
+         CREATE TABLE parts (k int NOT NULL) PARTITION BY RANGE (k);
+         CREATE TABLE parts_low PARTITION OF parts FOR VALUES FROM (0) TO (10);
+         CREATE UNIQUE INDEX ON ONLY parts (k);
          CREATE VIEW machine_events WITH (security_barrier) AS
          SELECT tenant_id, device_id AS machine_id, event_type_id FROM device_events;
-         GRANT SELECT ON machines, machine_events TO automations_reader;",
+         GRANT SELECT ON machines, parts, machine_events TO automations_reader;",
     )
     .execute(&pool)
     .await
     .unwrap();
-    let machine = |columns: &[&str]| {
-        Introspection::new().view(View::new("machine_events").references(
-            &["tenant_id", "machine_id"],
-            "machines",
-            columns,
-        ))
+    let machine = |target: &str, columns: &[&str]| {
+        let from: &[&str] = if columns.len() == 1 {
+            &["machine_id"]
+        } else {
+            &["tenant_id", "machine_id"]
+        };
+        Introspection::new().view(View::new("machine_events").references(from, target, columns))
     };
-    let catalog = Catalog::introspect_with(&pool, ROLE, &machine(&["tenant_id", "id"]))
-        .await
-        .unwrap();
-    assert_eq!(
-        catalog
+    for (target, columns) in [
+        ("machines", &["tenant_id", "id"][..]),
+        ("machines", &["batch"]),
+    ] {
+        let catalog = Catalog::introspect_with(&pool, ROLE, &machine(target, columns))
+            .await
+            .unwrap();
+        let relation = catalog
             .subject("machine_events")
             .unwrap()
             .relation("machine")
-            .unwrap()
-            .target(),
-        "machines"
-    );
-    let err = Catalog::introspect_with(&pool, ROLE, &machine(&["tenant_id", "tenant_id"]))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::InvalidView { .. }), "{err}");
+            .unwrap();
+        assert_eq!(relation.target_columns(), columns);
+    }
+    for (target, columns) in [
+        ("machines", &["tenant_id"][..]),
+        ("machines", &["serial"]),
+        ("machines", &["code"]),
+        ("machines", &["batch", "tenant_id"]),
+        ("machines", &["code", "batch"]),
+        ("parts", &["k"]),
+    ] {
+        let err = Catalog::introspect_with(&pool, ROLE, &machine(target, columns))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the keys declared of the view `machine_events`: it references ({}) of `{target}`, \
+                 which are not its primary key nor a unique key",
+                columns.join(", ")
+            )
+        );
+    }
 
     let err = Catalog::introspect_with(
         &pool,

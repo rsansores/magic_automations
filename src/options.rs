@@ -207,7 +207,12 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
             readable(raw, target, &r.target_columns).map_err(invalid)?;
             let referenced: HashSet<&String> = r.target_columns.iter().collect();
             let is_key = |key: &Vec<String>| key.iter().collect::<HashSet<_>>() == referenced;
-            if !(is_key(&target.primary_key) || target.unique_keys.iter().any(is_key)) {
+            let keyed = if target.view {
+                is_key(&target.primary_key)
+            } else {
+                target.unique_keys.iter().any(is_key)
+            };
+            if !keyed {
                 return Err(invalid(format!(
                     "it references ({}) of `{}`, which are not its primary key nor a unique key",
                     r.target_columns.join(", "),

@@ -50,8 +50,7 @@ change, and the catalogue of a schema that has views changes with them
   or a unique key, as a foreign key may, or a view's declared primary
   key. A declaration of what is no view the role can read, of a column it
   cannot read, of a target it cannot read or by other columns than a key,
-  is
-  `Error::InvalidView`, a new variant. `Catalog::introspect_in` is
+  is `Error::InvalidView`, a new variant. `Catalog::introspect_in` is
   `introspect_with` with its schemas, kept as the shorthand `introspect`
   is. `Introspection::tenant_column` names the tenant's column for a key
   whose columns are all shared by name with the ones it references
