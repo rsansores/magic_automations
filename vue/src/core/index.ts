@@ -84,12 +84,45 @@ export {
   lengthText,
   readWhen,
 } from './values.js'
+export {
+  FUNCTIONS,
+  ARITHMETIC,
+  WINDOW_UNITS,
+  MOST_FACTS,
+  MOST_TERMS,
+  listsOf,
+  walkList,
+  rowFieldsOf,
+  rowField,
+  fieldsFor,
+  timesOf,
+  parseWindow,
+  windowOf,
+  arithmeticOf,
+  sidesOf,
+  arithmetic,
+  termAt,
+  replaceTerm,
+  termPart,
+  termsOf,
+  factParts,
+  valueTypeOf,
+  withRuleFacts,
+  newAggregation,
+  nameTaken,
+  freeName,
+  withFunction,
+  withList,
+  withWindow,
+  renameFact,
+} from './formula.js'
+export type { Arithmetic, ListOption, WindowUnit, WindowLength, TermPath } from './formula.js'
 export { valueAt, gapsLeft, LONGEST_DESCRIPTION } from './describe.js'
 export { problemsOf, MOST_ACTIONS, DEEPEST, LONGEST_TEXT } from './check.js'
 export type { Problem } from './check.js'
 export { namesOf } from './names.js'
 export type { Names } from './names.js'
-export { sentenceOf, sayClause, sayCondition, sayInterval } from './sentence.js'
+export { sentenceOf, sayClause, sayCondition, sayInterval, sayFormula } from './sentence.js'
 export type { Say, Sentence } from './sentence.js'
 export { backtestSummary, keyId } from './backtest.js'
 export type { BacktestRow, BacktestSummary, ActionCount } from './backtest.js'

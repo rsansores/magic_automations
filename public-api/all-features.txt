@@ -541,6 +541,29 @@ impl core::marker::Unpin for magic_automations::engine::Builder
 impl core::marker::UnsafeUnpin for magic_automations::engine::Builder
 impl !core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Builder
 impl !core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Builder
+#[non_exhaustive] pub struct magic_automations::engine::CalculatedFact
+pub magic_automations::engine::CalculatedFact::formula: magic_automations::Formula
+pub magic_automations::engine::CalculatedFact::name: alloc::string::String
+impl magic_automations::engine::CalculatedFact
+pub fn magic_automations::engine::CalculatedFact::new(impl core::convert::Into<alloc::string::String>, magic_automations::Formula) -> Self
+impl core::clone::Clone for magic_automations::engine::CalculatedFact
+pub fn magic_automations::engine::CalculatedFact::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::CalculatedFact
+pub fn magic_automations::engine::CalculatedFact::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::CalculatedFact
+pub fn magic_automations::engine::CalculatedFact::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::CalculatedFact
+impl serde_core::ser::Serialize for magic_automations::engine::CalculatedFact
+pub fn magic_automations::engine::CalculatedFact::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::CalculatedFact
+pub fn magic_automations::engine::CalculatedFact::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::CalculatedFact
+impl core::marker::Send for magic_automations::engine::CalculatedFact
+impl core::marker::Sync for magic_automations::engine::CalculatedFact
+impl core::marker::Unpin for magic_automations::engine::CalculatedFact
+impl core::marker::UnsafeUnpin for magic_automations::engine::CalculatedFact
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::CalculatedFact
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::CalculatedFact
 #[non_exhaustive] pub struct magic_automations::engine::Cost
 pub magic_automations::engine::Cost::amount: f64
 pub magic_automations::engine::Cost::input_tokens: u64
@@ -594,6 +617,7 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Decisio
 pub magic_automations::engine::Definition::actions: alloc::vec::Vec<magic_automations::engine::Action>
 pub magic_automations::engine::Definition::ask: core::option::Option<magic_automations::engine::AiCondition>
 pub magic_automations::engine::Definition::condition: core::option::Option<alloc::string::String>
+pub magic_automations::engine::Definition::facts: alloc::vec::Vec<magic_automations::engine::CalculatedFact>
 pub magic_automations::engine::Definition::guards: magic_automations::engine::Guards
 pub magic_automations::engine::Definition::subject: alloc::string::String
 pub magic_automations::engine::Definition::time_zone: alloc::string::String
@@ -602,6 +626,7 @@ impl magic_automations::engine::Definition
 pub fn magic_automations::engine::Definition::action(self, magic_automations::engine::Action) -> Self
 pub fn magic_automations::engine::Definition::ask(self, magic_automations::engine::AiCondition) -> Self
 pub fn magic_automations::engine::Definition::condition(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::Definition::fact(self, magic_automations::engine::CalculatedFact) -> Self
 pub fn magic_automations::engine::Definition::guards(self, magic_automations::engine::Guards) -> Self
 pub fn magic_automations::engine::Definition::new(impl core::convert::Into<alloc::string::String>, magic_automations::engine::Trigger) -> Self
 pub fn magic_automations::engine::Definition::time_zone(self, impl core::convert::Into<alloc::string::String>) -> Self
@@ -2295,6 +2320,8 @@ pub fn magic_automations::Facts::check(&self, &str, &str) -> core::result::Resul
 pub fn magic_automations::Facts::query(&self, &str) -> core::result::Result<magic_automations::Query<'_>, magic_automations::PathError>
 impl magic_automations::Facts
 pub fn magic_automations::Facts::listing(&self) -> magic_automations::Listing
+impl core::clone::Clone for magic_automations::Facts
+pub fn magic_automations::Facts::clone(&self) -> Self
 impl core::fmt::Debug for magic_automations::Facts
 pub fn magic_automations::Facts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for magic_automations::Facts

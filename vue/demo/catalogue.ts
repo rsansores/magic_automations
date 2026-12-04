@@ -138,7 +138,15 @@ const labels: Record<string, string> = {
   'customer.balance': 'customer’s balance',
 }
 
+// And the lists a calculated fact aggregates.
+const lists: Record<string, string> = {
+  invoices_by_customer: 'their invoices',
+  'customer.invoices_by_customer': 'the customer’s invoices',
+  payments_by_invoice: 'its payments',
+}
+
 export const names: Partial<Names> = {
+  list: (_, path) => lists[path] ?? path.replaceAll('_', ' '),
   fact: (_, path) =>
     labels[path] ??
     path

@@ -4,7 +4,7 @@ import rules from './contract/fixtures/rules.js'
 import type { Definition } from './contract/types.js'
 import { translator } from './i18n.js'
 import { namesOf } from './names.js'
-import { sentenceOf } from './sentence.js'
+import { sayFormula, sentenceOf } from './sentence.js'
 
 const [lapsed, doubtful, welcome] = rules.map((r) => r.definition as Definition) as [
   Definition,
@@ -100,6 +100,78 @@ describe('the sentence a rule reads as', () => {
         'igual a 0, que entre en ese estado: genera su estado de cuenta y mándalo por correo a ' +
         'accounts@example.com; a los 3 días, si sigue con pedidos en 30 días igual a 0, avisa a ventas. ' +
         'Nunca más de una vez cada 7 días, máximo 500 por barrido y nunca entre 21:00 y 08:00.',
+    )
+  })
+
+  it('says what a calculated fact of the rule’s own is, where a condition names it', () => {
+    const rule: Definition = {
+      ...welcome,
+      facts: [
+        {
+          name: 'open',
+          formula: {
+            aggregate: {
+              function: 'count',
+              list: 'orders_by_customer',
+              filter: 'status == "open"',
+              window: '30d',
+              time: 'placed_at',
+            },
+          },
+        },
+        {
+          name: 'ratio',
+          formula: {
+            divide: [
+              { aggregate: { function: 'sum', list: 'orders_by_customer', field: 'total' } },
+              {
+                add: [
+                  {
+                    aggregate: {
+                      function: 'last',
+                      list: 'orders_by_customer',
+                      field: 'total',
+                      time: 'placed_at',
+                    },
+                  },
+                  { number: 1 },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+      condition: 'open >= 3 && vip == true',
+    }
+    const said = sentenceOf(rule, { ...english, listing })
+    expect(said.conditions).toEqual([
+      'open (the number of orders_by_customer where status is open whose placed_at is today or in the 30 days before) is at least 3',
+      'vip',
+    ])
+    expect(said.facts).toEqual([
+      'open is the number of orders_by_customer where status is open whose placed_at is today or in the 30 days before',
+      'ratio is the sum of the total of orders_by_customer divided by (the total of the latest of orders_by_customer by placed_at plus 1)',
+    ])
+    const windows = (window: string) =>
+      sayFormula(
+        {
+          aggregate: {
+            function: 'avg',
+            list: 'orders_by_customer',
+            field: 'total',
+            window,
+            time: 'placed_at',
+          },
+        },
+        'customers',
+        { ...english, listing },
+      )
+    expect(windows('0d')).toBe('the average total of orders_by_customer whose placed_at is today')
+    expect(windows('1h')).toBe(
+      'the average total of orders_by_customer whose placed_at is within the last hour',
+    )
+    expect(windows('4sw')).toBe(
+      'the average total of orders_by_customer whose placed_at is on this weekday in each of the last 4 weeks',
     )
   })
 })

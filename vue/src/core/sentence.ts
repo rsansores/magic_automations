@@ -4,20 +4,23 @@
 // — written from its steps, every part a message a host words its own way,
 // every name one it calls things by.
 
-import type { Action, Definition, Interval } from './contract/types.js'
+import type { Action, Aggregation, Definition, Formula, Interval, Listing } from './contract/types.js'
 import { readCondition, type Clause, type Literal } from './condition.js'
 import { parseInterval, parseSchedule } from './durations.js'
+import { arithmeticOf, parseWindow, sidesOf, walkList } from './formula.js'
 import { count, normalizeLocale } from './format.js'
 import type { Translate } from './i18n.js'
 import type { Names } from './names.js'
 import { pieces } from './rule.js'
 
 /** How a sentence is said: the words, the locale, and what things are
- * called. */
+ * called; and the facts, which say what subject the rows of a list are,
+ * whose fields a calculated fact names. */
 export interface Say {
   t: Translate
   locale: string
   names: Names
+  listing?: Listing
 }
 
 /** A rule's sentence, part by part, and whole. */
@@ -27,8 +30,12 @@ export interface Sentence {
   /** What about: `for each row of customers`. */
   subject: string
   /** Each of its conditions, or one saying it has one that reads as no
-   * clauses; none for every row. */
+   * clauses; none for every row. A calculated fact of its own is said with
+   * what it is. */
   conditions: string[]
+  /** Each of its own calculated facts, and what it is: `open is the number
+   * of orders_by_customer`. */
+  facts: string[]
   /** That a sweep fires once each time the condition becomes true; null
    * for any other trigger. */
   enters: string | null
@@ -42,7 +49,7 @@ export interface Sentence {
   text: string
 }
 
-function list(items: string[], locale: string, type: 'conjunction' | 'disjunction'): string {
+function listFormat(items: string[], locale: string, type: 'conjunction' | 'disjunction'): string {
   return new Intl.ListFormat(normalizeLocale(locale), { type }).format(items)
 }
 
@@ -73,7 +80,7 @@ function sayValue(clause: Clause, subject: string, say: Say): string {
   switch (clause.op) {
     case 'in':
     case 'not_in':
-      return list((clause.values ?? []).map(one), say.locale, 'disjunction')
+      return listFormat((clause.values ?? []).map(one), say.locale, 'disjunction')
     case 'older_than':
     case 'within_last':
       return sayInterval(String(clause.value), say)
@@ -94,6 +101,50 @@ export function sayClause(clause: Clause, subject: string, say: Say): string {
     fact: say.names.fact(subject, clause.fact),
     value: sayValue(clause, subject, say),
   })
+}
+
+/** What the rows of `list` are: the subject they are of, as far as the
+ * listing says; the rule's subject otherwise. */
+function elementOf(subject: string, list: string, say: Say): string {
+  const walked = say.listing ? walkList(say.listing, subject, list) : null
+  return walked && typeof walked === 'object' ? walked.element : subject
+}
+
+function sayAggregation(a: Aggregation, subject: string, say: Say): string {
+  const { t, names } = say
+  const element = elementOf(subject, a.list, say)
+  const clauses = a.filter ? readCondition(a.filter) : []
+  const conditions = clauses === null ? [t('sentence.raw')] : clauses.map((c) => sayClause(c, element, say))
+  const listed = names.list(subject, a.list)
+  const list =
+    conditions.length > 0
+      ? t('sentence.list.where', {
+          list: listed,
+          conditions: listFormat(conditions, say.locale, 'conjunction'),
+        })
+      : listed
+  const field = a.field ? names.fact(element, a.field) : ''
+  const said = t(`sentence.aggregate.${a.function}`, { list, field })
+  const time = a.time ? names.fact(element, a.time) : ''
+  const window = parseWindow(a.window)
+  if (window && window.unit === 'd' && window.n === 0)
+    return t('sentence.window.today', { aggregate: said, time })
+  if (window) return t(`sentence.window.${window.unit}`, { aggregate: said, time, n: window.n })
+  return a.function === 'last' && a.time ? t('sentence.last.by', { aggregate: said, time }) : said
+}
+
+/** A calculated fact's formula, said: what it aggregates, of which rows,
+ * within what time, and the arithmetic between. */
+export function sayFormula(formula: Formula, subject: string, say: Say): string {
+  if ('aggregate' in formula) return sayAggregation(formula.aggregate, subject, say)
+  if ('number' in formula) return count(formula.number, normalizeLocale(say.locale))
+  const op = arithmeticOf(formula)!
+  const [left, right] = sidesOf(formula)!.map((side) =>
+    arithmeticOf(side)
+      ? say.t('sentence.group', { formula: sayFormula(side, subject, say) })
+      : sayFormula(side, subject, say),
+  )
+  return say.t(`sentence.arithmetic.${op}`, { left: left!, right: right! })
 }
 
 /** A condition, said as its clauses, or as one that holds when it is more
@@ -133,7 +184,7 @@ function sayAction(action: Action, subject: string, say: Say): string {
           ? t('sentence.action.follow_up', { after })
           : t('sentence.action.follow_up.recheck', {
               after,
-              recheck: list(sayCondition(action.recheck, subject, say), say.locale, 'conjunction'),
+              recheck: listFormat(sayCondition(action.recheck, subject, say), say.locale, 'conjunction'),
             })
       }
       case 'approval':
@@ -151,7 +202,7 @@ function sayAction(action: Action, subject: string, say: Say): string {
 function sayActions(actions: Action[], subject: string, say: Say, top = false): string {
   if (actions.length === 0) return say.t('sentence.action.nothing')
   const said = actions.map((a) => sayAction(a, subject, say))
-  return top ? said.join(say.t('sentence.separator')) : list(said, say.locale, 'conjunction')
+  return top ? said.join(say.t('sentence.separator')) : listFormat(said, say.locale, 'conjunction')
 }
 
 const capital = (text: string, locale: string) =>
@@ -165,7 +216,7 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
   let when: string
   if (trigger.on === 'event')
     when = t('sentence.when.event', {
-      events: list(trigger.types.map(names.event), locale, 'disjunction'),
+      events: listFormat(trigger.types.map(names.event), locale, 'disjunction'),
     })
   else if (trigger.on === 'sweep') {
     const schedule = parseSchedule(trigger.schedule)
@@ -175,11 +226,26 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
             interval: sayInterval(`${schedule.every.n}${schedule.every.unit}`, say),
           })
         : schedule?.kind === 'daily'
-          ? t('sentence.when.daily', { times: list(schedule.times, locale, 'conjunction') })
+          ? t('sentence.when.daily', { times: listFormat(schedule.times, locale, 'conjunction') })
           : trigger.schedule
   } else when = t('sentence.when.manual')
 
-  const conditions = sayCondition(definition.condition, subject, say)
+  // A clause about a calculated fact of the rule's own says what it is.
+  const own = new Map((definition.facts ?? []).map((f) => [f.name, sayFormula(f.formula, subject, say)]))
+  const saying: Say = {
+    ...say,
+    names: {
+      ...names,
+      fact: (s, path) =>
+        s === subject && own.has(path)
+          ? t('sentence.calculated', { fact: names.fact(s, path), formula: own.get(path)! })
+          : names.fact(s, path),
+    },
+  }
+  const conditions = sayCondition(definition.condition, subject, saying)
+  const facts = [...own].map(([name, formula]) =>
+    t('sentence.fact', { fact: names.fact(subject, name), formula }),
+  )
   const enters = trigger.on === 'sweep' && definition.condition ? t('sentence.enters') : null
   const ask = definition.ask
     ? t('sentence.ask', {
@@ -202,19 +268,20 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
   const about =
     conditions.length > 0
       ? `${t('sentence.subject', { subject: names.subject(subject) })} ${t('sentence.where', {
-          conditions: list(conditions, locale, 'conjunction'),
+          conditions: listFormat(conditions, locale, 'conjunction'),
         })}`
       : t('sentence.subject', { subject: names.subject(subject) })
   const opening = [when, about, enters, ask].filter((p): p is string => p !== null).join(', ')
   const whole = t('sentence.whole', { opening, actions })
   const text =
     limits.length > 0
-      ? `${whole} ${capital(t('sentence.limits', { limits: list(limits, locale, 'conjunction') }), locale)}`
+      ? `${whole} ${capital(t('sentence.limits', { limits: listFormat(limits, locale, 'conjunction') }), locale)}`
       : whole
   return {
     when,
     subject: t('sentence.subject', { subject: names.subject(subject) }),
     conditions,
+    facts,
     enters,
     ask,
     actions,

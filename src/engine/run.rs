@@ -150,7 +150,7 @@ impl Engine {
         past: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<Vec<Row>, Error> {
         let facts = self.facts();
-        let reads = check::check(definition, &facts, self.0.executor.as_deref())?;
+        let (reads, facts) = check::check(definition, &facts, self.0.executor.as_deref())?;
         let mut query = facts
             .query(&definition.subject)
             .map_err(|e| Invalid::new("subject", e.to_string()))?;

@@ -304,4 +304,92 @@ describe('useRuleEditor', () => {
     expect(e.sentence.value.text).toBe('When asked, for each row of customers: post in sales.')
     scope.stop()
   })
+
+  it('builds a calculated fact of the rule’s own, which its conditions name like any other', async () => {
+    const welcome = ref(rules[2]!.definition as Definition)
+    const { e, scope } = editor(welcome)
+    e.addFact()
+    expect(e.draft.value.facts).toEqual([
+      { name: 'fact_1', formula: { aggregate: { function: 'count', list: 'orders_by_customer' } } },
+    ])
+    expect(e.problems.value).toEqual([])
+    e.setWindow(0, [], '30d')
+    expect(e.term(0, [])).toEqual({
+      aggregate: { function: 'count', list: 'orders_by_customer', window: '30d', time: 'placed_at' },
+    })
+    // The filter is clauses about the rows' fields; one without its value
+    // stays out of the rule and is named.
+    const filter = e.filter(0, [])
+    expect(e.filterFacts(0, []).map((f) => f.path)).toContain('status')
+    filter.add('status')
+    expect(e.problemAt('facts[0].formula.aggregate.filter')).toBe('Give status a value of its type.')
+    filter.update(0, { op: 'eq', value: 'open' })
+    expect(e.term(0, [])).toMatchObject({ aggregate: { filter: 'status == "open"' } })
+    e.renameFact(0, 'open_30d')
+    // Used in the condition as any fact, typed by its formula.
+    expect(e.factOf('open_30d')).toMatchObject({ kind: 'calculated', valueType: 'int' })
+    e.condition.add('open_30d')
+    e.condition.update(0, { op: 'ge', value: 2 })
+    expect(e.draft.value.condition).toBe('open_30d >= 2')
+    e.renameFact(0, 'open_orders')
+    expect(e.draft.value.condition).toBe('open_orders >= 2')
+    await nextTick()
+    expect(e.sentence.value.conditions[0]).toBe(
+      'open_orders (the number of orders_by_customer where status is open whose placed_at is today or in the 30 days before) is at least 2',
+    )
+    expect(e.problems.value).toEqual([])
+
+    // Arithmetic between it and another; each side kept or dropped.
+    e.combine(0, [], 'divide')
+    e.setFunction(0, [1], 'avg')
+    expect(e.term(0, [1])).toEqual({
+      aggregate: { function: 'avg', list: 'orders_by_customer', field: 'customer_id' },
+    })
+    e.setTermKind(0, [1], 'number')
+    e.setNumber(0, [1], '4')
+    expect(e.draft.value.facts![0]!.formula).toMatchObject({
+      divide: [{ aggregate: { function: 'count' } }, { number: 4 }],
+    })
+    e.setArithmetic(0, [], 'multiply')
+    expect('multiply' in e.draft.value.facts![0]!.formula).toBe(true)
+    e.setNumber(0, [1], '')
+    expect(e.problemAt('facts[0].formula.multiply[1].number')).toBe('It is no number.')
+    e.keepSide(0, [0])
+    expect(e.draft.value.facts![0]!.formula).toMatchObject({ aggregate: { function: 'count' } })
+
+    // What the crate would refuse is named where it is.
+    e.setFunction(0, [], 'last')
+    expect(e.term(0, [])).toMatchObject({ aggregate: { function: 'last', field: 'id', time: 'placed_at' } })
+    e.setWindow(0, [], 'xd')
+    expect(e.problemAt('facts[0].formula.aggregate.window')).toBe('“xd” is no window of time.')
+    expect(e.problemsInFact(0)).toEqual([])
+    expect(e.problemAt('condition')).toBe('There is no fact open_orders.')
+    e.setWindow(0, [], null)
+    e.setFunction(0, [], 'count')
+    e.addFact()
+    e.renameFact(1, 'name')
+    expect(e.problemAt('facts[1].name')).toBe('Another fact is named name already.')
+    e.removeFact(1)
+    expect(e.problems.value).toEqual([])
+    expect(e.problemsByStep.value.only_if).toBe(0)
+    e.removeFact(0)
+    expect(e.draft.value.facts).toBeUndefined()
+    expect(e.problemAt('condition')).toBe('There is no fact open_orders.')
+    scope.stop()
+  })
+
+  it('shows the server’s refusal of a calculated fact beside the part it names', () => {
+    const rule: Definition = {
+      ...(rules[2]!.definition as Definition),
+      facts: [{ name: 'n', formula: { aggregate: { function: 'count', list: 'orders_by_customer' } } }],
+    }
+    const invalid = ref<Invalid | null>({ part: 'facts[0].formula.aggregate.list', reason: 'refused' })
+    const { e, scope } = editor(ref(rule), invalid)
+    expect(e.problemAt('facts[0].formula.aggregate.list')).toBe('refused')
+    expect(e.problemsInFact(0)).toEqual([])
+    invalid.value = { part: 'facts[0].formula.divide[0]', reason: 'elsewhere' }
+    expect(e.problemsInFact(0)).toEqual([{ part: 'facts[0].formula.divide[0]', message: 'elsewhere' }])
+    expect(e.problemsByStep.value.only_if).toBe(1)
+    scope.stop()
+  })
 })

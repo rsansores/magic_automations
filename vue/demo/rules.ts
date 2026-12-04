@@ -159,6 +159,42 @@ export const rules: Rule[] = [
     halted: false,
     created_at: '2026-11-03T10:00:00Z',
   },
+  {
+    id: 5,
+    owner: 'demo',
+    name: 'Escalate customers with several late invoices',
+    version: 1,
+    definition: {
+      subject: 'customers',
+      trigger: { on: 'sweep', schedule: 'daily 09:00' },
+      facts: [
+        {
+          name: 'late_invoices',
+          formula: {
+            aggregate: {
+              function: 'count',
+              list: 'invoices_by_customer',
+              filter: 'status == "sent" && due_on < now - duration("360h")',
+            },
+          },
+        },
+      ],
+      condition: 'late_invoices >= 2',
+      guards: { cooldown: '30d' },
+      actions: [
+        {
+          do: 'notify',
+          audience: 'account_managers',
+          title: '{{name}} has {{late_invoices}} invoices unpaid 15 days past due',
+          body: '{{balance}} is due in all. Call them before sending anything else.',
+        },
+      ],
+      time_zone: 'UTC',
+    },
+    active: true,
+    halted: false,
+    created_at: '2026-11-28T11:20:00Z',
+  },
 ]
 
 // The first rule's history: a reminder, then a second look, then the AI.

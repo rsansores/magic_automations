@@ -1,4 +1,5 @@
 use super::Interval;
+use crate::Formula;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -32,6 +33,11 @@ pub struct Definition {
     pub subject: String,
     /// What sets it off.
     pub trigger: Trigger,
+    /// Its own calculated facts: each a fact of the subject, by its name,
+    /// for this rule alone — its conditions, its question to the AI and
+    /// its texts name it as any other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<CalculatedFact>,
     /// The deterministic filter: a CEL condition about a row of the
     /// subject ([`Facts::check`](crate::Facts::check)). None holds of
     /// every row.
@@ -63,12 +69,20 @@ impl Definition {
         Definition {
             subject: subject.into(),
             trigger,
+            facts: Vec::new(),
             condition: None,
             ask: None,
             guards: Guards::default(),
             actions: Vec::new(),
             time_zone: utc(),
         }
+    }
+
+    /// The rule, with one more calculated fact of its own.
+    #[must_use]
+    pub fn fact(mut self, fact: CalculatedFact) -> Self {
+        self.facts.push(fact);
+        self
     }
 
     /// The rule, with its filter.
@@ -104,6 +118,49 @@ impl Definition {
     pub fn time_zone(mut self, time_zone: impl Into<String>) -> Self {
         self.time_zone = time_zone.into();
         self
+    }
+}
+
+/// A calculated fact of a rule: a name on the rule's subject, the value of
+/// a formula for each of its rows, checked as
+/// [`Facts::define`](crate::Facts::define) checks one. It is the rule's
+/// alone: no other rule names it, and the application's facts are
+/// unchanged by it.
+///
+/// ```
+/// use magic_automations::engine::{CalculatedFact, Definition, Trigger};
+/// use magic_automations::{Aggregation, Window};
+///
+/// // A customer's invoices sent in the last 30 days and not paid.
+/// let unpaid = Aggregation::count("invoices_by_customer")
+///     .filter("status == 'sent'")
+///     .within(Window::Days(30))
+///     .by("issued_on");
+/// let rule = Definition::new("customers", Trigger::Manual)
+///     .fact(CalculatedFact::new("unpaid", unpaid.into()))
+///     .condition("unpaid >= 3");
+/// # let _ = rule;
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CalculatedFact {
+    /// Its name, beside the subject's fields: an ASCII letter or `_`, then
+    /// letters, digits and `_`; no field, relation or fact of the subject
+    /// has it.
+    pub name: String,
+    /// What it is.
+    pub formula: Formula,
+}
+
+impl CalculatedFact {
+    /// The fact `name`, the value of `formula`.
+    pub fn new(name: impl Into<String>, formula: Formula) -> Self {
+        CalculatedFact {
+            name: name.into(),
+            formula,
+        }
     }
 }
 

@@ -7,10 +7,10 @@ use std::str::FromStr;
 /// known then.
 ///
 /// Written `24h`, `30d` and `4sw` ([`FromStr`], [`Display`](fmt::Display)),
-/// and stored so with the `serde` feature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(try_from = "String", into = "String"))]
+/// and stored so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string", rename = "TimeWindow"))]
+#[serde(try_from = "String", into = "String")]
 #[non_exhaustive]
 pub enum Window {
     /// The last `n` hours, to the moment: `24h`.

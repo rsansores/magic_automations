@@ -7,13 +7,13 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as Days, TimeZone, Utc};
 use magic_automations::engine::{
-    self, Action, ActionExecutor, Ai, AiCondition, Cause, Channel, Channels, Content, Cost,
-    Decision, Definition, Document, DocumentRequest, Documents, DraftReply, DraftRequest, Engine,
-    Entry, Error, Event, EventKey, EventType, Execution, Failure, Guard, Guards, History, Interval,
-    JobState, MissingKind, Named, Notice, Notifier, Outcome, Question, QuietHours, Reply,
-    RunOutcome, Trigger, Variable, Vocabulary,
+    self, Action, ActionExecutor, Ai, AiCondition, CalculatedFact, Cause, Channel, Channels,
+    Content, Cost, Decision, Definition, Document, DocumentRequest, Documents, DraftReply,
+    DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure, Guard,
+    Guards, History, Interval, JobState, MissingKind, Named, Notice, Notifier, Outcome, Question,
+    QuietHours, Reply, RunOutcome, Trigger, Variable, Vocabulary,
 };
-use magic_automations::{Catalog, Facts, RlsBypass, Subject, Value};
+use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -1773,6 +1773,102 @@ async fn a_backtest_says_what_would_have_fired_as_the_rows_were_and_does_nothing
             shop.engine.backtest(rule.id, from, to).await,
             Err(Error::Period(_))
         ));
+    }
+}
+
+// A rule's own calculated facts.
+
+/// Customers with two open orders or more placed in the last 30 days: a
+/// calculated fact of the rule's own.
+fn open_orders() -> Definition {
+    let open = Aggregation::count("orders_by_customer")
+        .filter("status == 'open'")
+        .within(Window::Days(30))
+        .by("placed_at");
+    Definition::new("customers", Trigger::Manual)
+        .fact(CalculatedFact::new("open_30d", open.into()))
+        .condition("open_30d >= 2")
+        .action(Action::Notify {
+            audience: "sales".into(),
+            title: "{{name}} has {{open_30d}} open orders".into(),
+            body: "-".into(),
+        })
+}
+
+#[sqlx::test]
+async fn a_rules_own_calculated_fact_is_read_as_any_other_fact(pool: PgPool) {
+    let shop = shop(pool).await;
+    // Ann: two open in November, one paid. Bob: one open in October, out of
+    // the window, and one at the end of November.
+    sqlx::raw_sql(
+        "INSERT INTO orders (id, customer_id, status, total, placed_at) VALUES
+             (gen_random_uuid(), 1, 'open', 10, '2026-11-10 08:00Z'),
+             (gen_random_uuid(), 1, 'open', 10, '2026-11-25 08:00Z'),
+             (gen_random_uuid(), 1, 'paid', 10, '2026-11-26 08:00Z'),
+             (gen_random_uuid(), 2, 'open', 10, '2026-10-01 08:00Z'),
+             (gen_random_uuid(), 2, 'open', 10, '2026-11-28 08:00Z');
+         INSERT INTO customers_history (id, district_id, name, created_at, tags, overdue_days, valid_from)
+         SELECT id, district_id, name, created_at, tags, 0, '2026-10-01Z' FROM customers;",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+
+    let rule = active(&shop, "Open orders", open_orders()).await;
+    let keys = (1..=3).map(|id| vec![Value::Int(id)]).collect();
+    let run = shop.engine.run(rule.id, keys, "r-1", None).await.unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (3, 1, RunOutcome::Completed));
+    let read = log.iter().find_map(|e| match &e.entry {
+        Entry::Evaluated {
+            holds: true, facts, ..
+        } => Some(facts.clone()),
+        _ => None,
+    });
+    assert_eq!(read.unwrap()["open_30d"], json!(2));
+    shop.work().await;
+    assert_eq!(shop.notices.titles(), ["Ann has 2 open orders"]);
+
+    // Swept every morning of November, Ann enters on the 25th; Bob never
+    // has two in the window.
+    let mut sweep = open_orders();
+    sweep.trigger = Trigger::Sweep {
+        schedule: "daily 09:00".parse().unwrap(),
+    };
+    let swept = shop.engine.edit(rule.id, sweep, None).await.unwrap();
+    let from = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
+    let to = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().into();
+    let test = shop.engine.backtest(swept.id, from, to).await.unwrap();
+    let firings: Vec<(DateTime<Utc>, Vec<Value>)> = test
+        .firings
+        .iter()
+        .map(|f| (f.at.into(), f.key.clone()))
+        .collect();
+    assert_eq!(
+        firings,
+        [(
+            Utc.with_ymd_and_hms(2026, 11, 25, 9, 0, 0).unwrap(),
+            vec![Value::Int(1)]
+        )]
+    );
+
+    // The application's facts do not have it, and a fact that does not
+    // check is refused where it is.
+    assert!(shop
+        .engine
+        .facts()
+        .defined("customers", "open_30d")
+        .is_none());
+    let mut wrong = open_orders();
+    wrong.facts[0] = CalculatedFact::new(
+        "open_30d",
+        Aggregation::sum("orders_by_customer", "status").into(),
+    );
+    match shop.engine.edit(rule.id, wrong, None).await {
+        Err(Error::Invalid(invalid)) => {
+            assert_eq!(invalid.part(), "facts[0].formula.aggregate.field")
+        }
+        other => panic!("{other:?}"),
     }
 }
 

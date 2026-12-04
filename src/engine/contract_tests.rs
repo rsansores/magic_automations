@@ -4,11 +4,11 @@
 //! types and read by its tests. A change on either side shows on the other.
 //! `UPDATE_CONTRACT=1` writes them anew.
 
-use super::check::{check, Invalid};
+use super::check::{check, Invalid, MOST_FACTS, MOST_TERMS};
 use super::*;
 use crate::catalog::tests::sample;
 use crate::{Aggregation, FactKind, Facts, Formula, ListedFact, ListedRelation, ListedSubject};
-use crate::{FieldKind, Listing, Value, ValueType, Window};
+use crate::{FieldKind, Function, Listing, Value, ValueType, Window};
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 use ts_rs::TS;
@@ -521,6 +521,15 @@ fn the_package_knows_the_longest_description() {
     assert!(source.contains(&format!("export const LONGEST_DESCRIPTION = {most}\n")));
 }
 
+/// The package bounds a rule's calculated facts as the crate does.
+#[test]
+fn the_package_knows_how_many_calculated_facts_a_rule_has() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vue/src/core/formula.ts");
+    let source = std::fs::read_to_string(path).unwrap();
+    assert!(source.contains(&format!("export const MOST_FACTS = {MOST_FACTS}\n")));
+    assert!(source.contains(&format!("export const MOST_TERMS = {MOST_TERMS}\n")));
+}
+
 /// A host's vocabulary is the package's `Catalogue` but its facts: what
 /// the crate serializes of one is a catalogue to the package's type-check,
 /// and a catalogue's JSON is one to the crate.
@@ -656,6 +665,22 @@ fn the_conditions_the_editor_writes_are_conditions() {
         facts
             .check(subject, condition)
             .unwrap_or_else(|e| panic!("{subject}: {condition}: {e}"));
+        // And, of the fields alone, a calculated fact's filter of the rows
+        // of a list.
+        if Facts::new(sample()).check(subject, condition).is_err() {
+            continue;
+        }
+        let (anchor, list) = match *subject {
+            "customers" => ("districts", "customers_by_district"),
+            _ => ("customers", "orders_by_customer"),
+        };
+        Facts::new(sample())
+            .define(
+                anchor,
+                "kept",
+                Aggregation::count(list).filter(condition).into(),
+            )
+            .unwrap_or_else(|e| panic!("{list}: {condition}: {e}"));
     }
     let json = serde_json::to_string_pretty(
         &conditions
@@ -740,6 +765,172 @@ fn the_package_refuses_what_the_crate_refuses() {
             manual().condition("orders_30d > 1.5").action(notify("x")),
         ),
     ];
+    let open = || {
+        Aggregation::count("orders_by_customer")
+            .filter(r#"status == "open""#)
+            .within(Window::Days(30))
+            .by("placed_at")
+    };
+    let spent = || Aggregation::sum("orders_by_customer", "total");
+    let fact = |name: &str, formula: Formula| {
+        manual()
+            .fact(CalculatedFact::new(name, formula))
+            .action(notify("x"))
+    };
+    let mut too_many = manual().action(notify("x"));
+    for i in 0..=MOST_FACTS {
+        too_many = too_many.fact(CalculatedFact::new(format!("n{i}"), open().into()));
+    }
+    let mut long = Formula::from(open());
+    for _ in 0..MOST_TERMS {
+        long = long + 1.0;
+    }
+    let cases = cases.into_iter().chain([
+        (
+            "a rule's own calculated fact, in its condition and its text",
+            manual()
+                .fact(CalculatedFact::new("open_30d", open().into()))
+                .fact(CalculatedFact::new(
+                    "average",
+                    Formula::from(spent())
+                        / (Formula::from(Aggregation::count("orders_by_customer")) + 1.0),
+                ))
+                .fact(CalculatedFact::new(
+                    "latest",
+                    Aggregation::last("orders_by_customer", "status")
+                        .by("placed_at")
+                        .into(),
+                ))
+                .condition(r#"open_30d >= 2 && average > 10.5 && latest == "open""#)
+                .action(notify("{{open_30d}} open, {{latest}}")),
+        ),
+        (
+            "every window and function",
+            manual()
+                .fact(CalculatedFact::new(
+                    "a",
+                    Aggregation::avg("orders_by_customer", "total")
+                        .within(Window::Hours(24))
+                        .by("placed_at")
+                        .into(),
+                ))
+                .fact(CalculatedFact::new(
+                    "b",
+                    Aggregation::min("orders_by_customer", "placed_at")
+                        .within(Window::SameWeekday(4))
+                        .by("placed_at")
+                        .into(),
+                ))
+                .fact(CalculatedFact::new(
+                    "c",
+                    Aggregation::max("district.customers_by_district", "name")
+                        .filter("vip == true")
+                        .into(),
+                ))
+                .action(notify("x")),
+        ),
+        ("a fact named as a field", fact("name", open().into())),
+        (
+            "a fact named as the application's",
+            fact("orders_30d", open().into()),
+        ),
+        ("a fact named as no name", fact("open 30d", open().into())),
+        ("a fact named now", fact("now", open().into())),
+        (
+            "a fact named twice",
+            manual()
+                .fact(CalculatedFact::new("n", open().into()))
+                .fact(CalculatedFact::new("n", spent().into()))
+                .action(notify("x")),
+        ),
+        (
+            "a list that is not there",
+            fact("n", Aggregation::count("purchases").into()),
+        ),
+        (
+            "a list of one row",
+            fact("n", Aggregation::count("district").into()),
+        ),
+        (
+            "a count of a field",
+            fact(
+                "n",
+                serde_json::from_value(serde_json::json!({"aggregate": {
+                    "function": "count", "list": "orders_by_customer", "field": "total"
+                }}))
+                .unwrap(),
+            ),
+        ),
+        (
+            "a sum of no field",
+            fact(
+                "n",
+                serde_json::from_value(serde_json::json!({"aggregate": {
+                    "function": "sum", "list": "orders_by_customer"
+                }}))
+                .unwrap(),
+            ),
+        ),
+        (
+            "a sum of a text",
+            fact("n", Aggregation::sum("orders_by_customer", "status").into()),
+        ),
+        (
+            "a field that is not there",
+            fact("n", Aggregation::max("orders_by_customer", "price").into()),
+        ),
+        (
+            "a window without a time",
+            fact(
+                "n",
+                Aggregation::count("orders_by_customer")
+                    .within(Window::Days(7))
+                    .into(),
+            ),
+        ),
+        (
+            "a last without a time",
+            fact("n", Aggregation::last("orders_by_customer", "total").into()),
+        ),
+        (
+            "a time that is no moment",
+            fact(
+                "n",
+                Aggregation::count("orders_by_customer")
+                    .within(Window::Days(7))
+                    .by("total")
+                    .into(),
+            ),
+        ),
+        (
+            "a filter about what the rows do not have",
+            fact(
+                "n",
+                Aggregation::count("orders_by_customer")
+                    .filter("vip == true")
+                    .into(),
+            ),
+        ),
+        (
+            "a filter with a value of another type",
+            fact(
+                "n",
+                Aggregation::count("orders_by_customer")
+                    .filter(r#"total > "x""#)
+                    .into(),
+            ),
+        ),
+        (
+            "arithmetic over a text",
+            fact(
+                "n",
+                Formula::from(Aggregation::max("orders_by_customer", "status"))
+                    + Formula::from(open()),
+            ),
+        ),
+        ("too many calculated facts", too_many),
+        ("too long a formula", fact("n", long)),
+    ]);
     let verdicts: Vec<serde_json::Value> = cases
         .into_iter()
         .map(|(case, definition)| {
@@ -794,6 +985,11 @@ fn the_packages_types_are_generated_from_these() {
     let decls = [
         (Definition::docs(), Definition::decl(&cfg)),
         (Trigger::docs(), Trigger::decl(&cfg)),
+        (CalculatedFact::docs(), CalculatedFact::decl(&cfg)),
+        (Formula::docs(), Formula::decl(&cfg)),
+        (Aggregation::docs(), Aggregation::decl(&cfg)),
+        (Function::docs(), Function::decl(&cfg)),
+        (Window::docs(), Window::decl(&cfg)),
         (EventKey::docs(), EventKey::decl(&cfg)),
         (Schedule::docs(), Schedule::decl(&cfg)),
         (TimeOfDay::docs(), TimeOfDay::decl(&cfg)),
@@ -843,4 +1039,123 @@ fn the_packages_types_are_generated_from_these() {
         text.push('\n');
     }
     matches_contract("types.ts", &text);
+}
+
+/// What a calculated fact of each subject of the sample can aggregate, as
+/// the crate takes it: each list two relations deep at most — `offered`
+/// when its last relation leads to many rows, the lists an editor offers —
+/// and, by function, each field of a row of it, through two many-to-one
+/// relations at most, and each time a window goes by. The package's
+/// pickers offer exactly these (`vue/src/core/formula.ts`).
+#[test]
+fn what_an_aggregation_takes_is_what_the_editor_offers() {
+    let catalog = sample();
+    let takes = |subject: &str, formula: Formula| {
+        let mut facts = Facts::new(sample());
+        facts.define(subject, "fact", formula).is_ok()
+    };
+    let fields_of = |element: &str| {
+        let mut found = Vec::new();
+        let mut level = vec![(element.to_owned(), String::new())];
+        for depth in 0..=2 {
+            let mut next = Vec::new();
+            for (name, via) in &level {
+                let at = catalog.subject(name).unwrap();
+                found.extend(at.fields().iter().map(|f| format!("{via}{}", f.name())));
+                if depth == 2 {
+                    continue;
+                }
+                for r in at.relations() {
+                    if r.cardinality() == crate::Cardinality::ManyToOne {
+                        next.push((r.target().to_owned(), format!("{via}{}.", r.name())));
+                    }
+                }
+            }
+            level = next;
+        }
+        found
+    };
+    let mut takes_all = Vec::new();
+    for subject in catalog
+        .subjects()
+        .iter()
+        .filter(|s| s.primary_key().is_some())
+    {
+        let mut lists = Vec::new();
+        for first in subject.relations() {
+            let many = first.cardinality() == crate::Cardinality::OneToMany;
+            lists.push((first.name().to_owned(), many));
+            for second in catalog.subject(first.target()).unwrap().relations() {
+                let many = second.cardinality() == crate::Cardinality::OneToMany;
+                lists.push((format!("{}.{}", first.name(), second.name()), many));
+            }
+        }
+        for (list, offered) in lists {
+            if !takes(subject.name(), Aggregation::count(&list).into()) {
+                continue;
+            }
+            let element = catalog
+                .walk(subject.name(), &list)
+                .unwrap()
+                .subject()
+                .name()
+                .to_owned();
+            let fields = fields_of(&element);
+            let times: Vec<&String> = fields
+                .iter()
+                .filter(|t| {
+                    takes(
+                        subject.name(),
+                        Aggregation::count(&list)
+                            .within(Window::Days(1))
+                            .by(t)
+                            .into(),
+                    )
+                })
+                .collect();
+            let by = |function: Function| -> Vec<&String> {
+                fields
+                    .iter()
+                    .filter(|f| {
+                        let a = match function {
+                            Function::Sum => Aggregation::sum(&list, f),
+                            Function::Avg => Aggregation::avg(&list, f),
+                            Function::Min => Aggregation::min(&list, f),
+                            Function::Max => Aggregation::max(&list, f),
+                            _ => match times.first() {
+                                Some(time) => Aggregation::last(&list, f).by(time),
+                                None => return false,
+                            },
+                        };
+                        takes(subject.name(), a.into())
+                    })
+                    .collect()
+            };
+            takes_all.push(serde_json::json!({
+                "subject": subject.name(),
+                "list": list,
+                "offered": offered,
+                "fields": {
+                    "count": [],
+                    "sum": by(Function::Sum),
+                    "avg": by(Function::Avg),
+                    "min": by(Function::Min),
+                    "max": by(Function::Max),
+                    "last": by(Function::Last),
+                },
+                "times": times,
+            }));
+        }
+    }
+    assert!(takes_all.iter().any(|t| t["offered"] == false));
+    let json = serde_json::to_string_pretty(&takes_all).unwrap();
+    matches_contract(
+        "fixtures/aggregations.ts",
+        &format!(
+            "// Generated by magic_automations' `what_an_aggregation_takes_is_what_the_editor_offers`: \
+             UPDATE_CONTRACT=1 rewrites it.\n\
+             import type {{ AggregateFunction }} from '../types.js'\n\n\
+             export default {json} satisfies Array<{{\n  subject: string\n  list: string\n  offered: boolean\n  fields: Record<AggregateFunction, string[]>\n  times: string[]\n}}>\n"
+        ),
+    );
 }

@@ -428,9 +428,9 @@ calls the operators, `in` over a list of constants, `size`, `startsWith`,
 
 A calculated fact is a name on a subject, beside its fields, whose value
 is a `Formula`: aggregations over the subject's related lists, numbers,
-and `+ - * /` between them, a division by zero null. It is data — with the
-`serde` feature, it is stored as JSON — and `Facts::define` checks it
-against the catalogue when it is saved.
+and `+ - * /` between them, a division by zero null. It is data, stored as
+JSON, and `Facts::define` checks it against the catalogue when it is
+saved.
 
 ```rust,no_run
 use magic_automations::{Aggregation, Catalog, Facts, Formula, Window};
@@ -504,6 +504,33 @@ fn register(facts: &mut Facts) -> Result<(), DefinitionError> {
         }
     })
 }
+```
+
+A rule has calculated facts of its own too (`Definition::facts`, each a
+`CalculatedFact`: a name and a formula): facts of its subject for that rule
+alone, which its condition, its questions to the AI and its texts name as
+any other, checked when the rule is (`facts[0].formula.aggregate.list`
+names the part refused) and read in the same statement. The editor builds
+them; the app's own facts are unchanged by them.
+
+```rust
+use magic_automations::engine::{Action, CalculatedFact, Definition, Trigger};
+use magic_automations::{Aggregation, Window};
+
+// Devices with five events of these types or more in the last 24 hours.
+let events = Aggregation::count("events_by_device")
+    .filter(r#"type in ["A", "B", "C"]"#)
+    .within(Window::Hours(24))
+    .by("recorded_at");
+let rule = Definition::new("devices", Trigger::Manual)
+    .fact(CalculatedFact::new("events_24h", events.into()))
+    .condition("events_24h >= 5")
+    .action(Action::Notify {
+        audience: "operations".into(),
+        title: "{{name}}: {{events_24h}} events in 24 hours".into(),
+        body: "-".into(),
+    });
+# let _ = rule;
 ```
 
 ## Reading facts
@@ -685,7 +712,9 @@ the user's message, and is data: whatever it says, the answer is checked
 as a saved rule is (`Engine::check`), and against the vocabulary. What
 fails is taken out — a fact that is not there, an event or operation not
 listed, a condition that does not check — and said; what the description
-leaves out the AI marks, and the draft leaves empty.
+leaves out the AI marks, and the draft leaves empty. Where no fact says
+what the description counts or sums, the AI drafts a calculated fact of
+the rule's own; one that does not check is taken out whole.
 
 ```rust,no_run
 use magic_automations::engine::{Engine, EventType, Named, Vocabulary};
