@@ -61,7 +61,7 @@ impl core::marker::StructuralPartialEq for magic_automations::engine::Action
 impl serde_core::ser::Serialize for magic_automations::engine::Action
 pub fn magic_automations::engine::Action::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Action
-pub fn magic_automations::engine::Action::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn magic_automations::engine::Action::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for magic_automations::engine::Action
 impl core::marker::Send for magic_automations::engine::Action
 impl core::marker::Sync for magic_automations::engine::Action
@@ -140,7 +140,7 @@ impl core::marker::StructuralPartialEq for magic_automations::engine::Content
 impl serde_core::ser::Serialize for magic_automations::engine::Content
 pub fn magic_automations::engine::Content::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Content
-pub fn magic_automations::engine::Content::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn magic_automations::engine::Content::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for magic_automations::engine::Content
 impl core::marker::Send for magic_automations::engine::Content
 impl core::marker::Sync for magic_automations::engine::Content
@@ -256,7 +256,7 @@ impl core::marker::StructuralPartialEq for magic_automations::engine::EventKey
 impl serde_core::ser::Serialize for magic_automations::engine::EventKey
 pub fn magic_automations::engine::EventKey::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::EventKey
-pub fn magic_automations::engine::EventKey::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn magic_automations::engine::EventKey::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for magic_automations::engine::EventKey
 impl core::marker::Send for magic_automations::engine::EventKey
 impl core::marker::Sync for magic_automations::engine::EventKey
@@ -446,7 +446,7 @@ impl core::marker::StructuralPartialEq for magic_automations::engine::Trigger
 impl serde_core::ser::Serialize for magic_automations::engine::Trigger
 pub fn magic_automations::engine::Trigger::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Trigger
-pub fn magic_automations::engine::Trigger::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn magic_automations::engine::Trigger::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for magic_automations::engine::Trigger
 impl core::marker::Send for magic_automations::engine::Trigger
 impl core::marker::Sync for magic_automations::engine::Trigger
@@ -627,6 +627,7 @@ pub fn magic_automations::engine::Definition::action(self, magic_automations::en
 pub fn magic_automations::engine::Definition::ask(self, magic_automations::engine::AiCondition) -> Self
 pub fn magic_automations::engine::Definition::condition(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::engine::Definition::fact(self, magic_automations::engine::CalculatedFact) -> Self
+pub fn magic_automations::engine::Definition::from_json(serde_json::value::Value) -> core::result::Result<Self, magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Definition::guards(self, magic_automations::engine::Guards) -> Self
 pub fn magic_automations::engine::Definition::new(impl core::convert::Into<alloc::string::String>, magic_automations::engine::Trigger) -> Self
 pub fn magic_automations::engine::Definition::time_zone(self, impl core::convert::Into<alloc::string::String>) -> Self
@@ -1938,7 +1939,7 @@ impl core::marker::StructuralPartialEq for magic_automations::Formula
 impl serde_core::ser::Serialize for magic_automations::Formula
 pub fn magic_automations::Formula::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for magic_automations::Formula
-pub fn magic_automations::Formula::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn magic_automations::Formula::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl<T: core::convert::Into<magic_automations::Formula>> core::ops::arith::Add<T> for magic_automations::Formula
 pub type magic_automations::Formula::Output = magic_automations::Formula
 pub fn magic_automations::Formula::add(self, T) -> magic_automations::Formula

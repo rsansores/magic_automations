@@ -13,6 +13,18 @@ use crate::{Facts, Listing};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+/// The parts of a rule: the keys of its JSON.
+const PARTS: [&str; 8] = [
+    "subject",
+    "trigger",
+    "facts",
+    "condition",
+    "ask",
+    "guards",
+    "actions",
+    "time_zone",
+];
+
 /// The longest description, in characters.
 pub(super) const LONGEST_DESCRIPTION: usize = 4_000;
 
@@ -30,6 +42,7 @@ const LONGEST_QUESTION: usize = 500;
 ///
 /// It reads the JSON of the Vue package's `Catalogue`, `facts` aside.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Vocabulary {
     /// The events a rule may listen to: none listed, no event rule.
@@ -51,6 +64,9 @@ pub struct Vocabulary {
     /// The channels a message may go by: none says all three.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<Channel>>,
+    /// The catalogue's facts, which the vocabulary leaves to the listing.
+    #[serde(default, rename = "facts", skip_serializing)]
+    catalogue_facts: serde::de::IgnoredAny,
 }
 
 impl Vocabulary {
@@ -99,6 +115,7 @@ impl Vocabulary {
 
 /// An event a rule may listen to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct EventType {
     /// Its `ce-type`, as `order.placed.v1`.
@@ -143,6 +160,7 @@ impl EventType {
 
 /// A write of the application an [`Action::Execute`] may ask for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Operation {
     /// The name the executor knows it by.
@@ -190,6 +208,7 @@ impl Operation {
 
 /// Something the application names: a document, an audience.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Named {
     /// Its name.
@@ -229,6 +248,7 @@ impl Named {
 
 /// A template a message provider holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct MessageTemplate {
     /// Its name.
@@ -304,7 +324,8 @@ pub struct Drafted {
 #[non_exhaustive]
 pub struct Missing {
     /// Where, as a path into the rule's JSON, as an `Invalid` names it:
-    /// `trigger.types`, `actions[1].audience`.
+    /// `trigger.types`, `actions[1].audience`; empty for what the AI wrote
+    /// that no part of a rule has a place for.
     pub part: String,
     /// Whether the description left it out, or the AI wrote what the rule
     /// cannot hold.
@@ -681,6 +702,7 @@ fn settle(
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let mut definition = read(written, &mut missing);
+    strays(answer, written, &mut missing);
 
     if facts
         .catalog()
@@ -751,9 +773,11 @@ fn settle(
     }
 
     let json = serde_json::to_value(&definition).expect("a rule serializes");
+    // What is said of a part the draft no longer has goes; a key no rule
+    // has, which is no path, stays said.
     missing.retain(|m| {
         segments(&m.part)
-            .is_some_and(|s| s.len() == 1 || value_at(&json, &s[..s.len() - 1]).is_some())
+            .is_none_or(|s| s.len() == 1 || value_at(&json, &s[..s.len() - 1]).is_some())
     });
     missing.sort_by_key(|m| m.kind != MissingKind::Refused);
     let mut seen = Vec::new();
@@ -776,10 +800,10 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let trigger = match field("trigger").map(|v| serde_json::from_value(v.clone())) {
+    let trigger = match field("trigger").map(|v| strictly(v.clone(), unread)) {
         Some(Ok(trigger)) => trigger,
-        Some(Err(_)) => {
-            refuse(missing, "trigger", unread.to_owned());
+        Some(Err(why)) => {
+            refuse(missing, "trigger", why);
             Trigger::Manual
         }
         None => Trigger::Manual,
@@ -793,9 +817,10 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
         let read = if i >= MOST_FACTS {
             Err(format!("a rule has {MOST_FACTS} calculated facts at most"))
         } else {
-            serde_json::from_value::<CalculatedFact>(fact.clone()).map_err(|_| {
-                "what the AI wrote here is not a calculated fact a rule holds".to_owned()
-            })
+            strictly::<CalculatedFact>(
+                fact.clone(),
+                "what the AI wrote here is not a calculated fact a rule holds",
+            )
         };
         match read {
             Ok(fact) => definition.facts.push(fact),
@@ -814,15 +839,15 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
         .filter(|c| !c.trim().is_empty())
         .map(str::to_owned);
     if let Some(ask) = field("ask") {
-        match serde_json::from_value::<AiCondition>(ask.clone()) {
+        match strictly::<AiCondition>(ask.clone(), unread) {
             Ok(ask) => definition.ask = Some(ask),
-            Err(_) => refuse(missing, "ask", unread.to_owned()),
+            Err(why) => refuse(missing, "ask", why),
         }
     }
     if let Some(guards) = field("guards").and_then(Value::as_object) {
         for (name, value) in guards {
             let one = Value::Object(Map::from_iter([(name.clone(), value.clone())]));
-            match serde_json::from_value::<Guards>(one) {
+            match strictly::<Guards>(one, unread) {
                 Ok(g) => {
                     let read = &mut definition.guards;
                     read.cooldown = read.cooldown.or(g.cooldown);
@@ -830,7 +855,7 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
                     read.max_per_run = read.max_per_run.or(g.max_per_run);
                     read.quiet_hours = read.quiet_hours.or(g.quiet_hours);
                 }
-                Err(_) => refuse(missing, &format!("guards.{name}"), unread.to_owned()),
+                Err(why) => refuse(missing, &format!("guards.{name}"), why),
             }
         }
     }
@@ -902,21 +927,73 @@ impl Actions<'_> {
             let then = self.read(&then, &list, depth + 1);
             value["then"] = serde_json::to_value(then).expect("actions serialize");
         }
-        serde_json::from_value(value)
-            .map_err(|_| "what the AI wrote here is not an action a rule holds".to_owned())
+        strictly(
+            value,
+            "what the AI wrote here is not an action a rule holds",
+        )
     }
+}
+
+/// `json` as a `T`, or why not: `what`, then where in it and what is wrong.
+fn strictly<T: serde::de::DeserializeOwned>(json: Value, what: &str) -> Result<T, String> {
+    crate::strict::read(json)
+        .map_err(|(part, reason)| format!("{what}: {}", crate::strict::nest(&part, &reason)))
+}
+
+/// Says what the AI wrote that no part of a draft has: a key of the rule
+/// at its part, when it is a name; the rest at the draft as a whole (`""`).
+fn strays(answer: &Map<String, Value>, written: &Map<String, Value>, missing: &mut Vec<Missing>) {
+    let mut strays: Vec<&str> = answer
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !matches!(*k, "definition" | "unresolved"))
+        .collect();
+    for key in written.keys().filter(|k| !PARTS.contains(&k.as_str())) {
+        if is_name(key) {
+            let reason = "what the AI wrote here is no part of a rule, and was left out";
+            refuse(missing, key, reason.to_owned());
+        } else {
+            strays.push(key);
+        }
+    }
+    if !strays.is_empty() {
+        const MOST_SAID: usize = 8;
+        let mut keys: Vec<String> = strays
+            .iter()
+            .take(MOST_SAID)
+            .map(|k| format!("`{}`", shown(k)))
+            .collect();
+        if strays.len() > MOST_SAID {
+            keys.push(format!("{} more", strays.len() - MOST_SAID));
+        }
+        let reason = format!(
+            "the AI wrote {}, which a draft has not, and it was left out",
+            keys.join(", ")
+        );
+        refuse(missing, "", reason);
+    }
+}
+
+/// Whether `key` is a part of one field: a name, as a part's fields are.
+fn is_name(key: &str) -> bool {
+    key.len() <= 64 && segments(key).is_some_and(|s| matches!(s.as_slice(), [Segment::Field(_)]))
+}
+
+/// A key the AI wrote, cut to be said.
+fn shown(key: &str) -> String {
+    key.chars().take(64).collect()
 }
 
 /// The item `index` of `list` was left out: its refusal now names the
 /// list, what was said of anything in it goes, and each part under an item
 /// after it names the item before.
 fn shift(missing: &mut Vec<Missing>, list: &[Segment], index: usize) {
-    for m in missing.iter_mut() {
+    missing.retain_mut(|m| {
         let Some(mut at) = segments(&m.part) else {
-            continue;
+            return true;
         };
         if at.len() <= list.len() || at[..list.len()] != *list {
-            continue;
+            return true;
         }
         match at[list.len()] {
             // Why the item went is said at its list; what was in it went
@@ -924,15 +1001,15 @@ fn shift(missing: &mut Vec<Missing>, list: &[Segment], index: usize) {
             Segment::Index(j) if j == index && at.len() == list.len() + 1 => {
                 m.part = render(list);
             }
-            Segment::Index(j) if j == index => m.part.clear(),
+            Segment::Index(j) if j == index => return false,
             Segment::Index(j) if j > index => {
                 at[list.len()] = Segment::Index(j - 1);
                 m.part = render(&at);
             }
             _ => {}
         }
-    }
-    missing.retain(|m| !m.part.is_empty());
+        true
+    });
 }
 
 /// The gaps the AI says the description leaves, as far as each names a
@@ -944,13 +1021,32 @@ fn unresolved(answer: &Map<String, Value>) -> Vec<Missing> {
         .into_iter()
         .flatten()
         .filter_map(|gap| {
+            let gap = gap.as_object()?;
             let part = gap.get("part")?.as_str()?;
             let question = gap.get("question")?.as_str()?.trim();
-            (is_part(part) && !question.is_empty()).then(|| Missing {
-                part: part.to_owned(),
-                kind: MissingKind::Unresolved,
-                detail: question.chars().take(LONGEST_QUESTION).collect(),
-            })
+            let question: String = question.chars().take(LONGEST_QUESTION).collect();
+            if !is_part(part) || question.is_empty() {
+                return None;
+            }
+            // A gap is a part and a question: one with more is refused, its
+            // question said.
+            Some(
+                match gap.keys().find(|k| *k != "part" && *k != "question") {
+                    Some(key) => Missing {
+                        part: part.to_owned(),
+                        kind: MissingKind::Refused,
+                        detail: format!(
+                            "the AI asked here, beside `{}`, which a question has not: {question}",
+                            shown(key)
+                        ),
+                    },
+                    None => Missing {
+                        part: part.to_owned(),
+                        kind: MissingKind::Unresolved,
+                        detail: question,
+                    },
+                },
+            )
         })
         .take(MOST_UNRESOLVED)
         .collect()
@@ -959,21 +1055,11 @@ fn unresolved(answer: &Map<String, Value>) -> Vec<Missing> {
 /// Whether `part` is a path into a rule's JSON: a field of the rule, then
 /// fields and indices, as an [`Invalid`](super::Invalid) names them.
 fn is_part(part: &str) -> bool {
-    const FIELDS: [&str; 8] = [
-        "subject",
-        "trigger",
-        "facts",
-        "condition",
-        "ask",
-        "guards",
-        "actions",
-        "time_zone",
-    ];
     let Some(segments) = segments(part) else {
         return false;
     };
     part.len() <= 200
-        && matches!(segments.first(), Some(Segment::Field(f)) if FIELDS.contains(&f.as_str()))
+        && matches!(segments.first(), Some(Segment::Field(f)) if PARTS.contains(&f.as_str()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1201,11 +1287,13 @@ fn refuse(missing: &mut Vec<Missing>, part: &str, reason: String) {
 /// The step `part` is in, in the editor's order.
 fn step(part: &str) -> u8 {
     match part.split(['.', '[']).next().unwrap_or_default() {
-        "subject" | "trigger" | "time_zone" => 0,
         "facts" | "condition" => 1,
         "ask" => 2,
         "actions" => 3,
-        _ => 4,
+        "guards" => 4,
+        // `subject`, `trigger`, `time_zone`, and what is no part of a rule,
+        // as the package's `stepOf` places them.
+        _ => 0,
     }
 }
 
@@ -1771,10 +1859,9 @@ mod tests {
             "unresolved": [{"part": "actions[1].then[0].audience", "question": "Who?"}],
         }));
         assert_eq!(definition.actions.len(), 1);
-        assert_eq!(
-            missing[0].detail,
-            "what the AI wrote here is not an action a rule holds"
-        );
+        assert!(missing[0]
+            .detail
+            .starts_with("what the AI wrote here is not an action a rule holds: at `after`: `4000d` is no interval"));
         assert_eq!(
             parts(&missing),
             [
@@ -1783,6 +1870,94 @@ mod tests {
             ]
         );
         assert_eq!(missing[1].detail, "Who?");
+    }
+
+    #[test]
+    fn a_key_no_rule_has_is_taken_out_and_said() {
+        let notify = json!({"do": "notify", "audience": "sales", "title": "x", "body": "y"});
+        let mut odd = notify.clone();
+        odd["colour"] = "red".into();
+        let (definition, missing) = settled(json!({
+            "definition": {
+                "subject": "orders",
+                "trigger": {"on": "manual"},
+                "facts": [{"name": "late", "formula": {"aggregate": {
+                    "function": "count", "list": "lines_by_order", "widow": "30d"
+                }}}],
+                "ask": {"question": "?", "facts": [], "fields": [], "threshold": 0.5, "why": "x"},
+                "guards": {"cooldown": "1d", "max_per_day": 3},
+                "actions": [notify, odd],
+                "priority": "high",
+                "actions[0]": {},
+            },
+            "unresolved": [
+                {"part": "actions[0].audience", "question": "Who?", "colour": "red"},
+            ],
+            "notes": "none",
+        }));
+        assert_eq!(
+            definition.actions,
+            [serde_json::from_value(notify).unwrap()]
+        );
+        assert!(definition.facts.is_empty() && definition.ask.is_none());
+        assert_eq!(
+            definition.guards,
+            Guards::default().cooldown(super::super::Interval::days(1))
+        );
+        assert_eq!(
+            parts(&missing),
+            [
+                ("", MissingKind::Refused),
+                ("priority", MissingKind::Refused),
+                ("facts", MissingKind::Refused),
+                ("ask", MissingKind::Refused),
+                ("actions", MissingKind::Refused),
+                ("actions[0].audience", MissingKind::Refused),
+                ("guards.max_per_day", MissingKind::Refused),
+            ]
+        );
+        let detail = |part: &str| &missing.iter().find(|m| m.part == part).unwrap().detail;
+        assert!(detail("facts").contains("at `formula.aggregate.widow`: unknown field `widow`"));
+        assert!(detail("ask").contains("at `why`: unknown field `why`"));
+        assert!(detail("actions").contains("at `colour`: unknown field `colour`"));
+        assert!(detail("guards.max_per_day").contains("unknown field `max_per_day`"));
+        assert!(detail("priority").contains("no part of a rule"));
+        assert!(detail("").contains("`notes`, `actions[0]`"));
+        assert!(
+            detail("actions[0].audience").contains("beside `colour`")
+                && detail("actions[0].audience").ends_with("Who?")
+        );
+    }
+
+    #[test]
+    fn a_stray_key_is_said_when_the_checks_take_out_a_part() {
+        let (_, missing) = settled(json!({
+            "definition": {
+                "subject": "orders",
+                "trigger": {"on": "manual"},
+                "facts": [{"name": "made_up", "formula": {"aggregate": {
+                    "function": "count", "list": "purchases"
+                }}}],
+                "actions": [{"do": "notify", "audience": "sales", "title": "x", "body": "-"}],
+                "actions[0]": {},
+            },
+            "unresolved": [],
+            "notes": "a stray",
+        }));
+        assert_eq!(
+            parts(&missing),
+            [("", MissingKind::Refused), ("facts", MissingKind::Refused)]
+        );
+        assert!(missing[0].detail.contains("`notes`, `actions[0]`"));
+
+        let mut answer = json!({"definition": {"subject": "orders", "actions": []}});
+        for i in 0..10 {
+            answer[format!("k{i}")] = json!(i);
+        }
+        let (_, missing) = settled(answer);
+        let said = &missing.iter().find(|m| m.part.is_empty()).unwrap().detail;
+        assert!(said.contains("`k7`, 2 more,"), "{said}");
+        assert!(!said.contains("`k8`"), "{said}");
     }
 
     #[test]

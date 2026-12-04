@@ -61,6 +61,7 @@ impl fmt::Display for Function {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
 pub struct Aggregation {
     /// What it makes of the rows.
     function: Function,
@@ -194,7 +195,8 @@ impl Aggregation {
 /// let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
 /// # let _ = ratio;
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Read through `FormulaShape`, which holds how its JSON reads.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -256,6 +258,37 @@ impl Formula {
                 r.collect(found);
             }
         }
+    }
+}
+
+/// [`Formula`], as its JSON is read.
+#[derive(Deserialize)]
+#[serde(remote = "Formula", rename_all = "snake_case")]
+enum FormulaShape {
+    Aggregate(Aggregation),
+    Number(f64),
+    Add(Box<Formula>, Box<Formula>),
+    Subtract(Box<Formula>, Box<Formula>),
+    Multiply(Box<Formula>, Box<Formula>),
+    Divide(Box<Formula>, Box<Formula>),
+}
+
+impl<'de> Deserialize<'de> for Formula {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Shape(#[serde(with = "FormulaShape")] Formula);
+        crate::strict::externally_tagged(
+            deserializer,
+            &[
+                "aggregate",
+                "number",
+                "add",
+                "subtract",
+                "multiply",
+                "divide",
+            ],
+            |json| serde_path_to_error::deserialize(json).map(|Shape(f)| f),
+        )
     }
 }
 
