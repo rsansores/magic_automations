@@ -31,6 +31,11 @@ export function useSpeech(speech: Speech, catalogue?: MaybeRefOrGetter<Catalogue
   const t: Translate = (key, params) => translate.value(key, params)
   const names = computed(() => namesOf(toValue(catalogue), toValue(speech.names) ?? {}))
   /** What the sentence functions of the core take. */
-  const say = computed<Say>(() => ({ t, locale: locale.value, names: names.value }))
+  const say = computed<Say>(() => ({
+    t,
+    locale: locale.value,
+    names: names.value,
+    listing: toValue(catalogue)?.facts,
+  }))
   return { t, locale, names, say }
 }

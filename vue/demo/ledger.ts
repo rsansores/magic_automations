@@ -4,14 +4,19 @@
 // application's tables. The condition is read with the package's own
 // `readCondition`, so the demo tests exactly what the editor wrote.
 import {
+  arithmeticOf,
   parseInterval,
   parseSchedule,
+  parseWindow,
   readCondition,
   secondsOf,
+  sidesOf,
+  type Aggregation,
   type Backtest,
   type Clause,
   type Definition,
   type Firing,
+  type Formula,
   type Literal,
 } from '../src/index.js'
 
@@ -123,7 +128,7 @@ function ledger(): { customers: Customer[]; invoices: Invoice[] } {
   return { customers, invoices }
 }
 
-const { invoices } = ledger()
+const { customers, invoices } = ledger()
 const byCustomer = new Map<Customer, Invoice[]>()
 for (const inv of invoices) byCustomer.set(inv.customer, [...(byCustomer.get(inv.customer) ?? []), inv])
 
@@ -211,8 +216,135 @@ function holds(clause: Clause, facts: Record<string, Literal | null>, at: number
   }
 }
 
-// The facts a firing shows.
+/** A customer's facts as they were at `at`. */
+function customerFactsAt(customer: Customer, at: number): Record<string, Literal | null> {
+  const owed = (byCustomer.get(customer) ?? []).filter(
+    (inv) => inv.issued <= at && (inv.paid == null || inv.paid > at),
+  )
+  return {
+    id: customer.id,
+    name: customer.name,
+    email: customer.email,
+    phone: customer.phone,
+    account_manager: customer.account_manager,
+    last_message: customer.last_message,
+    balance: Math.round(owed.reduce((sum, inv) => sum + inv.total, 0) * 100) / 100,
+  }
+}
+
+/** A payment's facts: an invoice paid is paid at once, in full. */
+function paymentFacts(invoice: Invoice, at: number): Record<string, Literal | null> {
+  const facts = factsAt(invoice, at)
+  return {
+    id: invoice.id,
+    amount: invoice.total,
+    received_at: new Date(invoice.paid!).toISOString(),
+    invoice_id: invoice.id,
+    ...Object.fromEntries(Object.entries(facts).map(([path, value]) => [`invoice.${path}`, value])),
+  }
+}
+
+/** The rows of `list` from a row of `subject`, as they were at `at`, each
+ * by its facts: the lists of the demo's catalogue. */
+function listRows(subject: string, row: Invoice | Customer, list: string, at: number) {
+  const invoice = subject === 'invoices' ? (row as Invoice) : null
+  const customer = invoice ? invoice.customer : (row as Customer)
+  const theirs = () =>
+    (byCustomer.get(customer) ?? []).filter((inv) => inv.issued <= at).map((inv) => factsAt(inv, at))
+  if (list === 'invoices_by_customer' && !invoice) return theirs()
+  if (list === 'customer.invoices_by_customer' && invoice) return theirs()
+  const paid = (inv: Invoice) => (inv.paid != null && inv.paid <= at ? [paymentFacts(inv, at)] : [])
+  if (list === 'payments_by_invoice' && invoice) return paid(invoice)
+  if (list === 'invoices_by_customer.payments_by_invoice' && !invoice)
+    return (byCustomer.get(customer) ?? []).flatMap(paid)
+  throw new Error(`This demo has no rows of ${list}.`)
+}
+
+const midnight = (ms: number) => Math.floor(ms / DAY) * DAY
+
+/** Whether a row dated `time` is within `window` of `at`, as the crate's
+ * windows go, in UTC. */
+function within(window: string, time: number, at: number): boolean {
+  const length = parseWindow(window)
+  if (!length || Number.isNaN(time) || time > at) return false
+  const today = midnight(at)
+  switch (length.unit) {
+    case 'h':
+      return time >= at - length.n * 3_600_000
+    case 'd':
+      return time >= today - length.n * DAY
+    case 'sw':
+      return (
+        time >= today - 7 * length.n * DAY &&
+        time < today &&
+        new Date(time).getUTCDay() === new Date(at).getUTCDay()
+      )
+  }
+}
+
+/** An aggregation of the rows of its list, from a row of `subject`, at `at`. */
+function aggregate(a: Aggregation, subject: string, row: Invoice | Customer, at: number): Literal | null {
+  const clauses = a.filter ? readCondition(a.filter) : []
+  if (clauses == null) throw new Error('This demo tests only filters the editor draws as clauses.')
+  const timeOf = (facts: Record<string, Literal | null>) => (a.time ? Date.parse(String(facts[a.time])) : NaN)
+  const rows = listRows(subject, row, a.list, at).filter(
+    (facts) =>
+      clauses.every((c) => holds(c, facts, at)) && (a.window == null || within(a.window, timeOf(facts), at)),
+  )
+  const values = rows.map((facts) => (a.field ? facts[a.field] : null)).filter((v): v is Literal => v != null)
+  const numbers = values.map(Number)
+  switch (a.function) {
+    case 'count':
+      return rows.length
+    case 'sum':
+      return numbers.reduce((x, y) => x + y, 0)
+    case 'avg':
+      return numbers.length > 0 ? numbers.reduce((x, y) => x + y, 0) / numbers.length : null
+    case 'min':
+      return values.length > 0 ? values.reduce((x, y) => (y < x ? y : x)) : null
+    case 'max':
+      return values.length > 0 ? values.reduce((x, y) => (y > x ? y : x)) : null
+    case 'last': {
+      const latest = [...rows].sort((x, y) => timeOf(y) - timeOf(x))[0]
+      return latest && a.field ? (latest[a.field] ?? null) : null
+    }
+  }
+}
+
+/** A calculated fact's value, as the crate computes it: null when a term
+ * has none, or a division is by zero. */
+function evaluate(formula: Formula, subject: string, row: Invoice | Customer, at: number): Literal | null {
+  if ('aggregate' in formula) return aggregate(formula.aggregate, subject, row, at)
+  if ('number' in formula) return formula.number
+  const [l, r] = sidesOf(formula)!.map((side) => evaluate(side, subject, row, at))
+  if (l == null || r == null) return null
+  const [x, y] = [Number(l), Number(r)]
+  switch (arithmeticOf(formula)) {
+    case 'add':
+      return x + y
+    case 'subtract':
+      return x - y
+    case 'multiply':
+      return x * y
+    default:
+      return y === 0 ? null : x / y
+  }
+}
+
+/** The rule's own calculated facts of a row, at `at`. */
+function ownFacts(
+  definition: Definition,
+  row: Invoice | Customer,
+  at: number,
+): Record<string, Literal | null> {
+  return Object.fromEntries(
+    (definition.facts ?? []).map((f) => [f.name, evaluate(f.formula, definition.subject, row, at)]),
+  )
+}
+
+// The facts a firing shows, by subject.
 const SHOWN = ['number', 'customer.name', 'days_overdue', 'balance', 'customer.balance']
+const SHOWN_CUSTOMER = ['name', 'account_manager', 'balance']
 
 /** The facts of invoice `id` at `at`, as a run's log would show them. */
 export function invoiceFacts(id: number, at: number): Record<string, Literal | null> {
@@ -259,7 +391,9 @@ function ticks(schedule: string, zone: string, days: number): number[] {
  * active: as the crate's `Backtest` serializes it. Like `Engine::backtest`,
  * a rule run only when asked fires for nothing, and the limits apply: a
  * cooldown per invoice, and the most per hour and per run, the rows they
- * hold back firing at the next sweep. Only invoices have a past here. */
+ * hold back firing at the next sweep. Invoices and customers have a past
+ * here, and a rule's own calculated facts are computed over it as the crate
+ * computes them, in UTC. */
 export function backtest(definition: Definition, days: number, rule = 0, version = 1): Backtest {
   const done = (moments: number, firings: Firing[]): Backtest => ({
     rule,
@@ -270,65 +404,83 @@ export function backtest(definition: Definition, days: number, rule = 0, version
     as_of: true,
   })
   const trigger = definition.trigger
-  if (trigger.on === 'manual' || definition.subject !== 'invoices') return done(0, [])
+  const subject = definition.subject
+  if (trigger.on === 'manual' || (subject !== 'invoices' && subject !== 'customers')) return done(0, [])
   const clauses = readCondition(definition.condition)
   if (clauses == null) throw new Error('This demo tests only conditions the editor draws as clauses.')
   const { cooldown, max_per_hour, max_per_run } = definition.guards
   const length = cooldown ? parseInterval(cooldown) : null
   const wait = length ? secondsOf(length) * 1000 : 0
-  const check = (inv: Invoice, at: number) => {
-    const facts = factsAt(inv, at)
-    return { facts, holds: inv.issued <= at && clauses.every((c) => holds(c, facts, at)) }
+  // The rows of the rule's subject: since when each is there, and its facts
+  // then, its own calculated facts among them.
+  const rows: { id: number; since: number; row: Invoice | Customer }[] =
+    subject === 'invoices'
+      ? invoices.map((inv) => ({ id: inv.id, since: inv.issued, row: inv }))
+      : customers.map((c) => ({ id: c.id, since: -Infinity, row: c }))
+  const shown = [
+    ...(subject === 'invoices' ? SHOWN : SHOWN_CUSTOMER),
+    ...(definition.facts ?? []).map((f) => f.name),
+  ]
+  const check = (r: (typeof rows)[number], at: number) => {
+    const facts = {
+      ...(subject === 'invoices' ? factsAt(r.row as Invoice, at) : customerFactsAt(r.row as Customer, at)),
+      ...ownFacts(definition, r.row, at),
+    }
+    return { facts, holds: r.since <= at && clauses.every((c) => holds(c, facts, at)) }
   }
   const firings: Firing[] = []
   const times: number[] = []
   const last = new Map<number, number>()
-  const cooling = (inv: Invoice, at: number) => at - (last.get(inv.id) ?? -Infinity) < wait
+  const cooling = (r: (typeof rows)[number], at: number) => at - (last.get(r.id) ?? -Infinity) < wait
   const full = (at: number, inRun: number) =>
     (max_per_run != null && inRun >= max_per_run) ||
     (max_per_hour != null && times.filter((t) => t > at - 3_600_000).length >= max_per_hour)
-  const fire = (inv: Invoice, at: number, facts: Record<string, Literal | null>) => {
-    last.set(inv.id, at)
+  const fire = (r: (typeof rows)[number], at: number, facts: Record<string, Literal | null>) => {
+    last.set(r.id, at)
     times.push(at)
     firings.push({
       at: new Date(at).toISOString(),
-      key: [inv.id],
-      facts: Object.fromEntries(SHOWN.map((path) => [path, facts[path]])),
+      key: [r.id],
+      facts: Object.fromEntries(shown.map((path) => [path, facts[path]])),
     })
   }
   if (trigger.on === 'event') {
     // Each event of its types in the period, about the invoice it names.
+    if (subject !== 'invoices') return done(0, [])
     const from = NOW - days * DAY
-    const events = invoices
-      .flatMap((inv) => [
-        ...(trigger.types.includes('invoice.sent.v1') ? [{ inv, at: inv.issued }] : []),
-        ...(trigger.types.includes('invoice.paid.v1') && inv.paid != null ? [{ inv, at: inv.paid }] : []),
-      ])
+    const events = rows
+      .flatMap((r) => {
+        const inv = r.row as Invoice
+        return [
+          ...(trigger.types.includes('invoice.sent.v1') ? [{ r, at: inv.issued }] : []),
+          ...(trigger.types.includes('invoice.paid.v1') && inv.paid != null ? [{ r, at: inv.paid }] : []),
+        ]
+      })
       .filter((e) => e.at > from && e.at <= NOW)
       .sort((a, b) => a.at - b.at)
-    for (const { inv, at } of events) {
-      const { facts, holds: yes } = check(inv, at)
-      if (yes && !cooling(inv, at) && !full(at, 0)) fire(inv, at, facts)
+    for (const { r, at } of events) {
+      const { facts, holds: yes } = check(r, at)
+      if (yes && !cooling(r, at) && !full(at, 0)) fire(r, at, facts)
     }
     return done(events.length, firings)
   }
   // A sweep fires for a row when the condition becomes true of it.
   const sweeps = ticks(trigger.schedule, definition.time_zone, days)
   const was = new Map<number, boolean>()
-  for (const inv of invoices) was.set(inv.id, check(inv, (sweeps[0] ?? NOW) - DAY).holds)
+  for (const r of rows) was.set(r.id, check(r, (sweeps[0] ?? NOW) - DAY).holds)
   for (const at of sweeps) {
     let inRun = 0
-    for (const inv of invoices) {
-      const { facts, holds: yes } = check(inv, at)
-      if (yes && !was.get(inv.id)) {
+    for (const r of rows) {
+      const { facts, holds: yes } = check(r, at)
+      if (yes && !was.get(r.id)) {
         // Held back by a limit: it is still to fire, at the next sweep.
         if (full(at, inRun)) continue
-        if (!cooling(inv, at)) {
-          fire(inv, at, facts)
+        if (!cooling(r, at)) {
+          fire(r, at, facts)
           inRun++
         }
       }
-      was.set(inv.id, yes)
+      was.set(r.id, yes)
     }
   }
   return done(sweeps.length, firings)

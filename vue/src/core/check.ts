@@ -8,7 +8,24 @@
 import type { Action, Definition, Interval } from './contract/types.js'
 import { factAt, subjectOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
+import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
 import { parseInterval, parseSchedule, parseTimeOfDay } from './durations.js'
+import {
+  MOST_FACTS,
+  MOST_TERMS,
+  NAME,
+  isFactName,
+  isTime,
+  nameTaken,
+  parseWindow,
+  rowField,
+  sidesOf,
+  termPart,
+  termsOf,
+  valueTypeOf,
+  walkList,
+  withRuleFacts,
+} from './formula.js'
 import { holdsThen, placeholdersAt, placeholdersIn, thenOf } from './rule.js'
 
 /** Something wrong with a part of the draft. `code` is a message key
@@ -25,8 +42,6 @@ export const MOST_ACTIONS = 64
 export const DEEPEST = 4
 /** The longest text, in characters. */
 export const LONGEST_TEXT = 10_000
-
-const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** The texts of an action, by the field the crate names them by. */
 function texts(action: Action): [string, string][] {
@@ -80,10 +95,22 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
   const add = (part: string, code: string, params?: Problem['params']) => {
     if (!problems.some((p) => p.part === part)) problems.push({ part, code, ...(params ? { params } : {}) })
   }
-  const listing = catalogue.facts
-  const subject = subjectOf(listing, definition.subject)
+  const subject = subjectOf(catalogue.facts, definition.subject)
   if (!subject) add('subject', 'unknown_subject', { subject: definition.subject })
   else if (subject.key == null) add('subject', 'unkeyed_subject', { subject: definition.subject })
+  // The rule's own facts that check are facts of its subject, as any other.
+  const own = definition.facts ?? []
+  const checks: boolean[] = []
+  if (subject && own.length > MOST_FACTS) add('facts', 'too_many_facts', { most: MOST_FACTS })
+  if (subject)
+    own.slice(0, MOST_FACTS).forEach((fact, i) => {
+      const taken = (name: string) =>
+        nameTaken(catalogue.facts, { ...definition, facts: own.filter((_, j) => j < i && checks[j]) }, name)
+      const wrong = factProblem(catalogue.facts, definition.subject, fact, taken)
+      checks.push(wrong === null)
+      if (wrong) add(`facts[${i}]${wrong.at}`, wrong.code, wrong.params)
+    })
+  const listing = withRuleFacts(catalogue.facts, definition, (i) => checks[i] === true)
   const known = (path: string) => !subject || factAt(listing, definition.subject, path) !== undefined
   const interval = (part: string, value: Interval) => {
     if (!parseInterval(value)) add(part, 'interval', { value })
@@ -205,4 +232,87 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
     if (from == null || to == null || from === to) add('guards.quiet_hours', 'quiet_hours')
   }
   return problems
+}
+
+/** Something wrong with a part of a calculated fact: the part under the
+ * fact (`.name`, `.formula.aggregate.list`), a message's code, and what it
+ * says. */
+interface FactProblem {
+  at: string
+  code: string
+  params?: Problem['params']
+}
+
+/** What the crate refuses first of `fact`, a fact of a rule about
+ * `subject`, as far as the catalogue says; `taken` says whether a name is
+ * another's. A filter is checked as far as it reads as clauses. */
+function factProblem(
+  listing: Listing,
+  subject: string,
+  fact: CalculatedFact,
+  taken: (name: string) => boolean,
+): FactProblem | null {
+  const terms = termsOf(fact.formula)
+  if (terms.length > MOST_TERMS)
+    return { at: '.formula', code: 'too_many_terms', params: { most: MOST_TERMS } }
+  const texts = terms.flatMap(({ term }) =>
+    'aggregate' in term
+      ? [term.aggregate.list, term.aggregate.field, term.aggregate.filter, term.aggregate.time]
+      : [],
+  )
+  if (texts.some((t) => t != null && [...t].length > LONGEST_TEXT))
+    return { at: '.formula', code: 'too_long', params: { most: LONGEST_TEXT } }
+  if (!isFactName(fact.name)) return { at: '.name', code: 'fact_name', params: { name: fact.name } }
+  if (taken(fact.name)) return { at: '.name', code: 'fact_name_taken', params: { name: fact.name } }
+
+  const aggregation = (a: Aggregation): FactProblem | null => {
+    const walked = walkList(listing, subject, a.list)
+    if (typeof walked === 'string') return { at: '.list', code: walked, params: { list: a.list } }
+    const field = (path: string) => rowField(listing, subject, a.list, path)
+    if (a.function === 'count') {
+      if (a.field != null) return { at: '.field', code: 'count_field' }
+    } else {
+      if (a.field == null) return { at: '.field', code: 'missing_field' }
+      const ty = field(a.field)?.valueType
+      if (ty == null) return { at: '.field', code: 'unknown_field', params: { field: a.field } }
+      if ((a.function === 'sum' || a.function === 'avg') && ty !== 'int' && ty !== 'double')
+        return { at: '.field', code: 'field_type', params: { field: a.field } }
+    }
+    if (a.window != null && !parseWindow(a.window))
+      return { at: '.window', code: 'window', params: { window: a.window } }
+    if (a.time != null) {
+      const time = field(a.time)
+      if (time?.valueType == null) return { at: '.time', code: 'unknown_field', params: { field: a.time } }
+      if (!isTime(time)) return { at: '.time', code: 'time_type', params: { field: a.time } }
+    } else if (a.window != null || a.function === 'last') return { at: '.time', code: 'missing_time' }
+    if (a.filter != null) {
+      if (a.filter.trim() === '') return { at: '.filter', code: 'empty' }
+      for (const clause of readCondition(a.filter) ?? []) {
+        const of = field(clause.fact)
+        if (!of) return { at: '.filter', code: 'unknown_fact', params: { fact: clause.fact } }
+        if (clauseProblem(clause, of.valueType))
+          return { at: '.filter', code: 'clause_value', params: { fact: clause.fact } }
+      }
+    }
+    return null
+  }
+
+  const walk = (formula: Formula, path: (0 | 1)[]): FactProblem | null => {
+    const at = termPart(fact.formula, path)
+    if ('number' in formula) return Number.isFinite(formula.number) ? null : { at, code: 'number' }
+    if ('aggregate' in formula) {
+      const wrong = aggregation(formula.aggregate)
+      return wrong ? { ...wrong, at: `${at}${wrong.at}` } : null
+    }
+    for (const [i, side] of (sidesOf(formula) ?? []).entries()) {
+      const here = [...path, i as 0 | 1]
+      const wrong = walk(side, here)
+      if (wrong) return wrong
+      const ty = valueTypeOf(listing, subject, side)
+      if ('aggregate' in side && ty !== 'int' && ty !== 'double')
+        return { at: termPart(fact.formula, here), code: 'not_a_number' }
+    }
+    return null
+  }
+  return walk(fact.formula, [])
 }

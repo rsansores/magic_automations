@@ -1,10 +1,11 @@
 use crate::Window;
+use serde::{Deserialize, Serialize};
 use std::{fmt, ops};
 
 /// What an [`Aggregation`] makes of the rows of its list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AggregateFunction"))]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Function {
     /// How many rows: an `int`, 0 for none.
@@ -58,30 +59,27 @@ impl fmt::Display for Function {
 /// let latest = Aggregation::last("orders_by_customer", "total").by("placed_at");
 /// # let _ = (paid, spent, latest);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Aggregation {
+    /// What it makes of the rows.
     function: Function,
+    /// The relation path, from the subject, to the rows it aggregates.
     list: String,
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    /// The fact path, from a row of the list, of what it aggregates; none
+    /// for a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     field: Option<String>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    /// A CEL condition about a row of the list, which the rows it keeps
+    /// hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     filter: Option<String>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    /// How far back it looks, by the time of a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<Window>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    /// The fact path, from a row of the list, of the time the window and
+    /// `last` go by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     time: Option<String>,
 }
 
@@ -196,9 +194,9 @@ impl Aggregation {
 /// let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
 /// # let _ = ratio;
 /// ```
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Formula {
     /// An aggregation's value.
@@ -216,6 +214,29 @@ pub enum Formula {
 }
 
 impl Formula {
+    /// Its operator, as its JSON names it (`add`, `subtract`, `multiply`,
+    /// `divide`); none for an aggregation or a number.
+    pub(crate) fn operator(&self) -> Option<&'static str> {
+        match self {
+            Formula::Add(..) => Some("add"),
+            Formula::Subtract(..) => Some("subtract"),
+            Formula::Multiply(..) => Some("multiply"),
+            Formula::Divide(..) => Some("divide"),
+            Formula::Aggregate(_) | Formula::Number(_) => None,
+        }
+    }
+
+    /// How many aggregations and numbers it is made of.
+    pub(crate) fn terms(&self) -> usize {
+        match self {
+            Formula::Aggregate(_) | Formula::Number(_) => 1,
+            Formula::Add(l, r)
+            | Formula::Subtract(l, r)
+            | Formula::Multiply(l, r)
+            | Formula::Divide(l, r) => l.terms() + r.terms(),
+        }
+    }
+
     /// The aggregations it is made of, in order.
     pub fn aggregations(&self) -> Vec<&Aggregation> {
         let mut found = Vec::new();
@@ -297,7 +318,6 @@ mod tests {
         assert_eq!(Function::Avg.to_string(), "avg");
     }
 
-    #[cfg(feature = "serde")]
     #[test]
     fn a_formula_is_stored_as_data() {
         let f = Formula::from(

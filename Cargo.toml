@@ -16,9 +16,9 @@ documentation = "https://docs.rs/magic_automations"
 exclude = [".github/", "docs/", "scripts/", "deny.toml", "vue/"]
 
 [features]
-# `Serialize` and `Deserialize` for what is stored as data: formulas,
-# aggregations, windows, and the values a query reads. A rule is always
-# stored as data, whatever the features.
+# `Serialize` and `Deserialize` for the values a query reads. A rule, and
+# the formulas, aggregations and windows of calculated facts, are stored as
+# data whatever the features.
 serde = []
 # The engine's trigger on events in NATS JetStream: a durable consumer of a
 # stream of its own, sourced from the events' stream.

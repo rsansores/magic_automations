@@ -79,7 +79,8 @@ function run(days: number): Promise<Backtest> {
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const shown = (path: string, value: unknown) =>
   typeof value === 'number' && /balance|total/.test(path) ? money.format(value) : String(value)
-// The host's words over the package's: its events read as "an invoice is paid".
+// The host's words over the package's: its events read as "an invoice is paid",
+// and a backtest counts invoices, or customers.
 const messages: Messages = {
   en: {
     'sentence.when.event': 'When {events}',
@@ -88,6 +89,15 @@ const messages: Messages = {
     'backtest.row': 'Invoice',
   },
 }
+const customerMessages: Messages = {
+  en: {
+    ...messages.en,
+    'backtest.rows': { one: 'customer', other: 'different customers' },
+    'backtest.row': 'Customer',
+  },
+}
+const wordsFor = (definition: Definition | null) =>
+  definition?.subject === 'customers' ? customerMessages : messages
 // A new rule, described in words: the stand-in for the AI answers after a
 // moment, as a server would.
 const fresh = ref<Definition>(emptyDefinition('invoices'))
@@ -197,7 +207,7 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
                 v-if="editor.ready.value"
                 :definition="fresh"
                 :run="runFresh"
-                :messages="messages"
+                :messages="wordsFor(fresh)"
               />
             </div>
           </template>
@@ -238,10 +248,13 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
           <template #aside="{ editor }">
             <div class="demo-aside">
               <RuleSentence :sentence="editor.sentence.value" :title="editor.t('sentence.title')" />
-              <BacktestPanel :definition="draft" :run="run" :messages="messages">
+              <BacktestPanel :definition="draft" :run="run" :messages="wordsFor(draft)">
                 <template #row="{ row }">
-                  <span class="demo-invoice">{{ row.facts.number }}</span>
-                  <span class="demo-muted">{{ row.facts['customer.name'] }}</span>
+                  <template v-if="row.facts.number != null">
+                    <span class="demo-invoice">{{ row.facts.number }}</span>
+                    <span class="demo-muted">{{ row.facts['customer.name'] }}</span>
+                  </template>
+                  <span v-else class="demo-invoice">{{ row.facts.name }}</span>
                 </template>
               </BacktestPanel>
             </div>

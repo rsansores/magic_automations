@@ -38,17 +38,45 @@ import {
 import { problemsOf, type Problem } from '../core/check.js'
 import type {
   Action,
+  AggregateFunction,
+  Aggregation,
   AiCondition,
+  CalculatedFact,
   Content,
   Definition,
   Drafted,
   EventKey,
   Guards,
   Invalid,
+  Formula,
   Missing,
+  TimeWindow,
   Trigger,
 } from '../core/contract/types.js'
 import { gapsLeft } from '../core/describe.js'
+import {
+  arithmetic,
+  factParts,
+  fieldsFor,
+  freeName,
+  listsOf,
+  newAggregation,
+  renameFact as renamed,
+  replaceTerm,
+  rowField,
+  rowFieldsOf,
+  sidesOf,
+  termAt,
+  termPart,
+  timesOf,
+  walkList,
+  withFunction,
+  withList,
+  withRuleFacts,
+  withWindow,
+  type Arithmetic,
+  type TermPath,
+} from '../core/formula.js'
 import { parseSchedule, parseTimeOfDay, scheduleOf, type Unit } from '../core/durations.js'
 import {
   STEPS,
@@ -126,6 +154,17 @@ export function useRuleEditor(options: RuleEditorOptions) {
     rechecksChanged.value++
   }
   onScopeDispose(forgetRechecks)
+  /** The filters of the calculated facts' aggregations, each by the fact's
+   * index and the term's path; forgotten when the facts change shape. */
+  let filters = new Map<string, { scope: EffectScope; editor: ConditionEditor }>()
+  /** Counts `filters` changing: what reads it is told so. */
+  const filtersChanged = ref(0)
+  const forgetFilters = () => {
+    for (const { scope } of filters.values()) scope.stop()
+    filters = new Map()
+    filtersChanged.value++
+  }
+  onScopeDispose(forgetFilters)
   // A host that hands back what `draft` says — a v-model — starts nothing
   // over.
   /** A draft the AI made, and the gaps it left. */
@@ -135,6 +174,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     (definition) => {
       if (sameDefinition(definition, draft.value)) return
       forgetRechecks()
+      forgetFilters()
       drafted.value = null
       draft.value = clone(definition)
     },
@@ -146,6 +186,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The draft starts over: from what is saved, or from `definition`. */
   const reset = (definition?: Definition) => {
     forgetRechecks()
+    forgetFilters()
     drafted.value = null
     draft.value = clone(definition ?? saved.value)
   }
@@ -167,12 +208,15 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const subjects = computed(() => ruleSubjects(listing.value))
   const subject = computed(() => subjectOf(listing.value, draft.value.subject))
   const setSubject = (name: string) => change({ subject: name })
+  /** The facts, the rule's own calculated facts among its subject's. */
+  const ruleListing = computed(() => withRuleFacts(listing.value, draft.value))
+  const depth = () => toValue(options.depth) ?? 2
   /** The facts a condition, a question or a text can name. */
   const facts = computed<FactOption[]>(() =>
-    factsOf(listing.value, draft.value.subject, { depth: toValue(options.depth) ?? 2 }),
+    factsOf(ruleListing.value, draft.value.subject, { depth: depth() }),
   )
   /** The fact a path reaches, however far. */
-  const factOf = (path: string) => factAt(listing.value, draft.value.subject, path)
+  const factOf = (path: string) => factAt(ruleListing.value, draft.value.subject, path)
 
   const trigger = computed(() => draft.value.trigger)
   const setTrigger = (kind: TriggerKind) => {
@@ -234,6 +278,175 @@ export function useRuleEditor(options: RuleEditorOptions) {
     factOf,
     timeZone: () => draft.value.time_zone,
   })
+
+  // ------------------------------------------------------------ calculated facts
+  /** The rule's own calculated facts. */
+  const ownFacts = computed<CalculatedFact[]>(() => draft.value.facts ?? [])
+  const setOwnFacts = (list: CalculatedFact[]) => {
+    const next: Definition = { ...draft.value, facts: list }
+    if (list.length === 0) delete next.facts
+    draft.value = next
+  }
+  /** The lists a calculated fact can aggregate. */
+  const lists = computed(() => listsOf(listing.value, draft.value.subject, { depth: depth() }))
+  /** Adds a calculated fact, a count of the first list, named apart. */
+  const addFact = () => {
+    forgetFilters()
+    setOwnFacts([
+      ...ownFacts.value,
+      {
+        name: freeName(listing.value, draft.value),
+        formula: newAggregation(listing.value, draft.value.subject),
+      },
+    ])
+  }
+  const removeFact = (index: number) => {
+    forgetFilters()
+    setOwnFacts(ownFacts.value.filter((_, i) => i !== index))
+  }
+  /** Names a calculated fact, as typed: what names it is left as it is. */
+  const setFactName = (index: number, name: string) =>
+    (draft.value = renamed(listing.value, draft.value, index, name, name))
+  /** Renames a calculated fact, and what names it `from` (its name by
+   * default) with it: a field calls it once the name is typed, with the
+   * name it started from. */
+  const renameFact = (index: number, name: string, from?: string) =>
+    (draft.value = renamed(listing.value, draft.value, index, name, from))
+  /** The term at `path` of the `index`th calculated fact's formula. */
+  const term = (index: number, path: TermPath): Formula | undefined => {
+    const fact = ownFacts.value[index]
+    return fact && termAt(fact.formula, path)
+  }
+  const setTerm = (index: number, path: TermPath, next: Formula) =>
+    setOwnFacts(
+      ownFacts.value.map((f, i) => (i === index ? { ...f, formula: replaceTerm(f.formula, path, next) } : f)),
+    )
+  /** The aggregation at `path`, changed by `change`. */
+  const changeAggregation = (index: number, path: TermPath, change: (a: Aggregation) => Aggregation) => {
+    const now = term(index, path)
+    if (now && 'aggregate' in now) setTerm(index, path, { aggregate: change(now.aggregate) })
+  }
+  const subjectName = () => draft.value.subject
+  /** What it makes of the rows: a field it does not take gives way to one
+   * it does. */
+  const setFunction = (index: number, path: TermPath, fn: AggregateFunction) =>
+    changeAggregation(index, path, (a) => withFunction(listing.value, subjectName(), a, fn))
+  /** Which rows: what named a row of the old list starts over. */
+  const setList = (index: number, path: TermPath, list: string) => {
+    filters.get(filterKey(index, path))?.scope.stop()
+    filters.delete(filterKey(index, path))
+    filtersChanged.value++
+    changeAggregation(index, path, (a) => withList(listing.value, subjectName(), a, list))
+  }
+  const setField = (index: number, path: TermPath, field: string) =>
+    changeAggregation(index, path, (a) => ({ ...a, field }))
+  const setTime = (index: number, path: TermPath, time: string) =>
+    changeAggregation(index, path, (a) => ({ ...a, time }))
+  /** Within a window, or over all time for none. */
+  const setWindow = (index: number, path: TermPath, window: TimeWindow | null) =>
+    changeAggregation(index, path, (a) => withWindow(listing.value, subjectName(), a, window))
+  /** The term is related rows, or a number. */
+  const setTermKind = (index: number, path: TermPath, kind: 'aggregate' | 'number') => {
+    const now = term(index, path)
+    if (!now || kind in now) return
+    forgetFilters()
+    setTerm(index, path, kind === 'number' ? { number: 1 } : newAggregation(listing.value, subjectName()))
+  }
+  /** A number, as typed: one that does not read is named a problem. */
+  const setNumber = (index: number, path: TermPath, raw: string) =>
+    setTerm(index, path, { number: raw.trim() === '' ? Number.NaN : Number(raw) })
+  /** The term at `path`, `op` a new count. */
+  const combine = (index: number, path: TermPath, op: Arithmetic) => {
+    const now = term(index, path)
+    if (!now) return
+    forgetFilters()
+    setTerm(index, path, arithmetic(op, now, newAggregation(listing.value, subjectName())))
+  }
+  /** The arithmetic at `path` made another. */
+  const setArithmetic = (index: number, path: TermPath, op: Arithmetic) => {
+    const sides = sidesOf(term(index, path) ?? { number: 0 })
+    if (sides) setTerm(index, path, arithmetic(op, ...sides))
+  }
+  /** The arithmetic one of whose sides `path` is, replaced by that side. */
+  const keepSide = (index: number, path: TermPath) => {
+    const side = term(index, path)
+    if (!side || path.length === 0) return
+    forgetFilters()
+    setTerm(index, path.slice(0, -1), side)
+  }
+  /** The fields what the aggregation at `path` makes takes. */
+  const fieldsAt = (index: number, path: TermPath) => {
+    const now = term(index, path)
+    return now && 'aggregate' in now
+      ? fieldsFor(listing.value, subjectName(), now.aggregate.list, now.aggregate.function, depth())
+      : []
+  }
+  /** The times the rows of the aggregation at `path` are dated by. */
+  const timesAt = (index: number, path: TermPath) => {
+    const now = term(index, path)
+    return now && 'aggregate' in now ? timesOf(listing.value, subjectName(), now.aggregate.list, depth()) : []
+  }
+  /** The subject of the rows the aggregation at `path` reads; the rule's
+   * when its list leads nowhere. */
+  const elementAt = (index: number, path: TermPath) => {
+    const now = term(index, path)
+    const walked =
+      now && 'aggregate' in now ? walkList(listing.value, subjectName(), now.aggregate.list) : null
+    return walked && typeof walked === 'object' ? walked.element : subjectName()
+  }
+  /** The fields of the rows the aggregation at `path` reads: what its
+   * filter's clauses are about. */
+  const filterFacts = (index: number, path: TermPath) =>
+    rowFieldsOf(listing.value, elementAt(index, path), depth())
+  const filterKey = (index: number, path: TermPath) => `${index}:${path.join('')}`
+  /** The filter of the aggregation at `path`, as clauses about the fields
+   * of its rows. */
+  const filter = (index: number, path: TermPath): ConditionEditor => {
+    void filtersChanged.value
+    const key = filterKey(index, path)
+    let found = filters.get(key)
+    if (!found) {
+      const scope = effectScope(true)
+      const at = [...path]
+      const editor = scope.run(() =>
+        useCondition({
+          condition: () => {
+            const now = term(index, at)
+            return now && 'aggregate' in now ? now.aggregate.filter : null
+          },
+          set: (text) =>
+            changeAggregation(index, at, (a) => {
+              const next = { ...a }
+              if (text == null) delete next.filter
+              else next.filter = text
+              return next
+            }),
+          facts: () => filterFacts(index, at),
+          factOf: (p) => {
+            const now = term(index, at)
+            return now && 'aggregate' in now
+              ? rowField(listing.value, subjectName(), now.aggregate.list, p)
+              : undefined
+          },
+          timeZone: () => draft.value.time_zone,
+        }),
+      )!
+      found = { scope, editor }
+      filters.set(key, found)
+      filtersChanged.value++
+    }
+    return found.editor
+  }
+  /** What is wrong with the `index`th calculated fact that no field of it
+   * shows, said. */
+  const problemsInFact = (index: number): Said[] => {
+    const fact = ownFacts.value[index]
+    const shown = fact ? factParts(fact).map((p) => `facts[${index}]${p}`) : []
+    const here = `facts[${index}]`
+    return said.value.filter(
+      (p) => (p.part === here || p.part.startsWith(`${here}.`)) && !shown.includes(p.part),
+    )
+  }
 
   // ------------------------------------------------------------ ask the AI
   const setAsk = (ask: AiCondition | null) => change({ ask })
@@ -460,6 +673,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
     incomplete('condition', condition)
     void rechecksChanged.value
     for (const r of rechecks) if (hasOwn(r)) incomplete(`${partOf(r.at.value)}.recheck`, r.editor)
+    void filtersChanged.value
+    for (const [key, { editor }] of filters) {
+      const [index, sides] = key.split(':') as [string, string]
+      const fact = ownFacts.value[Number(index)]
+      const path = [...sides].map(Number) as (0 | 1)[]
+      if (fact && termAt(fact.formula, path))
+        incomplete(`facts[${index}]${termPart(fact.formula, path)}.filter`, editor)
+    }
     return found
   })
   /** The server's refusal of the last save: the host clears it as it sees
@@ -522,6 +743,30 @@ export function useRuleEditor(options: RuleEditorOptions) {
     setEvery,
     setTimeZone,
     // only if
+    ownFacts,
+    lists,
+    addFact,
+    removeFact,
+    setFactName,
+    renameFact,
+    term,
+    setTerm,
+    setFunction,
+    setList,
+    setField,
+    setTime,
+    setWindow,
+    setTermKind,
+    setNumber,
+    combine,
+    setArithmetic,
+    keepSide,
+    fieldsAt,
+    timesAt,
+    elementAt,
+    filterFacts,
+    filter,
+    problemsInFact,
     condition,
     // ask the AI
     setAsk,

@@ -32,6 +32,12 @@ subject: string,
  */
 trigger: Trigger, 
 /**
+ * Its own calculated facts: each a fact of the subject, by its name,
+ * for this rule alone — its conditions, its question to the AI and
+ * its texts name it as any other.
+ */
+facts?: Array<CalculatedFact>, 
+/**
  * The deterministic filter: a CEL condition about a row of the
  * subject ([`Facts::check`](crate::Facts::check)). None holds of
  * every row.
@@ -73,6 +79,125 @@ key: EventKey, } | { "on": "sweep",
  * When it sweeps.
  */
 schedule: Schedule, } | { "on": "manual" };
+
+/**
+ * A calculated fact of a rule: a name on the rule's subject, the value of
+ * a formula for each of its rows, checked as
+ * `Facts::define` checks one. It is the rule's
+ * alone: no other rule names it, and the application's facts are
+ * unchanged by it.
+ *
+ * ```
+ * use magic_automations::engine::{CalculatedFact, Definition, Trigger};
+ * use magic_automations::{Aggregation, Window};
+ *
+ * // A customer's invoices sent in the last 30 days and not paid.
+ * let unpaid = Aggregation::count("invoices_by_customer")
+ *     .filter("status == 'sent'")
+ *     .within(Window::Days(30))
+ *     .by("issued_on");
+ * let rule = Definition::new("customers", Trigger::Manual)
+ *     .fact(CalculatedFact::new("unpaid", unpaid.into()))
+ *     .condition("unpaid >= 3");
+ * # let _ = rule;
+ * ```
+ */
+export type CalculatedFact = { 
+/**
+ * Its name, beside the subject's fields: an ASCII letter or `_`, then
+ * letters, digits and `_`, and no word CEL reserves (`in`, `null`…) or
+ * `now`; no field, relation or fact of the subject has it.
+ */
+name: string, 
+/**
+ * What it is.
+ */
+formula: Formula, };
+
+/**
+ * A calculated fact's formula, stored as data: aggregations, numbers, and
+ * arithmetic between them — no other language. Built with `+`, `-`, `*`
+ * and `/`; a division by zero has no value (null).
+ *
+ * ```
+ * use magic_automations::{Aggregation, Formula, Window};
+ *
+ * let spent = |window| Aggregation::sum("orders_by_customer", "total").within(window).by("placed_at");
+ * let (month, weekday) = (spent(Window::Days(30)), spent(Window::SameWeekday(4)));
+ * // This month's spend against the average of the same weekday in the last four weeks.
+ * let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
+ * # let _ = ratio;
+ * ```
+ */
+export type Formula = { "aggregate": Aggregation } | { "number": number } | { "add": [Formula, Formula] } | { "subtract": [Formula, Formula] } | { "multiply": [Formula, Formula] } | { "divide": [Formula, Formula] };
+
+/**
+ * An aggregation over a related list, stored as data: a `Function` of
+ * the rows a list path reaches from its subject (`orders_by_customer`),
+ * of a field of theirs, the rows a filter keeps, within a window of their
+ * time — the one field that dates a row, which a window and `last` go by
+ * (`Aggregation::by`).
+ *
+ * ```
+ * use magic_automations::{Aggregation, Window};
+ *
+ * // A customer's paid orders in the last 30 days, and what they came to.
+ * let paid = Aggregation::count("orders_by_customer")
+ *     .filter("status == 'paid'")
+ *     .within(Window::Days(30))
+ *     .by("placed_at");
+ * let spent = Aggregation::sum("orders_by_customer", "total")
+ *     .within(Window::Days(30))
+ *     .by("placed_at");
+ * // The total of the latest one.
+ * let latest = Aggregation::last("orders_by_customer", "total").by("placed_at");
+ * # let _ = (paid, spent, latest);
+ * ```
+ */
+export type Aggregation = { 
+/**
+ * What it makes of the rows.
+ */
+function: AggregateFunction, 
+/**
+ * The relation path, from the subject, to the rows it aggregates.
+ */
+list: string, 
+/**
+ * The fact path, from a row of the list, of what it aggregates; none
+ * for a count.
+ */
+field?: string | null, 
+/**
+ * A CEL condition about a row of the list, which the rows it keeps
+ * hold.
+ */
+filter?: string | null, 
+/**
+ * How far back it looks, by the time of a row.
+ */
+window?: TimeWindow | null, 
+/**
+ * The fact path, from a row of the list, of the time the window and
+ * `last` go by.
+ */
+time?: string | null, };
+
+/**
+ * What an `Aggregation` makes of the rows of its list.
+ */
+export type AggregateFunction = "count" | "sum" | "avg" | "min" | "max" | "last";
+
+/**
+ * How far back an aggregation looks from the moment it is read
+ * (`At`), over a time field of the rows it aggregates. Rows
+ * after that moment are never in it, so a read of the past sees what was
+ * known then.
+ *
+ * Written `24h`, `30d` and `4sw` (`FromStr`, `Display`),
+ * and stored so.
+ */
+export type TimeWindow = string;
 
 /**
  * Where an event names the rows of the subject it is about: a value of the

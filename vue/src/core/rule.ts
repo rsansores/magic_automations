@@ -109,11 +109,13 @@ export function pathOf(part: string): number[] | null {
   return [...match[1]!.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]))
 }
 
-/** The step a part of the rule is in — `condition` is in `only_if`,
- * `guards.cooldown` in `limits` — as the crate names the part it refuses. */
+/** The step a part of the rule is in — `condition` and its own calculated
+ * facts are in `only_if`, `guards.cooldown` in `limits` — as the crate
+ * names the part it refuses. */
 export function stepOf(part: string): Step {
   const head = part.split(/[.[]/)[0]
   switch (head) {
+    case 'facts':
     case 'condition':
       return 'only_if'
     case 'ask':
@@ -295,7 +297,8 @@ export function changedSteps(before: Definition, after: Definition): Step[] {
     !same(before.time_zone, after.time_zone)
   )
     changed.push('when')
-  if (!same(before.condition, after.condition)) changed.push('only_if')
+  if (!same(before.condition, after.condition) || !same(before.facts ?? [], after.facts ?? []))
+    changed.push('only_if')
   if (!same(before.ask, after.ask)) changed.push('ask')
   if (!same(before.actions, after.actions)) changed.push('do')
   if (!same(before.guards, after.guards)) changed.push('limits')

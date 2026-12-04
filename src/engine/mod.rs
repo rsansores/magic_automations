@@ -68,8 +68,8 @@ mod contract_tests;
 pub use backtest::{Backtest, Firing};
 pub use check::Invalid;
 pub use definition::{
-    Action, AiCondition, Channel, Content, Definition, EventKey, Guards, QuietHours, Schedule,
-    ScheduleError, TimeOfDay, TimeOfDayError, Trigger, Variable,
+    Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
+    QuietHours, Schedule, ScheduleError, TimeOfDay, TimeOfDayError, Trigger, Variable,
 };
 pub use describe::{
     Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation, Vocabulary,

@@ -89,6 +89,51 @@ describe('the rule editor', () => {
     expect(html).toContain('>order_note<')
   })
 
+  it('draws a rule’s calculated facts in “Only if”, each term of their formulas, before the conditions', async () => {
+    const definition = {
+      ...rules[2]!.definition,
+      facts: [
+        {
+          name: 'open_30d',
+          formula: {
+            divide: [
+              {
+                aggregate: {
+                  function: 'count',
+                  list: 'orders_by_customer',
+                  filter: 'status == "open"',
+                  window: '30d',
+                  time: 'placed_at',
+                },
+              },
+              { number: 4 },
+            ],
+          },
+        },
+      ],
+      condition: 'open_30d > 1.0',
+    }
+    const html = await render(RuleEditor, {
+      definition,
+      catalogue,
+      names: { list: (_: string, path: string) => (path === 'orders_by_customer' ? 'Their orders' : path) },
+    })
+    const step = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('data-step="ask"'))
+    const words = text(step)
+    expect(words).toContain('Calculated facts')
+    expect(step).toMatch(/value="open_30d"/)
+    expect(step).toContain('>Their orders<')
+    expect(step).toContain('<select value="count"><!--[--><option value="count">How many</option>')
+    expect(step).toContain('<select aria-label="Within" value="d">')
+    expect(step).toMatch(/<select class="ma-operator"[^>]*value="divide">/)
+    expect(step).toContain('>placed_at<')
+    expect(words).toContain('Only the rows where')
+    expect(step.indexOf('ma-calculated')).toBeLessThan(
+      step.indexOf('class="ma-condition"', step.indexOf('ma-calculated-fact') + 1),
+    )
+    expect(step).not.toContain('role="alert"')
+  })
+
   it('takes the host’s words and names, and its slots', async () => {
     const html = await render(
       RuleEditor,

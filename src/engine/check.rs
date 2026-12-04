@@ -5,6 +5,7 @@ use super::template::{self, is_context};
 use super::{Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, Trigger};
 use crate::catalog::is_name;
 use crate::Facts;
+use std::borrow::Cow;
 use std::fmt;
 
 /// The most actions a rule has, those that run after another included.
@@ -15,6 +16,12 @@ pub(crate) const DEEPEST: usize = 4;
 
 /// The longest text a rule holds, in characters.
 pub(crate) const LONGEST_TEXT: usize = 10_000;
+
+/// The most calculated facts a rule has of its own.
+pub(crate) const MOST_FACTS: usize = 16;
+
+/// The most aggregations and numbers one calculated fact's formula has.
+pub(crate) const MOST_TERMS: usize = 16;
 
 /// Why a rule cannot be saved: the part of it, and what is wrong there.
 /// Serialized for a front end as `{"part": …, "reason": …}`, which an
@@ -86,15 +93,16 @@ impl Scope {
 }
 
 /// Checks `definition` against `facts` (and the operations `executor`
-/// knows, if any), and says what it reads.
-pub(crate) fn check(
+/// knows, if any), and says what it reads, and the facts it is read
+/// against: `facts` and the rule's own calculated facts.
+pub(crate) fn check<'a>(
     definition: &Definition,
-    facts: &Facts,
+    facts: &'a Facts,
     executor: Option<&dyn ActionExecutor>,
-) -> Result<Reads, Invalid> {
-    let (reads, mut problems) = problems(definition, facts, executor);
+) -> Result<(Reads, Cow<'a, Facts>), Invalid> {
+    let (reads, facts, mut problems) = examine(definition, facts, executor);
     if problems.is_empty() {
-        Ok(reads)
+        Ok((reads, facts))
     } else {
         Err(problems.remove(0))
     }
@@ -108,11 +116,68 @@ pub(crate) fn problems(
     facts: &Facts,
     executor: Option<&dyn ActionExecutor>,
 ) -> (Reads, Vec<Invalid>) {
+    let (reads, _, problems) = examine(definition, facts, executor);
+    (reads, problems)
+}
+
+/// `facts` with the calculated facts of `definition` defined on its
+/// subject, each that checks; and what is wrong with the others.
+fn own_facts<'a>(definition: &Definition, facts: &'a Facts) -> (Cow<'a, Facts>, Vec<Invalid>) {
+    if definition.facts.is_empty() {
+        return (Cow::Borrowed(facts), Vec::new());
+    }
+    let mut own = facts.clone();
+    let mut problems = Vec::new();
+    if definition.facts.len() > MOST_FACTS {
+        problems.push(Invalid::new(
+            "facts",
+            format!("a rule has {MOST_FACTS} calculated facts at most"),
+        ));
+    }
+    for (i, fact) in definition.facts.iter().enumerate().take(MOST_FACTS) {
+        let part = format!("facts[{i}]");
+        if fact.formula.terms() > MOST_TERMS {
+            problems.push(Invalid::new(
+                format!("{part}.formula"),
+                format!("a formula has {MOST_TERMS} aggregations and numbers at most"),
+            ));
+            continue;
+        }
+        let long = fact.formula.aggregations().into_iter().any(|a| {
+            [Some(a.list()), a.field(), a.condition(), a.time()]
+                .into_iter()
+                .flatten()
+                .any(|t| t.chars().count() > LONGEST_TEXT)
+        });
+        if long {
+            problems.push(Invalid::new(
+                format!("{part}.formula"),
+                format!("it holds a text longer than {LONGEST_TEXT} characters"),
+            ));
+            continue;
+        }
+        if let Err(placed) = own.define_at(&definition.subject, &fact.name, fact.formula.clone()) {
+            let (at, error) = *placed;
+            problems.push(Invalid::new(format!("{part}{at}"), error.to_string()));
+        }
+    }
+    (Cow::Owned(own), problems)
+}
+
+fn examine<'a>(
+    definition: &Definition,
+    facts: &'a Facts,
+    executor: Option<&dyn ActionExecutor>,
+) -> (Reads, Cow<'a, Facts>, Vec<Invalid>) {
     let subject = match facts.catalog().subject(&definition.subject) {
         Some(subject) => subject,
         None => {
             let unknown = format!("no subject is named `{}`", definition.subject);
-            return (Reads::default(), vec![Invalid::new("subject", unknown)]);
+            return (
+                Reads::default(),
+                Cow::Borrowed(facts),
+                vec![Invalid::new("subject", unknown)],
+            );
         }
     };
     let Some(key) = subject.primary_key() else {
@@ -120,10 +185,16 @@ pub(crate) fn problems(
             "`{}` has no primary key the role can read",
             definition.subject
         );
-        return (Reads::default(), vec![Invalid::new("subject", unkeyed)]);
+        return (
+            Reads::default(),
+            Cow::Borrowed(facts),
+            vec![Invalid::new("subject", unkeyed)],
+        );
     };
+    let key = key.len();
+    let (own, mut found) = own_facts(definition, facts);
     let mut checker = Checker {
-        facts,
+        facts: &own,
         definition,
         executor,
         count: 0,
@@ -135,10 +206,12 @@ pub(crate) fn problems(
             .map(drop)
             .map_err(|e| Invalid::new("time_zone", e.to_string())),
     );
-    checker.report(trigger(&definition.trigger, key.len()));
+    checker.report(trigger(&definition.trigger, key));
+    checker.problems.append(&mut found);
     if let Some(condition) = &definition.condition {
         checker.report(
-            facts
+            checker
+                .facts
                 .check(&definition.subject, condition)
                 .map(drop)
                 .map_err(|e| Invalid::new("condition", e.to_string())),
@@ -184,7 +257,8 @@ pub(crate) fn problems(
         )));
     }
     checker.actions("actions", &definition.actions, &scope, 1);
-    (checker.reads, checker.problems)
+    let (reads, problems) = (checker.reads, checker.problems);
+    (reads, own, problems)
 }
 
 fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
@@ -502,6 +576,7 @@ mod tests {
 
     fn part(definition: &Definition) -> String {
         check(definition, &facts(), None)
+            .map(|(reads, _)| reads)
             .unwrap_err()
             .part()
             .to_owned()
@@ -521,7 +596,7 @@ mod tests {
             .action(notify(
                 "{{status}} order of {{customer.name}}, because {{ai.why}}",
             ));
-        let reads = check(&definition, &facts(), None).unwrap();
+        let (reads, _) = check(&definition, &facts(), None).unwrap();
         assert_eq!(reads.paths, ["customer.vip", "customer.name", "status"]);
     }
 
@@ -649,7 +724,7 @@ mod tests {
                 input: json!({"order": "{{id}}", "note": ["{{customer.name}}"]}),
             })
         };
-        let reads = check(&write("ship"), &facts(), Some(&Known)).unwrap();
+        let (reads, _) = check(&write("ship"), &facts(), Some(&Known)).unwrap();
         assert_eq!(reads.paths, ["customer.name", "id"]);
         let refused = check(&write("sink"), &facts(), Some(&Known)).unwrap_err();
         assert_eq!(
@@ -660,5 +735,127 @@ mod tests {
             part(&write("{{status}}").action(notify("{{nothing}}"))),
             "actions[1].title"
         );
+    }
+
+    #[test]
+    fn a_rules_own_calculated_fact_is_a_fact_of_its_subject_for_it_alone() {
+        use crate::engine::CalculatedFact;
+        use crate::{Aggregation, Formula, Window};
+        let paid = Aggregation::count("orders_by_customer")
+            .filter("status == 'paid'")
+            .within(Window::Days(30))
+            .by("placed_at");
+        let spent = Aggregation::sum("orders_by_customer", "total");
+        let definition = Definition::new("customers", Trigger::Manual)
+            .fact(CalculatedFact::new("paid_30d", paid.clone().into()))
+            .fact(CalculatedFact::new(
+                "average",
+                Formula::from(spent) / Formula::from(paid),
+            ))
+            .condition("paid_30d >= 3 && average > 100.0")
+            .action(notify("{{name}} paid {{paid_30d}} orders"));
+        let facts = facts();
+        let (reads, own) = check(&definition, &facts, None).unwrap();
+        assert_eq!(reads.paths, ["name", "paid_30d"]);
+        assert!(own.defined("customers", "paid_30d").is_some());
+        assert!(facts.defined("customers", "paid_30d").is_none());
+
+        let wrong = |fact: CalculatedFact| {
+            let definition = Definition::new("customers", Trigger::Manual)
+                .fact(fact)
+                .action(notify("x"));
+            let error = check(&definition, &facts, None).unwrap_err();
+            (error.part().to_owned(), error.reason().to_owned())
+        };
+        let count = || Formula::from(Aggregation::count("orders_by_customer"));
+        assert_eq!(
+            wrong(CalculatedFact::new("name", count())).0,
+            "facts[0].name"
+        );
+        assert_eq!(wrong(CalculatedFact::new("2x", count())).0, "facts[0].name");
+        assert_eq!(
+            wrong(CalculatedFact::new(
+                "x",
+                Aggregation::count("purchases").into()
+            ))
+            .0,
+            "facts[0].formula.aggregate.list"
+        );
+        let (part, reason) = wrong(CalculatedFact::new(
+            "x",
+            count() / Formula::from(Aggregation::sum("orders_by_customer", "status")),
+        ));
+        assert_eq!(part, "facts[0].formula.divide[1].aggregate.field");
+        assert_eq!(reason, "sum does not take `status`, a string");
+        assert_eq!(
+            wrong(CalculatedFact::new(
+                "x",
+                (count()
+                    + Formula::from(
+                        Aggregation::last("orders_by_customer", "status").by("placed_at")
+                    ))
+                    * 2.0
+            ))
+            .0,
+            "facts[0].formula.multiply[0].add[1].aggregate"
+        );
+        assert_eq!(
+            wrong(CalculatedFact::new(
+                "x",
+                Aggregation::count("orders_by_customer")
+                    .within(Window::Days(1))
+                    .into()
+            ))
+            .0,
+            "facts[0].formula.aggregate.time"
+        );
+        assert_eq!(
+            wrong(CalculatedFact::new(
+                "x",
+                Aggregation::count("orders_by_customer")
+                    .filter("total > 'x'")
+                    .into()
+            ))
+            .0,
+            "facts[0].formula.aggregate.filter"
+        );
+        assert_eq!(
+            wrong(CalculatedFact::new("x", count() + f64::INFINITY)).0,
+            "facts[0].formula.add[1].number"
+        );
+        let mut long = count();
+        for _ in 0..MOST_TERMS {
+            long = long + 1.0;
+        }
+        assert_eq!(wrong(CalculatedFact::new("x", long)).0, "facts[0].formula");
+
+        let twice = Definition::new("customers", Trigger::Manual)
+            .fact(CalculatedFact::new("n", count()))
+            .fact(CalculatedFact::new("n", count()))
+            .action(notify("x"));
+        assert_eq!(
+            check(&twice, &facts, None).unwrap_err().part(),
+            "facts[1].name"
+        );
+        let mut many = Definition::new("customers", Trigger::Manual).action(notify("x"));
+        for i in 0..=MOST_FACTS {
+            many = many.fact(CalculatedFact::new(format!("n{i}"), count()));
+        }
+        assert_eq!(check(&many, &facts, None).unwrap_err().part(), "facts");
+        // A fact that does not check is no fact: the condition naming it is
+        // refused too.
+        let broken = Definition::new("customers", Trigger::Manual)
+            .fact(CalculatedFact::new(
+                "x",
+                Aggregation::count("purchases").into(),
+            ))
+            .condition("x > 0")
+            .action(notify("x"));
+        let parts: Vec<String> = problems(&broken, &facts, None)
+            .1
+            .iter()
+            .map(|p| p.part().to_owned())
+            .collect();
+        assert_eq!(parts, ["facts[0].formula.aggregate.list", "condition"]);
     }
 }

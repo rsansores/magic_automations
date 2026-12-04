@@ -276,5 +276,1116 @@ export default [
       }
     },
     "refused": null
+  },
+  {
+    "case": "a rule's own calculated fact, in its condition and its text",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{open_30d}} open, {{latest}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "condition": "open_30d >= 2 && average > 10.5 && latest == \"open\"",
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "open_30d"
+        },
+        {
+          "formula": {
+            "divide": [
+              {
+                "aggregate": {
+                  "field": "total",
+                  "function": "sum",
+                  "list": "orders_by_customer"
+                }
+              },
+              {
+                "add": [
+                  {
+                    "aggregate": {
+                      "function": "count",
+                      "list": "orders_by_customer"
+                    }
+                  },
+                  {
+                    "number": 1.0
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "average"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "field": "status",
+              "function": "last",
+              "list": "orders_by_customer",
+              "time": "placed_at"
+            }
+          },
+          "name": "latest"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": null
+  },
+  {
+    "case": "every window and function",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "field": "total",
+              "function": "avg",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "24h"
+            }
+          },
+          "name": "a"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "field": "placed_at",
+              "function": "min",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "4sw"
+            }
+          },
+          "name": "b"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "field": "name",
+              "filter": "vip == true",
+              "function": "max",
+              "list": "district.customers_by_district"
+            }
+          },
+          "name": "c"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": null
+  },
+  {
+    "case": "a fact named as a field",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "name"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].name"
+  },
+  {
+    "case": "a fact named as the application's",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "orders_30d"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].name"
+  },
+  {
+    "case": "a fact named as no name",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "open 30d"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].name"
+  },
+  {
+    "case": "a fact named now",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "now"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].name"
+  },
+  {
+    "case": "a fact named as a reserved word",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "null"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].name"
+  },
+  {
+    "case": "a fact named twice",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "field": "total",
+              "function": "sum",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[1].name"
+  },
+  {
+    "case": "a list that is not there",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "function": "count",
+              "list": "purchases"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.list"
+  },
+  {
+    "case": "a list of one row",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "function": "count",
+              "list": "district"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.list"
+  },
+  {
+    "case": "a count of a field",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "field": "total",
+              "function": "count",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.field"
+  },
+  {
+    "case": "a sum of no field",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "function": "sum",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.field"
+  },
+  {
+    "case": "a sum of a text",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "field": "status",
+              "function": "sum",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.field"
+  },
+  {
+    "case": "a field that is not there",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "field": "price",
+              "function": "max",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.field"
+  },
+  {
+    "case": "a window without a time",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "function": "count",
+              "list": "orders_by_customer",
+              "window": "7d"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.time"
+  },
+  {
+    "case": "a last without a time",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "field": "total",
+              "function": "last",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.time"
+  },
+  {
+    "case": "a time that is no moment",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "total",
+              "window": "7d"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.time"
+  },
+  {
+    "case": "a filter about what the rows do not have",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "vip == true",
+              "function": "count",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.filter"
+  },
+  {
+    "case": "a filter with a value of another type",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "total > \"x\"",
+              "function": "count",
+              "list": "orders_by_customer"
+            }
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.aggregate.filter"
+  },
+  {
+    "case": "arithmetic over a text",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "add": [
+              {
+                "aggregate": {
+                  "field": "status",
+                  "function": "max",
+                  "list": "orders_by_customer"
+                }
+              },
+              {
+                "aggregate": {
+                  "filter": "status == \"open\"",
+                  "function": "count",
+                  "list": "orders_by_customer",
+                  "time": "placed_at",
+                  "window": "30d"
+                }
+              }
+            ]
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.add[0].aggregate"
+  },
+  {
+    "case": "too many calculated facts",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n0"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n1"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n2"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n3"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n4"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n5"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n6"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n7"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n8"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n9"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n10"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n11"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n12"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n13"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n14"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n15"
+        },
+        {
+          "formula": {
+            "aggregate": {
+              "filter": "status == \"open\"",
+              "function": "count",
+              "list": "orders_by_customer",
+              "time": "placed_at",
+              "window": "30d"
+            }
+          },
+          "name": "n16"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts"
+  },
+  {
+    "case": "too long a formula",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "add": [
+              {
+                "add": [
+                  {
+                    "add": [
+                      {
+                        "add": [
+                          {
+                            "add": [
+                              {
+                                "add": [
+                                  {
+                                    "add": [
+                                      {
+                                        "add": [
+                                          {
+                                            "add": [
+                                              {
+                                                "add": [
+                                                  {
+                                                    "add": [
+                                                      {
+                                                        "add": [
+                                                          {
+                                                            "add": [
+                                                              {
+                                                                "add": [
+                                                                  {
+                                                                    "add": [
+                                                                      {
+                                                                        "add": [
+                                                                          {
+                                                                            "aggregate": {
+                                                                              "filter": "status == \"open\"",
+                                                                              "function": "count",
+                                                                              "list": "orders_by_customer",
+                                                                              "time": "placed_at",
+                                                                              "window": "30d"
+                                                                            }
+                                                                          },
+                                                                          {
+                                                                            "number": 1.0
+                                                                          }
+                                                                        ]
+                                                                      },
+                                                                      {
+                                                                        "number": 1.0
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  {
+                                                                    "number": 1.0
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "number": 1.0
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "number": 1.0
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "number": 1.0
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "number": 1.0
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "number": 1.0
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "number": 1.0
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "number": 1.0
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "number": 1.0
+                                  }
+                                ]
+                              },
+                              {
+                                "number": 1.0
+                              }
+                            ]
+                          },
+                          {
+                            "number": 1.0
+                          }
+                        ]
+                      },
+                      {
+                        "number": 1.0
+                      }
+                    ]
+                  },
+                  {
+                    "number": 1.0
+                  }
+                ]
+              },
+              {
+                "number": 1.0
+              }
+            ]
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula"
   }
 ] satisfies Array<{ case: string; definition: Definition; refused: string | null }>

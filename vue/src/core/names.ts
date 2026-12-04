@@ -12,6 +12,9 @@ export interface Names {
   subject(name: string): string
   /** A fact of a rule's subject, by its path: `district.name`. */
   fact(subject: string, path: string): string
+  /** A list of rows a calculated fact aggregates, by its path from the
+   * rule's subject: `orders_by_customer`. */
+  list(subject: string, path: string): string
   /** A value of a fact: an enum's value, a boolean. */
   value(subject: string, path: string, value: Literal): string
   event(type: string): string
@@ -28,6 +31,7 @@ export function namesOf(catalogue: Catalogue | undefined, over: Partial<Names> =
   return {
     subject: (name) => name,
     fact: (_, path) => path,
+    list: (_, path) => path,
     value: (_, __, value) => String(value),
     event: (type) => catalogue?.events?.find((e) => e.type === type)?.label ?? type,
     operation: (name) => label(catalogue?.operations, name),

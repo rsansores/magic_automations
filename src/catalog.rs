@@ -109,7 +109,7 @@ pub(crate) struct RawTrigger {
 
 /// The words CEL reserves: a name that is one cannot be a condition's
 /// identifier.
-const RESERVED: &[&str] = &[
+pub(crate) const RESERVED: &[&str] = &[
     "as",
     "break",
     "const",

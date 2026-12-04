@@ -4,10 +4,10 @@
 //! taken out and said; what the description does not say is left for the
 //! person to fill. Nothing is saved.
 
-use super::check::{self, DEEPEST, LONGEST_TEXT, MOST_ACTIONS};
+use super::check::{self, DEEPEST, LONGEST_TEXT, MOST_ACTIONS, MOST_FACTS, MOST_TERMS};
 use super::{
-    Action, AiCondition, Channel, Content, Cost, Definition, DraftRequest, Engine, Error, Failure,
-    Guards, Trigger,
+    Action, AiCondition, CalculatedFact, Channel, Content, Cost, Definition, DraftRequest, Engine,
+    Error, Failure, Guards, Trigger,
 };
 use crate::{Facts, Listing};
 use serde::{Deserialize, Serialize};
@@ -400,6 +400,7 @@ Answer with JSON that matches the schema you are given: `definition`, the rule, 
 A rule is about one subject, a table of the application; each run is about rows of it. Its parts, in order:
 1. `trigger`, what sets it off: `{{"on": "event", "types": [...], "key": "subject"}}` (an event of the listed types, naming the row in its subject), `{{"on": "sweep", "schedule": "daily 09:00"}}` (a look at every row on a schedule, firing when the condition becomes true of a row: `every 15m`, `daily 09:00 18:30`) or `{{"on": "manual"}}`.
 2. `condition`, a CEL expression over the subject's facts, or null for every row. Write clauses joined by `&&`: `status == "sent"`, `days_overdue >= 3`, `customer.balance > 500.0` (a decimal fact compares with a decimal: `500.0`), `district.name in ["North", "South"]`, `name.contains("x")`, `placed_at < now - duration("72h")`, `note != null`.
+   When the condition needs what no listed fact is — how many, how much, the average, least, greatest or latest of the rows of a list (a relation whose `many` is true) — add a calculated fact to `facts` and name it in the condition as any fact: `{{"name": "events_24h", "formula": {{"aggregate": {{"function": "count", "list": "events_by_device", "filter": "type in [\"A\", \"B\"]", "window": "24h", "time": "recorded_at"}}}}}}`. `function` is `count` (no `field`), `sum` or `avg` (a number field), `min`, `max` or `last` (any field; `last` needs `time`); `list` is a path of relations to the rows; `field`, `time` and `filter`'s facts are fields of a row of the list (and of the rows its many-to-one relations reach); `filter` is clauses as a condition's; `window` is `<n>h`, `<n>d` (days, from midnight) or `<n>sw` (the same weekday of the last n weeks) and needs `time`, a timestamp or date field. A formula may also be `{{"number": 4}}` or arithmetic of two formulas: `{{"divide": [a, b]}}`, `add`, `subtract`, `multiply`. A name is letters, digits and `_`, no word CEL reserves and not `now`, and no fact of the subject has it. At most {MOST_FACTS} facts, each of {MOST_TERMS} aggregations and numbers at most.
 3. `ask`, a yes-or-no question to an AI, asked only of the rows the condition holds of, or null. Only when the description needs judgement in words that no condition can make. `facts` lists every fact the question quotes as `{{{{path}}}}`: a fact it does not list it never sees, and quoting one is an error. `fields` names what a yes extracts, used later as `{{{{ai.<field>}}}}`. `threshold` is the least confidence, from 0 to 1, that fires.
 4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or a text), `execute` (one of the operations, its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.
 5. `guards`, its limits: `cooldown` (an interval in which it does not fire for a row again), `max_per_hour`, `max_per_run` (1 or more), `quiet_hours` (`{{"from": "21:00", "to": "08:00"}}`, when a message waits).
@@ -565,6 +566,36 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
         );
     }
 
+    let mut formulas = vec![
+        json!({
+            "type": "object", "additionalProperties": false, "required": ["aggregate"],
+            "properties": { "aggregate": {
+                "type": "object", "additionalProperties": false, "required": ["function", "list"],
+                "properties": {
+                    "function": { "type": "string", "enum": ["count", "sum", "avg", "min", "max", "last"] },
+                    "list": { "type": "string" },
+                    "field": { "type": "string" },
+                    "filter": { "type": "string" },
+                    "window": { "type": "string", "pattern": "^[0-9]+(h|d|sw)$" },
+                    "time": { "type": "string" },
+                },
+            } },
+        }),
+        json!({
+            "type": "object", "additionalProperties": false, "required": ["number"],
+            "properties": { "number": { "type": "number" } },
+        }),
+    ];
+    for op in ["add", "subtract", "multiply", "divide"] {
+        formulas.push(json!({
+            "type": "object", "additionalProperties": false, "required": [op],
+            "properties": { op: {
+                "type": "array", "minItems": 2, "maxItems": 2,
+                "items": { "$ref": "#/$defs/formula" },
+            } },
+        }));
+    }
+
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -578,6 +609,14 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
                 "properties": {
                     "subject": { "type": "string", "enum": subjects },
                     "trigger": { "anyOf": triggers },
+                    "facts": { "type": "array", "maxItems": MOST_FACTS, "items": {
+                        "type": "object", "additionalProperties": false,
+                        "required": ["name", "formula"],
+                        "properties": {
+                            "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                            "formula": { "$ref": "#/$defs/formula" },
+                        },
+                    } },
                     "condition": { "type": ["string", "null"] },
                     "ask": { "anyOf": [
                         { "type": "null" },
@@ -622,7 +661,7 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
                 },
             },
         },
-        "$defs": { "action": { "anyOf": actions } },
+        "$defs": { "action": { "anyOf": actions }, "formula": { "anyOf": formulas } },
     })
 }
 
@@ -746,6 +785,30 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
         None => Trigger::Manual,
     };
     let mut definition = Definition::new(subject, trigger);
+    let written_facts = field("facts")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut left_out = Vec::new();
+    for (i, fact) in written_facts.iter().enumerate() {
+        let read = if i >= MOST_FACTS {
+            Err(format!("a rule has {MOST_FACTS} calculated facts at most"))
+        } else {
+            serde_json::from_value::<CalculatedFact>(fact.clone()).map_err(|_| {
+                "what the AI wrote here is not a calculated fact a rule holds".to_owned()
+            })
+        };
+        match read {
+            Ok(fact) => definition.facts.push(fact),
+            Err(why) => {
+                refuse(missing, &format!("facts[{i}]"), why);
+                left_out.push(i);
+            }
+        }
+    }
+    let list = [Segment::Field("facts".into())];
+    for index in left_out.into_iter().rev() {
+        shift(missing, &list, index);
+    }
     definition.condition = field("condition")
         .and_then(Value::as_str)
         .filter(|c| !c.trim().is_empty())
@@ -896,9 +959,10 @@ fn unresolved(answer: &Map<String, Value>) -> Vec<Missing> {
 /// Whether `part` is a path into a rule's JSON: a field of the rule, then
 /// fields and indices, as an [`Invalid`](super::Invalid) names them.
 fn is_part(part: &str) -> bool {
-    const FIELDS: [&str; 7] = [
+    const FIELDS: [&str; 8] = [
         "subject",
         "trigger",
+        "facts",
         "condition",
         "ask",
         "guards",
@@ -988,6 +1052,16 @@ fn take_out(
     missing: &mut Vec<Missing>,
 ) -> (String, Definition) {
     let at = segments(part).unwrap_or_default();
+    // A calculated fact is taken out whole: a part of it left empty is no
+    // fact.
+    if let [Segment::Field(facts), Segment::Index(index), ..] = at.as_slice() {
+        if facts == "facts" && *index < definition.facts.len() {
+            let mut repaired = definition.clone();
+            repaired.facts.remove(*index);
+            shift(missing, &at[..1], *index);
+            return (render(&at[..1]), repaired);
+        }
+    }
     let mut edited = json.clone();
     if let Some(gone) = edit(&mut edited, &at) {
         if let Ok(repaired) = serde_json::from_value(edited) {
@@ -1019,6 +1093,7 @@ fn take_out(
         "ask" => repaired.ask = None,
         "guards" => repaired.guards = Guards::default(),
         "condition" => repaired.condition = None,
+        "facts" => repaired.facts.clear(),
         "time_zone" => repaired.time_zone = "UTC".to_owned(),
         _ => repaired.actions.clear(),
     }
@@ -1127,7 +1202,7 @@ fn refuse(missing: &mut Vec<Missing>, part: &str, reason: String) {
 fn step(part: &str) -> u8 {
     match part.split(['.', '[']).next().unwrap_or_default() {
         "subject" | "trigger" | "time_zone" => 0,
-        "condition" => 1,
+        "facts" | "condition" => 1,
         "ask" => 2,
         "actions" => 3,
         _ => 4,
@@ -1457,6 +1532,78 @@ mod tests {
             execute["properties"]["input"],
             vocabulary().operations[0].input.clone().unwrap()
         );
+        let fact = &schema["properties"]["definition"]["properties"]["facts"];
+        assert_eq!(fact["maxItems"], MOST_FACTS);
+        assert_eq!(
+            fact["items"]["properties"]["formula"]["$ref"],
+            "#/$defs/formula"
+        );
+        assert_eq!(
+            schema["$defs"]["formula"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert!(told.contains("\"window\": \"24h\""));
+    }
+
+    #[test]
+    fn a_drafted_calculated_fact_is_checked_and_taken_out_whole() {
+        let fact = |name: &str, list: &str| {
+            json!({"name": name, "formula": {"divide": [
+                {"aggregate": {"function": "count", "list": list, "filter": "status == \"open\"",
+                               "window": "30d", "time": "placed_at"}},
+                {"number": 4},
+            ]}})
+        };
+        let (definition, missing) = settled(json!({
+            "definition": {
+                "subject": "customers",
+                "trigger": {"on": "manual"},
+                "facts": [fact("weekly_open", "orders_by_customer")],
+                "condition": "weekly_open > 1.0",
+                "actions": [{"do": "notify", "audience": "sales", "title": "{{weekly_open}}", "body": "-"}],
+            },
+            "unresolved": [],
+        }));
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(definition.facts[0].name, "weekly_open");
+        assert_eq!(definition.condition.as_deref(), Some("weekly_open > 1.0"));
+
+        let (definition, missing) = settled(json!({
+            "definition": {
+                "subject": "customers",
+                "trigger": {"on": "manual"},
+                "facts": [
+                    {"name": "broken"},
+                    fact("made_up", "purchases"),
+                    fact("weekly_open", "orders_by_customer"),
+                ],
+                "condition": "made_up > 1.0 && weekly_open > 1.0",
+                "actions": [{"do": "notify", "audience": "sales", "title": "x", "body": "-"}],
+            },
+            "unresolved": [],
+        }));
+        assert_eq!(
+            definition
+                .facts
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["weekly_open"]
+        );
+        assert_eq!(definition.condition, None);
+        assert_eq!(
+            parts(&missing),
+            [
+                ("condition", MissingKind::Refused),
+                ("facts", MissingKind::Refused),
+            ]
+        );
+        assert!(check::problems(&definition, &Facts::new(sample()), None)
+            .1
+            .is_empty());
     }
 
     struct Drafter(Mutex<Option<DraftRequest>>);

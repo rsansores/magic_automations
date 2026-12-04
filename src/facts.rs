@@ -7,6 +7,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+/// A [`DefinitionError`], and where in the fact's JSON it is.
+pub(crate) type Placed = Box<(String, DefinitionError)>;
+
 /// A Rust function computing a fact from the values of its inputs.
 pub(crate) type FactFn = dyn Fn(&[Value]) -> Value + Send + Sync;
 
@@ -66,10 +69,10 @@ pub(crate) struct Resolved<'a> {
 /// A defined fact is a name on its subject, beside the subject's fields: a
 /// path reaches it as it reaches a field (`customer.spent_30d` from an
 /// order).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Facts {
-    catalog: Catalog,
-    defined: HashMap<(String, String), Defined>,
+    catalog: Arc<Catalog>,
+    defined: HashMap<(String, String), Arc<Defined>>,
 }
 
 /// Why a fact could not be defined.
@@ -182,7 +185,7 @@ impl Facts {
     /// The facts of `catalog`, none defined yet.
     pub fn new(catalog: Catalog) -> Self {
         Facts {
-            catalog,
+            catalog: Arc::new(catalog),
             defined: HashMap::new(),
         }
     }
@@ -194,7 +197,7 @@ impl Facts {
 
     /// The type of the fact defined on `subject` as `name`, if any.
     pub fn defined(&self, subject: &str, name: &str) -> Option<ValueType> {
-        match self.defined.get(&(subject.to_owned(), name.to_owned()))? {
+        match &**self.defined.get(&(subject.to_owned(), name.to_owned()))? {
             Defined::Calculated(c) => Some(c.ty),
             Defined::Registered(r) => Some(r.ty),
         }
@@ -207,7 +210,7 @@ impl Facts {
             .defined
             .iter()
             .filter(|((s, _), _)| s == subject)
-            .map(|((_, name), defined)| match defined {
+            .map(|((_, name), defined)| match &**defined {
                 Defined::Calculated(c) => (name.clone(), FactKind::Calculated, c.ty),
                 Defined::Registered(r) => (name.clone(), FactKind::Registered, r.ty),
             })
@@ -259,17 +262,32 @@ impl Facts {
         name: &str,
         formula: Formula,
     ) -> Result<(), DefinitionError> {
-        let anchor = self.subject(subject)?;
-        self.free(anchor, name)?;
+        self.define_at(subject, name, formula)
+            .map_err(|placed| placed.1)
+    }
+
+    /// [`Facts::define`], the error with where in the fact it is, as a
+    /// path into its JSON: `.name`, `.formula.divide[0].aggregate.list`.
+    pub(crate) fn define_at(
+        &mut self,
+        subject: &str,
+        name: &str,
+        formula: Formula,
+    ) -> Result<(), Placed> {
+        let anchor = self
+            .subject(subject)
+            .map_err(|e| Box::new((String::new(), e)))?;
+        self.free(anchor, name)
+            .map_err(|e| Box::new((".name".to_owned(), e)))?;
         let mut filters = Vec::new();
-        let ty = self.formula(anchor, &formula, &mut filters)?;
+        let ty = self.formula(anchor, &formula, ".formula", &mut filters)?;
         self.defined.insert(
             (subject.to_owned(), name.to_owned()),
-            Defined::Calculated(Calculated {
+            Arc::new(Defined::Calculated(Calculated {
                 formula,
                 ty,
                 filters,
-            }),
+            })),
         );
         Ok(())
     }
@@ -278,34 +296,44 @@ impl Facts {
         &self,
         anchor: &Subject,
         formula: &Formula,
+        at: &str,
         filters: &mut Vec<Option<Checked>>,
-    ) -> Result<ValueType, DefinitionError> {
-        let number = |f: &Formula, filters: &mut Vec<Option<Checked>>| {
-            let ty = self.formula(anchor, f, filters)?;
+    ) -> Result<ValueType, Placed> {
+        let number = |f: &Formula, at: String, filters: &mut Vec<Option<Checked>>| {
+            let ty = self.formula(anchor, f, &at, filters)?;
             match (f, ty) {
                 (_, ValueType::Int | ValueType::Double) => Ok(()),
-                (Formula::Aggregate(a), ty) => Err(DefinitionError::NotANumber {
-                    function: a.function(),
-                    list: a.list().to_owned(),
-                    ty,
-                }),
+                (Formula::Aggregate(a), ty) => Err(Box::new((
+                    format!("{at}.aggregate"),
+                    DefinitionError::NotANumber {
+                        function: a.function(),
+                        list: a.list().to_owned(),
+                        ty,
+                    },
+                ))),
                 _ => unreachable!("arithmetic is a number"),
             }
         };
         match formula {
             Formula::Aggregate(a) => {
-                let (ty, filter) = self.aggregation(anchor, a)?;
+                let (ty, filter) = self
+                    .aggregation(anchor, a)
+                    .map_err(|e| Box::new((format!("{at}.aggregate{}", part_of(a, &e)), e)))?;
                 filters.push(filter);
                 Ok(ty)
             }
             Formula::Number(n) if n.is_finite() => Ok(ValueType::Double),
-            Formula::Number(n) => Err(DefinitionError::NotFinite(*n)),
+            Formula::Number(n) => Err(Box::new((
+                format!("{at}.number"),
+                DefinitionError::NotFinite(*n),
+            ))),
             Formula::Add(l, r)
             | Formula::Subtract(l, r)
             | Formula::Multiply(l, r)
             | Formula::Divide(l, r) => {
-                number(l, filters)?;
-                number(r, filters)?;
+                let op = formula.operator().expect("arithmetic");
+                number(l, format!("{at}.{op}[0]"), filters)?;
+                number(r, format!("{at}.{op}[1]"), filters)?;
                 Ok(ValueType::Double)
             }
         }
@@ -459,11 +487,11 @@ impl Facts {
         }
         self.defined.insert(
             (subject.to_owned(), name.to_owned()),
-            Defined::Registered(Registered {
+            Arc::new(Defined::Registered(Registered {
                 ty,
                 inputs: inputs.iter().map(|i| (*i).to_owned()).collect(),
                 function: Arc::new(function),
-            }),
+            })),
         );
         Ok(())
     }
@@ -539,6 +567,7 @@ impl Facts {
             match self
                 .defined
                 .get(&(subject.name().to_owned(), (*last).to_owned()))
+                .map(|d| &**d)
             {
                 Some(Defined::Calculated(c)) if !fields => Target::Calculated(c),
                 Some(Defined::Registered(r)) if !fields => Target::Registered(r),
@@ -572,6 +601,24 @@ impl Facts {
             subject,
             target,
         })
+    }
+}
+
+/// Where in an aggregation `error` is: `.list`, `.field`, `.time`,
+/// `.window` or `.filter`.
+fn part_of(a: &Aggregation, error: &DefinitionError) -> &'static str {
+    match error {
+        DefinitionError::List { .. } | DefinitionError::NotAList(_) => ".list",
+        DefinitionError::MissingField { .. }
+        | DefinitionError::UnexpectedField(_)
+        | DefinitionError::FieldType { .. } => ".field",
+        DefinitionError::Fact { path, .. } if a.field() == Some(path.as_str()) => ".field",
+        DefinitionError::Fact { .. }
+        | DefinitionError::MissingTime(_)
+        | DefinitionError::TimeType(_) => ".time",
+        DefinitionError::Window(_) => ".window",
+        DefinitionError::Filter { .. } => ".filter",
+        _ => "",
     }
 }
 

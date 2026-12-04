@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.6.0 — unreleased
+
+Calculated facts built in the editor: a rule holds calculated facts of its
+own, which the crate checks and reads as it does the application's, and
+the editor builds. Additive: a rule without them is unchanged, and so is
+its JSON.
+
+- **`Definition::facts`**, each a **`CalculatedFact`** (a name and a
+  `Formula`), and `Definition::fact`: facts of the rule's subject for that
+  rule alone, named by its condition, its questions to the AI, its texts
+  and its follow-ups' rechecks as any other fact, read in the same
+  statement, backtested as any other. They are checked when the rule is,
+  as `Facts::define` checks one, each refusal naming its part in the
+  rule's JSON (`facts[0].name`, `facts[0].formula.divide[1].aggregate.field`);
+  a rule has 16 at most, each of 16 aggregations and numbers at most. A
+  fact that does not check is no fact: a condition naming it is refused
+  too. The application's facts (`Engine::facts`) are unchanged by them.
+- **`Formula`, `Aggregation`, `Function` and `Window` are `Serialize` and
+  `Deserialize` whatever the features**, where they were with `serde`
+  alone; the feature now serializes values only. **`Facts` is `Clone`**:
+  the catalogue and each defined fact are shared, not copied.
+- **`Engine::describe`** may draft calculated facts of the rule's own: the
+  instruction says when and how, and the schema of the answer holds them.
+  One that does not read or check is taken out whole and said at `facts`.
+- **`magic_automations_vue`**: "Only if" builds the rule's calculated facts
+  (`CalculatedFacts`, `FormulaTerm`; `OnlyIfStep`'s slot `facts`): a
+  function, a related list, a field, a filter of the same clauses as the
+  conditions, a window of hours, days or the same weekday of weeks, numbers,
+  and arithmetic between terms. Each is offered in the conditions with the
+  type its formula has, a rename renames what names it, the sentence says
+  what it is (`Sentence.facts`, `sayFormula`), and what the crate would
+  refuse is shown beside its part. `useRuleEditor` has `ownFacts`, `lists`,
+  `addFact`, `removeFact`, `setFactName`, `renameFact`, `term`, `setTerm`,
+  `setFunction`, `setList`, `setField`, `setTime`, `setWindow`,
+  `setTermKind`, `setNumber`, `combine`, `setArithmetic`, `keepSide`, `fieldsAt`,
+  `timesAt`, `elementAt`, `filterFacts`, `filter` and `problemsInFact`;
+  the core `listsOf`, `walkList`, `rowFieldsOf`, `rowField`, `fieldsFor`,
+  `timesOf`, `parseWindow`, `windowOf`, the formula's tree (`termAt`,
+  `replaceTerm`, `termPart`, `termsOf`, `arithmetic`, `arithmeticOf`,
+  `sidesOf`, `factParts`), `valueTypeOf`, `withRuleFacts`,
+  `newAggregation`, `nameTaken`, `freeName`, `withFunction`, `withList`,
+  `withWindow`, `renameFact`, `isFactName`, `RESERVED`, `FUNCTIONS`,
+  `ARITHMETIC`, `WINDOW_UNITS`,
+  `MOST_FACTS`, `MOST_TERMS`; the types `CalculatedFact`, `Formula`,
+  `Aggregation`, `AggregateFunction` and `TimeWindow`, generated from the
+  crate's; `Names.list`, and `Say.listing`; messages `calculated.*`,
+  `function.*`, `arithmetic.*`, `window.*`, `sentence.aggregate.*`,
+  `sentence.window.*`, `sentence.arithmetic.*` and the problems of a
+  calculated fact. What the pickers offer is what the crate takes, held by
+  a contract fixture (`aggregations`). The demo has a rule about customers
+  with a calculated fact, which its backtest computes.
+
 ## 0.5.0 — 2026-12-04
 
 Views in the catalogue, and relations over keys that carry a tenant named
