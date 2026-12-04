@@ -558,16 +558,17 @@ use async_trait::async_trait;
 use magic_automations::engine::{Failure, SharedFact, SharedFacts};
 use magic_automations::Formula;
 
-struct Kept(sqlx::PgPool);
+struct Kept;
 
 #[async_trait]
 impl SharedFacts for Kept {
-    async fn shared(&self, owner: &str) -> Result<Vec<SharedFact>, Failure> {
+    // `conn` is the engine's: the transaction that saves a rule, when one is.
+    async fn shared(&self, conn: &mut sqlx::PgConnection, owner: &str) -> Result<Vec<SharedFact>, Failure> {
         let rows: Vec<(String, String, sqlx::types::Json<Formula>, Option<String>)> = sqlx::query_as(
             "SELECT subject, name, formula, description FROM shared_facts WHERE owner = $1",
         )
         .bind(owner)
-        .fetch_all(&self.0)
+        .fetch_all(conn)
         .await
         .map_err(|e| Failure::transient(e.to_string()))?;
         Ok(rows
@@ -582,7 +583,7 @@ impl SharedFacts for Kept {
             .collect())
     }
 }
-// Engine::builder(pool.clone(), facts).shared_facts(Kept(pool)).build()
+// Engine::builder(pool, facts).shared_facts(Kept).build()
 ```
 
 The engine asks for an owner's shared facts when it saves one of its rules
@@ -652,13 +653,16 @@ change that would break one.
 The rest is the application's, over two functions: `Definition::shared_uses`
 says which shared facts a rule names — so how many rules use one (the
 editor's `SharedFact::rules`, which is never stored), which, and whether
-one may be archived — and `Definition::rename_shared` renames one in a rule.
-A rename is the shared fact and every rule that names it, in one
-transaction, holding the owner: the application renames its shared fact
-and `Engine::rename_shared_in` renames it in every rule of the owner, each a new version — whose follow-ups and
-approvals that wait are cancelled, as any new version's are. It refuses a
-name that does not check, and a rule whose own fact has the new name or
-that would not check renamed (`Error::Renaming`, naming the rule).
+one may be archived — and `Definition::rename_shared` renames one in a
+rule. Whatever changes or removes an owner's shared facts holds the owner
+first, and decides once it does: an archive counts the rules that use the
+fact while it holds it. A rename is the shared fact and every rule that
+names it, in one transaction holding the owner: the application renames
+its shared fact, and `Engine::rename_shared_in` renames it in every rule of
+the owner, each a new version — whose follow-ups and approvals that wait
+are cancelled, as any new version's are. It refuses a name that does not
+check, and a rule whose own fact has the new name or that would not check
+renamed (`Error::Renaming`, naming the rule).
 
 A rule's own facts are in its definition, so they are archived and
 restored with it. `Engine::describe` is told the owner's shared facts

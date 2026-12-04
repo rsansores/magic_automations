@@ -12,7 +12,9 @@ leaving the rule.
 - **`SharedFact`** (a subject, a name, a `Formula`, a description, and the
   number of rules that name it, for an editor) and the **`SharedFacts`**
   trait, `Builder::shared_facts`: the engine asks for an owner's shared
-  facts when it saves one of its rules and each time one runs, so a shared
+  facts — through a connection of its own, the transaction that saves a
+  rule when one does — when it saves one of its rules and each time one
+  runs, so a shared
   fact changed changes every rule that names it from its next run — no new
   version of any of them — and its backtests, which test the past with the
   facts as they are now. A rule names one as it names any fact: `spent_30d`

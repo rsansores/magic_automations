@@ -170,10 +170,11 @@ How the host keeps them:
 1. Answer its owner's shared facts in the catalogue, each with how many
    rules name it (`Definition::shared_uses` over the owner's rules).
 2. On save, in one transaction: hold the owner (`Engine::lock_owner`),
-   read its shared facts, call `Engine::check_saving(saving, shared,
-previous)`, store `saving.create` and `saving.update`, and save the rule
-   with `Engine::create_in` or `Engine::edit_in`, given what `check_saving`
-   answered; hand a refusal back as `invalid`.
+   read its shared facts, call `Engine::check_saving`, store
+   `saving.create` and `saving.update`, and save the rule with
+   `Engine::create_in` or `Engine::edit_in`, given what `check_saving`
+   answered; hand a refusal back as `invalid`. Archive or rename a shared
+   fact holding the owner too.
 3. Give the engine the same facts (`SharedFacts`), which it reads at each
    run. A shared fact the catalogue comes to hold as the editor made it is
    the catalogue's, and leaves the rule's facts.

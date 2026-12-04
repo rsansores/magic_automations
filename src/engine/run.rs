@@ -142,7 +142,7 @@ impl Engine {
         scope: &Scope,
         at: SystemTime,
     ) -> Result<Vec<Row>, Error> {
-        let shared = self.shared_of(&rule.owner).await?;
+        let shared = self.shared_now(&rule.owner).await?;
         let around = Around {
             shared: &shared,
             past: None,

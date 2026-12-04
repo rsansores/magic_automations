@@ -110,7 +110,7 @@ impl Engine {
                 .collect::<BTreeMap<_, _>>()
         });
         let past = past.filter(|p| !p.is_empty());
-        let shared = self.shared_of(&rule.owner).await?;
+        let shared = self.shared_now(&rule.owner).await?;
         let around = Around {
             shared: &shared,
             past: past.as_ref(),

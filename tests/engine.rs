@@ -290,7 +290,7 @@ struct Shared(Arc<Mutex<BTreeMap<String, Vec<SharedFact>>>>);
 
 #[async_trait]
 impl SharedFacts for Shared {
-    async fn shared(&self, owner: &str) -> Result<Vec<SharedFact>, Failure> {
+    async fn shared(&self, _: &mut PgConnection, owner: &str) -> Result<Vec<SharedFact>, Failure> {
         Ok(self
             .0
             .lock()
@@ -2091,18 +2091,22 @@ async fn a_rules_own_fact_takes_the_place_of_a_shared_fact_of_its_name(pool: PgP
 }
 
 /// The owners' shared facts kept in the application's own table.
-struct Kept(PgPool);
+struct Kept;
 
 #[async_trait]
 impl SharedFacts for Kept {
-    async fn shared(&self, owner: &str) -> Result<Vec<SharedFact>, Failure> {
+    async fn shared(
+        &self,
+        conn: &mut PgConnection,
+        owner: &str,
+    ) -> Result<Vec<SharedFact>, Failure> {
         let rows: Vec<(
             String,
             String,
             sqlx::types::Json<magic_automations::Formula>,
         )> = sqlx::query_as("SELECT subject, name, formula FROM shared_facts WHERE owner = $1")
             .bind(owner)
-            .fetch_all(&self.0)
+            .fetch_all(conn)
             .await
             .map_err(|e| Failure::transient(e.to_string()))?;
         Ok(rows
@@ -2139,12 +2143,16 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
     .unwrap();
     let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
     let engine = Engine::builder(pool.clone(), facts)
-        .shared_facts(Kept(pool.clone()))
+        .shared_facts(Kept)
         .notifier(shop.notices.clone())
         .build();
     let stored = |owner: &'static str| {
         let pool = pool.clone();
-        async move { Kept(pool).shared(owner).await.unwrap() }
+        async move {
+            Kept.shared(&mut pool.acquire().await.unwrap(), owner)
+                .await
+                .unwrap()
+        }
     };
     let rule = Definition::new("customers", Trigger::Manual)
         .condition("spent_7d > 5.0")
@@ -2194,7 +2202,7 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         async move {
             let mut tx = pool.begin().await.unwrap();
             engine.lock_owner(&mut tx, "acme").await?;
-            let shared = Kept(pool.clone()).shared("acme").await.unwrap();
+            let shared = Kept.shared(&mut tx, "acme").await.unwrap();
             sqlx::query(
                 "UPDATE shared_facts SET name = $1 WHERE owner = 'acme' AND name = 'spent_7d'",
             )
@@ -2329,7 +2337,7 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         tokio::spawn(async move {
             let mut tx = pool.begin().await?;
             engine.lock_owner(&mut tx, "acme").await?;
-            let stored = Kept(pool.clone()).shared("acme").await.unwrap();
+            let stored = Kept.shared(&mut tx, "acme").await.unwrap();
             let after =
                 engine.check_saving(&Saving::new(stale.clone()), &stored, Some(&previous))?;
             engine.edit_in(&mut tx, id, stale, &after, None).await?;
@@ -2353,6 +2361,20 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
             .as_deref(),
         Some("spent_month > 5.0")
     );
+    // The shared facts are read through the save's own connection: one is
+    // enough.
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let lone = Engine::builder(one, engine.facts().as_ref().clone())
+        .shared_facts(Kept)
+        .build();
+    let mut month = on_spent();
+    month.condition = Some("spent_month > 0.0".into());
+    lone.create("acme", "Alone", month, None).await.unwrap();
     let run = engine
         .run(id, vec![vec![Value::Int(1)]], "r-1", None)
         .await

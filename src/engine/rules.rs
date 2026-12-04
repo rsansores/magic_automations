@@ -128,7 +128,7 @@ impl Engine {
     ) -> Result<Rule, Error> {
         let mut tx = self.pool().begin().await?;
         self.lock_owner(&mut tx, owner).await?;
-        let shared = self.shared_of(owner).await?;
+        let shared = self.shared_of(&mut tx, owner).await?;
         let id = self
             .create_in(&mut tx, owner, name, definition, &shared, by)
             .await?;
@@ -220,7 +220,7 @@ impl Engine {
         let owner = self.rule(rule).await?.owner;
         let mut tx = self.pool().begin().await?;
         self.lock_owner(&mut tx, &owner).await?;
-        let shared = self.shared_of(&owner).await?;
+        let shared = self.shared_of(&mut tx, &owner).await?;
         self.edit_in(&mut tx, rule, definition, &shared, by).await?;
         tx.commit().await?;
         self.rule(rule).await
@@ -291,10 +291,11 @@ impl Engine {
     /// save of the owner's rules ([`Engine::create_in`],
     /// [`Engine::edit_in`], [`Engine::rename_shared_in`], and
     /// [`Engine::create`] and [`Engine::edit`] in theirs) holds it first,
-    /// so one waits for another. An application that keeps its owners'
-    /// shared facts in the database takes it before it reads them to save,
-    /// so that what it read is what is there when it saves. Taken again in
-    /// the same transaction, it is held already.
+    /// so one waits for another. An application takes it before it reads
+    /// its owner's shared facts to save a rule, and before it changes or
+    /// removes one — an archive counts the rules that use the fact once it
+    /// holds it — so that what it read is what is there when it writes.
+    /// Taken again in the same transaction, it is held already.
     ///
     /// # Errors
     ///

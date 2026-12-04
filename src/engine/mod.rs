@@ -509,10 +509,25 @@ impl Engine {
     }
 
     /// The facts `owner` shares, as the application's [`SharedFacts`]
-    /// says; none without one.
-    pub(crate) async fn shared_of(&self, owner: &str) -> Result<Vec<SharedFact>, Error> {
+    /// says, read through `conn`; none without one.
+    pub(crate) async fn shared_of(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Vec<SharedFact>, Error> {
         match &self.0.shared {
-            Some(shared) => shared.shared(owner).await.map_err(Error::Failure),
+            Some(shared) => shared.shared(conn, owner).await.map_err(Error::Failure),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The same, through a connection of the pool.
+    pub(crate) async fn shared_now(&self, owner: &str) -> Result<Vec<SharedFact>, Error> {
+        match &self.0.shared {
+            Some(_) => {
+                self.shared_of(&mut *self.pool().acquire().await?, owner)
+                    .await
+            }
             None => Ok(Vec::new()),
         }
     }
