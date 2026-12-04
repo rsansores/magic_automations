@@ -69,6 +69,32 @@ impl core::marker::Unpin for magic_automations::engine::Action
 impl core::marker::UnsafeUnpin for magic_automations::engine::Action
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Action
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Action
+#[non_exhaustive] pub enum magic_automations::engine::CancelCause
+pub magic_automations::engine::CancelCause::Archived
+pub magic_automations::engine::CancelCause::Deactivated
+pub magic_automations::engine::CancelCause::NewVersion
+impl core::clone::Clone for magic_automations::engine::CancelCause
+pub fn magic_automations::engine::CancelCause::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::CancelCause
+impl core::cmp::PartialEq for magic_automations::engine::CancelCause
+pub fn magic_automations::engine::CancelCause::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::CancelCause
+pub fn magic_automations::engine::CancelCause::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::engine::CancelCause
+pub fn magic_automations::engine::CancelCause::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::engine::CancelCause
+impl core::marker::StructuralPartialEq for magic_automations::engine::CancelCause
+impl serde_core::ser::Serialize for magic_automations::engine::CancelCause
+pub fn magic_automations::engine::CancelCause::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::CancelCause
+pub fn magic_automations::engine::CancelCause::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::CancelCause
+impl core::marker::Send for magic_automations::engine::CancelCause
+impl core::marker::Sync for magic_automations::engine::CancelCause
+impl core::marker::Unpin for magic_automations::engine::CancelCause
+impl core::marker::UnsafeUnpin for magic_automations::engine::CancelCause
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::CancelCause
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::CancelCause
 #[non_exhaustive] pub enum magic_automations::engine::Cause
 pub magic_automations::engine::Cause::Event
 pub magic_automations::engine::Cause::Event::id: alloc::string::String
@@ -205,6 +231,7 @@ impl core::marker::UnsafeUnpin for magic_automations::engine::Entry
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Entry
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Entry
 #[non_exhaustive] pub enum magic_automations::engine::Error
+pub magic_automations::engine::Error::Archived(magic_automations::engine::RuleId)
 pub magic_automations::engine::Error::Broker(alloc::string::String)
 pub magic_automations::engine::Error::Database(sqlx_core::error::Error)
 pub magic_automations::engine::Error::Description(alloc::string::String)
@@ -217,6 +244,7 @@ pub magic_automations::engine::Error::NameTaken
 pub magic_automations::engine::Error::NameTaken::name: alloc::string::String
 pub magic_automations::engine::Error::NameTaken::owner: alloc::string::String
 pub magic_automations::engine::Error::NoHistory
+pub magic_automations::engine::Error::NotArchived(magic_automations::engine::RuleId)
 pub magic_automations::engine::Error::Period(alloc::string::String)
 pub magic_automations::engine::Error::Renaming
 pub magic_automations::engine::Error::Renaming::invalid: magic_automations::engine::Invalid
@@ -343,7 +371,8 @@ pub magic_automations::engine::Outcome::Approved::by: alloc::string::String
 pub magic_automations::engine::Outcome::Asked
 pub magic_automations::engine::Outcome::Asked::until: std::time::SystemTime
 pub magic_automations::engine::Outcome::Cancelled
-pub magic_automations::engine::Outcome::Cancelled::reason: alloc::string::String
+pub magic_automations::engine::Outcome::Cancelled::cause: magic_automations::engine::CancelCause
+pub magic_automations::engine::Outcome::Cancelled::detail: core::option::Option<alloc::string::String>
 pub magic_automations::engine::Outcome::Dead
 pub magic_automations::engine::Outcome::Dead::reason: alloc::string::String
 pub magic_automations::engine::Outcome::Done
@@ -376,7 +405,35 @@ impl core::marker::Unpin for magic_automations::engine::Outcome
 impl core::marker::UnsafeUnpin for magic_automations::engine::Outcome
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Outcome
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Outcome
+#[non_exhaustive] pub enum magic_automations::engine::RuleStatus
+pub magic_automations::engine::RuleStatus::Archived
+pub magic_automations::engine::RuleStatus::Live
+impl core::clone::Clone for magic_automations::engine::RuleStatus
+pub fn magic_automations::engine::RuleStatus::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::RuleStatus
+impl core::cmp::PartialEq for magic_automations::engine::RuleStatus
+pub fn magic_automations::engine::RuleStatus::eq(&self, &Self) -> bool
+impl core::default::Default for magic_automations::engine::RuleStatus
+pub fn magic_automations::engine::RuleStatus::default() -> Self
+impl core::fmt::Debug for magic_automations::engine::RuleStatus
+pub fn magic_automations::engine::RuleStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::engine::RuleStatus
+pub fn magic_automations::engine::RuleStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::engine::RuleStatus
+impl core::marker::StructuralPartialEq for magic_automations::engine::RuleStatus
+impl serde_core::ser::Serialize for magic_automations::engine::RuleStatus
+pub fn magic_automations::engine::RuleStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::RuleStatus
+pub fn magic_automations::engine::RuleStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::RuleStatus
+impl core::marker::Send for magic_automations::engine::RuleStatus
+impl core::marker::Sync for magic_automations::engine::RuleStatus
+impl core::marker::Unpin for magic_automations::engine::RuleStatus
+impl core::marker::UnsafeUnpin for magic_automations::engine::RuleStatus
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::RuleStatus
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::RuleStatus
 #[non_exhaustive] pub enum magic_automations::engine::RunOutcome
+pub magic_automations::engine::RunOutcome::Archived
 pub magic_automations::engine::RunOutcome::Completed
 pub magic_automations::engine::RunOutcome::Deactivated
 pub magic_automations::engine::RunOutcome::Failed
@@ -755,9 +812,12 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Drafted
 pub struct magic_automations::engine::Engine(_)
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::activate(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::activate_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::archive_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::create(&self, &str, &str, magic_automations::engine::Definition, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::create_in(&self, &mut sqlx_postgres::connection::PgConnection, &str, &str, magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&str>) -> core::result::Result<magic_automations::engine::RuleId, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::deactivate(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::deactivate_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::edit(&self, magic_automations::engine::RuleId, magic_automations::engine::Definition, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::edit_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&str>) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::halt(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
@@ -765,9 +825,10 @@ pub async fn magic_automations::engine::Engine::halt_all(&self, bool) -> core::r
 pub async fn magic_automations::engine::Engine::is_halted(&self) -> core::result::Result<bool, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::lock_owner(&self, &mut sqlx_postgres::connection::PgConnection, &str) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::rename_shared_in(&self, &mut sqlx_postgres::connection::PgConnection, &str, &[magic_automations::engine::SharedFact], &str, &str, core::option::Option<&str>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RuleId>, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::restore_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::resume(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::rule(&self, magic_automations::engine::RuleId) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
-pub async fn magic_automations::engine::Engine::rules(&self, &str) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Rule>, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::rules(&self, &str, magic_automations::engine::RuleStatus) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Rule>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::versions(&self, magic_automations::engine::RuleId) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Version>, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::approve(&self, magic_automations::engine::JobId, &str) -> core::result::Result<(), magic_automations::engine::Error>
@@ -1152,8 +1213,9 @@ impl core::clone::Clone for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::eq(&self, &Self) -> bool
-impl core::convert::From<(i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<magic_automations::engine::Entry>)> for magic_automations::engine::LogEntry
-pub fn magic_automations::engine::LogEntry::from((i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<magic_automations::engine::Entry>)) -> Self
+impl core::convert::TryFrom<(i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<serde_json::value::Value>)> for magic_automations::engine::LogEntry
+pub type magic_automations::engine::LogEntry::Error = serde_json::error::Error
+pub fn magic_automations::engine::LogEntry::try_from((i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<serde_json::value::Value>)) -> core::result::Result<Self, Self::Error>
 impl core::fmt::Debug for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for magic_automations::engine::LogEntry
@@ -1402,6 +1464,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Repl
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Reply
 #[non_exhaustive] pub struct magic_automations::engine::Rule
 pub magic_automations::engine::Rule::active: bool
+pub magic_automations::engine::Rule::archived_at: core::option::Option<std::time::SystemTime>
+pub magic_automations::engine::Rule::archived_by: core::option::Option<alloc::string::String>
 pub magic_automations::engine::Rule::created_at: std::time::SystemTime
 pub magic_automations::engine::Rule::definition: magic_automations::engine::Definition
 pub magic_automations::engine::Rule::halted: bool
@@ -1409,12 +1473,14 @@ pub magic_automations::engine::Rule::id: magic_automations::engine::RuleId
 pub magic_automations::engine::Rule::name: alloc::string::String
 pub magic_automations::engine::Rule::owner: alloc::string::String
 pub magic_automations::engine::Rule::version: i32
+impl magic_automations::engine::Rule
+pub fn magic_automations::engine::Rule::is_archived(&self) -> bool
 impl core::clone::Clone for magic_automations::engine::Rule
 pub fn magic_automations::engine::Rule::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::Rule
 pub fn magic_automations::engine::Rule::eq(&self, &Self) -> bool
-impl core::convert::From<(i64, alloc::string::String, alloc::string::String, i32, bool, bool, chrono::datetime::DateTime<chrono::offset::utc::Utc>, sqlx_core::types::json::Json<magic_automations::engine::Definition>)> for magic_automations::engine::Rule
-pub fn magic_automations::engine::Rule::from((i64, alloc::string::String, alloc::string::String, i32, bool, bool, chrono::datetime::DateTime<chrono::offset::utc::Utc>, sqlx_core::types::json::Json<magic_automations::engine::Definition>)) -> Self
+impl core::convert::From<(i64, alloc::string::String, alloc::string::String, i32, bool, bool, chrono::datetime::DateTime<chrono::offset::utc::Utc>, sqlx_core::types::json::Json<magic_automations::engine::Definition>, core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>, core::option::Option<alloc::string::String>)> for magic_automations::engine::Rule
+pub fn magic_automations::engine::Rule::from((i64, alloc::string::String, alloc::string::String, i32, bool, bool, chrono::datetime::DateTime<chrono::offset::utc::Utc>, sqlx_core::types::json::Json<magic_automations::engine::Definition>, core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>, core::option::Option<alloc::string::String>)) -> Self
 impl core::fmt::Debug for magic_automations::engine::Rule
 pub fn magic_automations::engine::Rule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for magic_automations::engine::Rule

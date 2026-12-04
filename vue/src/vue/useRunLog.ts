@@ -49,8 +49,11 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
           at: when(outcome.at),
         })
       case 'dead':
-      case 'cancelled':
-        return t(`log.outcome.${outcome.outcome}`, { reason: outcome.reason })
+        return t('log.outcome.dead', { reason: outcome.reason })
+      case 'cancelled': {
+        const cause = t(`log.outcome.cancelled.${outcome.cause}`)
+        return outcome.detail ? t('log.outcome.cancelled.detail', { cause, detail: outcome.detail }) : cause
+      }
       case 'asked':
         return t('log.outcome.asked', { until: when(outcome.until) })
       case 'approved':

@@ -223,10 +223,24 @@ describe('the views', () => {
     expect([...html.matchAll(/class="ma-state" data-state="(\w+)"/g)].map((m) => m[1])).toEqual([
       'active',
       'halted',
-      'inactive',
+      'archived',
     ])
     expect(html.match(/class="ma-ai"/g)).toHaveLength(1)
+    expect(html).not.toContain('ma-restore')
     expect(text(await render(RuleList, { rules: [] }))).toContain('No rules yet.')
+  })
+
+  it('list the live rules or the archived apart, an archived one restorable', async () => {
+    const live = text(await render(RuleList, { rules, status: 'live' }))
+    expect(live).toContain('Lapsed VIP customers')
+    expect(live).not.toContain('Welcome')
+    const html = await render(RuleList, { rules, status: 'archived', restorable: true })
+    const words = text(html)
+    expect(words).not.toContain('Lapsed VIP customers')
+    expect(words).toContain('Welcome')
+    expect(words).toContain('Archived')
+    expect(html.match(/class="ma-restore"/g)).toHaveLength(1)
+    expect(words).toContain('Restore')
   })
 
   it('say the sentence a rule reads as, its when set apart', async () => {
@@ -257,6 +271,17 @@ describe('the views', () => {
     expect(ai).toContain('The AI answered yes, 93% sure (at least 80%).')
     expect(ai).toContain('AI: 0.0003')
     expect(ai).toContain('It failed: the database went away')
+    expect(ai).toContain('Cancelled: the rule was deactivated.')
+    expect(ai).toContain('Cancelled: a new version of the rule was saved.')
+    expect(ai).toContain('Cancelled: the rule was archived. (503)')
+    const es = text(
+      await render(RunLog, {
+        entries: aiLog,
+        locale: 'es',
+        messages: { es: { 'log.outcome.cancelled.archived': 'Cancelado: regla archivada' } },
+      }),
+    )
+    expect(es).toContain('Cancelado: regla archivada (503)')
     expect(text(await render(RunLog, { entries: [] }))).toContain('Nothing logged.')
   })
 

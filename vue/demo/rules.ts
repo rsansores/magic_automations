@@ -59,6 +59,8 @@ export const rules: Rule[] = [
     active: true,
     halted: false,
     created_at: '2026-09-14T15:02:00Z',
+    archived_at: null,
+    archived_by: null,
   },
   {
     id: 2,
@@ -88,6 +90,8 @@ export const rules: Rule[] = [
     active: true,
     halted: false,
     created_at: '2026-10-02T13:40:00Z',
+    archived_at: null,
+    archived_by: null,
   },
   {
     id: 3,
@@ -126,6 +130,8 @@ export const rules: Rule[] = [
     active: true,
     halted: true,
     created_at: '2026-10-20T16:15:00Z',
+    archived_at: null,
+    archived_by: null,
   },
   {
     id: 4,
@@ -158,6 +164,8 @@ export const rules: Rule[] = [
     active: false,
     halted: false,
     created_at: '2026-11-03T10:00:00Z',
+    archived_at: '2026-11-30T09:00:00Z',
+    archived_by: 'James',
   },
   {
     id: 5,
@@ -194,6 +202,8 @@ export const rules: Rule[] = [
     active: true,
     halted: false,
     created_at: '2026-11-28T11:20:00Z',
+    archived_at: null,
+    archived_by: null,
   },
 ]
 

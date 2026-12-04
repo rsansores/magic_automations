@@ -240,6 +240,17 @@ pub(crate) mod rfc3339 {
         s.serialize_str(&super::rfc3339(*time))
     }
 
+    /// The same, for a moment that may be none: `null`.
+    pub(crate) fn optional<S: Serializer>(
+        time: &Option<SystemTime>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match time {
+            Some(time) => s.serialize_some(&super::rfc3339(*time)),
+            None => s.serialize_none(),
+        }
+    }
+
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
         let text = String::deserialize(d)?;
         match text.as_str() {

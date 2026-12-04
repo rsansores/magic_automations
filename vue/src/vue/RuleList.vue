@@ -1,23 +1,27 @@
 <script setup lang="ts">
 // The rules of an owner, one row each: its name and subject, whether it
 // asks the AI, when it runs, what it did lately (the host's, in the
-// `activity` slot) and whether it runs. Picking one says `open`.
+// `activity` slot) and whether it runs. Picking one says `open`. `status`
+// keeps the live rules or the archived; an archived one offers to be
+// restored, saying `restore`, when the list is `restorable`.
 import type { Catalogue } from '../core/catalogue.js'
 import type { Rule } from '../core/contract/types.js'
 import type { Messages } from '../core/i18n.js'
 import type { Names } from '../core/names.js'
-import type { RuleRow } from '../core/rules.js'
+import type { RuleRow, RuleStatus } from '../core/rules.js'
 import { useRuleList } from './useRuleList.js'
 
 const props = defineProps<{
   rules: Rule[] | null | undefined
   query?: string
+  status?: RuleStatus
+  restorable?: boolean
   catalogue?: Catalogue
   locale?: string
   messages?: Messages
   names?: Partial<Names>
 }>()
-const emit = defineEmits<{ open: [rule: Rule] }>()
+const emit = defineEmits<{ open: [rule: Rule]; restore: [rule: Rule] }>()
 defineSlots<{
   name?: (props: { row: RuleRow & { when: string } }) => unknown
   activity?: (props: { row: RuleRow & { when: string } }) => unknown
@@ -27,6 +31,7 @@ defineSlots<{
 
 const { rows, t, names } = useRuleList(() => props.rules, {
   query: () => props.query,
+  status: () => props.status,
   catalogue: () => props.catalogue,
   locale: () => props.locale,
   messages: () => props.messages,
@@ -59,7 +64,15 @@ const { rows, t, names } = useRuleList(() => props.rules, {
         <td><slot name="activity" :row="row" /></td>
         <td>
           <slot name="state" :row="row"
-            ><span class="ma-state" :data-state="row.state">{{ t(`state.${row.state}`) }}</span></slot
+            ><span class="ma-state" :data-state="row.state">{{ t(`state.${row.state}`) }}</span
+            ><button
+              v-if="restorable && row.state === 'archived'"
+              type="button"
+              class="ma-restore"
+              @click.stop="emit('restore', row.rule)"
+            >
+              {{ t('list.restore') }}
+            </button></slot
           >
         </td>
       </tr>

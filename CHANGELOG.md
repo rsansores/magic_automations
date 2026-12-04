@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.10.0 — unreleased
+
+Rules archived and restored, the causes of a cancellation typed, and the
+switches run in the application's transaction.
+
+- **`Engine::archive_in(conn, rule, by)`**, in the application's
+  transaction, so that what it records of the archive commits with it: the
+  rule is inactive; every job it has not run — follow-ups, approvals that
+  wait, retries — is cancelled; a sweep of it under way loses its lease and
+  fires nothing more; no event, sweep, request, follow-up or approval runs
+  it; and its name is free for another rule of its owner. A rule archived
+  already is refused (**`Error::Archived`**), as are activating, running,
+  sweeping, editing it and retrying a job of it by hand.
+- **`Engine::restore_in(conn, rule)`** brings an archived rule back,
+  inactive; **`Error::NotArchived`** for a live one, **`Error::NameTaken`**
+  when a live rule of the owner has its name. Both hold the owner
+  (`Engine::lock_owner`) and answer the rule: the README says how an
+  application restores, in the same transaction, the archived shared facts
+  the rule names (`Definition::shared_uses`).
+- **`Rule::archived_at`**, **`Rule::archived_by`**, `Rule::is_archived`.
+- **`Engine::activate_in`** and **`Engine::deactivate_in`** take the
+  application's transaction; `Engine::activate` and `Engine::deactivate`
+  are the same, each in a transaction of its own.
+- A job running as its rule is deactivated or archived leaves nothing to
+  run: what runs after it is cancelled, a failure that would have been
+  retried cancels it, and an approval it asked for is cancelled. An
+  approval answered as its rule is deactivated or archived waits for it,
+  rather than deadlocking with it.
+- **`RunOutcome::Archived`**: a run whose rule was archived while it ran.
+- **Breaking:** `Outcome::Cancelled { cause, detail }` —
+  **`CancelCause`** (`new_version`, `deactivated`, `archived`), what a front
+  end words in its language, and the failure a cancelled retry would have
+  run again for — replaces `Outcome::Cancelled { reason }`. A cancellation
+  logged by an earlier version is read with its cause.
+- **Breaking:** `Engine::rules(owner, status)` lists the live rules
+  (**`RuleStatus::Live`**) or the archived (`RuleStatus::Archived`).
+- **Schema version 2** (`engine::migration(2)`): `rules.archived_at` and
+  `rules.archived_by`; a rule's name is unique among its owner's rules that
+  are not archived; an archived rule is inactive. `engine::install` brings
+  a database of version 1 there; an application with migrations of its own
+  runs step 2 in one.
+- **`magic_automations_vue`**: `Rule` carries `archived_at` and
+  `archived_by`; a rule's state is `archived` (`state.archived`);
+  `RuleList` keeps the live rules or the archived (`status`, as
+  `useRuleList`'s `status`, `statusOf`), and shows an archived one a
+  restore button when `restorable`, which emits `restore`
+  (`list.restore`). The run log says a cancellation by its cause.
+  **Breaking:** `log.outcome.cancelled` is
+  `log.outcome.cancelled.new_version`, `.deactivated` and `.archived`, with
+  `log.outcome.cancelled.detail` (`{cause} ({detail})`) when it has a
+  detail; `log.finished.archived` is new.
+
 ## 0.9.0 — 2026-12-04
 
 Facts an owner declares of its own: the fields a tenant adds to its

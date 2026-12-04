@@ -930,7 +930,7 @@ they defer fire at the next one), and quiet hours, during which a message
 waits rather than goes. One sweep of a rule runs at a time, start to end
 (another is refused, `Error::Sweeping`, and a due tick waits for it), and
 a row is decided under its rule's lock, so an entry fires once; a rule
-deactivated or edited while it runs fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
+deactivated, archived or edited while it runs fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
 every rule's: nothing fires and no job runs until it is off.
 
 ### Actions
@@ -953,7 +953,60 @@ wait, as often as allowed; one that fails for good — a refusal, a timeout,
 which may have sent — is dead at once, and runs again only by
 `Engine::retry`. A job whose process stopped while it ran is dead, never
 run twice. A new version cancels the follow-ups and approvals that wait;
-deactivating a rule cancels every job it has not run.
+deactivating a rule cancels every job it has not run — and a job running
+as it is deactivated leaves nothing to run after it, nor a retry. The log
+says why each was cancelled as a `CancelCause` (`new_version`,
+`deactivated`, `archived`), for a front end to word in its language.
+
+### Switches in the application's transaction
+
+`Engine::activate_in` and `Engine::deactivate_in` take the application's
+transaction, so that the record it keeps of the change — an audit row —
+and the rule's state commit together or not at all (`Engine::activate` and
+`Engine::deactivate` are the same, each in a transaction of its own).
+
+A rule is archived (`Engine::archive_in`) rather than deleted: it is
+inactive; every job it has not run — follow-ups, approvals that wait,
+retries — is cancelled (`CancelCause::Archived`); a sweep of it under way
+loses its lease and fires nothing more; no event, sweep, request, follow-up
+or approval runs it; and its name is free, so the owner may make another
+rule of it. `Engine::rules(owner, RuleStatus::Archived)` lists the archived
+apart from the live ones, and `Rule::archived_at` says when. Restoring one
+(`Engine::restore_in`) brings it back inactive, refused with
+`Error::NameTaken` when a live rule has its name meanwhile. Archiving an
+archived rule is refused with `Error::Archived` — as are activating,
+running and editing one — and restoring a live one with
+`Error::NotArchived`: the application answers both as a conflict. Both hold
+the owner (`Engine::lock_owner`), so a create or another restore of the
+same name waits for them.
+
+A shared fact a rule names may be archived while the rule is: restoring
+the rule restores the archived shared facts it names, in the same
+transaction. `Engine::restore_in` answers the rule restored, and its
+definition says which shared facts it names:
+
+```rust,no_run
+use magic_automations::engine::{Engine, Error, RuleId, SharedFact};
+
+# async fn all_shared(tx: &mut sqlx::PgConnection, owner: &str) -> Vec<SharedFact> { Vec::new() }
+# async fn unarchive(tx: &mut sqlx::PgConnection, owner: &str, names: &[String]) {}
+# async fn audit(tx: &mut sqlx::PgConnection, what: &str, rule: RuleId) {}
+async fn restore(engine: &Engine, pool: &sqlx::PgPool, rule: RuleId) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    // Holds the owner; `NotArchived` and `NameTaken` are the application's 409.
+    let restored = engine.restore_in(&mut tx, rule).await?;
+    let owner = &restored.owner;
+    // The application's own: the owner's shared facts, live and archived.
+    let shared = all_shared(&mut tx, owner).await;
+    let owned = engine.owner_facts(&mut tx, owner).await?;
+    let names = restored.definition.shared_uses(&engine.facts_for(&owned), &shared);
+    // The application's own: those of `names` that are archived, restored.
+    unarchive(&mut tx, owner, &names).await;
+    audit(&mut tx, "restored", rule).await;
+    tx.commit().await?;
+    Ok(())
+}
+```
 
 ### Describing a rule in words
 

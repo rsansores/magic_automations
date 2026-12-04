@@ -258,8 +258,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownRule`], [`Error::Inactive`]; and as
-    /// [`Engine::handle`].
+    /// [`Error::UnknownRule`], [`Error::Archived`], [`Error::Inactive`];
+    /// and as [`Engine::handle`].
     pub async fn run(
         &self,
         rule: RuleId,
@@ -268,6 +268,9 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
+        if rule.is_archived() {
+            return Err(Error::Archived(rule.id));
+        }
         if !rule.active {
             return Err(Error::Inactive(rule.id));
         }
@@ -289,13 +292,17 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Inactive`],
+    /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Archived`],
+    /// [`Error::Inactive`],
     /// [`Error::Sweeping`] while another sweep of it runs; and as
     /// [`Engine::handle`].
     pub async fn sweep(&self, rule: RuleId) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
         if !matches!(rule.definition.trigger, Trigger::Sweep { .. }) {
             return Err(Invalid::new("trigger", "only a sweep rule is swept").into());
+        }
+        if rule.is_archived() {
+            return Err(Error::Archived(rule.id));
         }
         if !rule.active {
             return Err(Error::Inactive(rule.id));
@@ -817,10 +824,11 @@ impl Engine {
             .execute(&mut *tx)
             .await?;
         let now = self.now();
-        type State = (bool, bool, i32, bool, Option<i64>);
+        type State = (bool, bool, i32, bool, Option<i64>, bool);
         let state: Option<State> = sqlx::query_as(
             "SELECT active, halted, version, \
-                    (SELECT halted FROM magic_automations.engine WHERE id = 1), sweep_run \
+                    (SELECT halted FROM magic_automations.engine WHERE id = 1), sweep_run, \
+                    archived_at IS NOT NULL \
              FROM magic_automations.rules WHERE id = $1 FOR SHARE",
         )
         .bind(firing.rule.0)
@@ -828,11 +836,12 @@ impl Engine {
         .await?;
         let stopped = match state {
             None => Some(RunOutcome::Deactivated),
-            Some((_, halted, _, all, _)) if halted || all => Some(RunOutcome::Halted),
+            Some((.., true)) => Some(RunOutcome::Archived),
+            Some((_, halted, _, all, ..)) if halted || all => Some(RunOutcome::Halted),
             Some((false, ..)) => Some(RunOutcome::Deactivated),
             Some((_, _, version, ..)) if version != firing.version => Some(RunOutcome::Superseded),
             // A sweep fires only while the rule is still its own.
-            Some((.., holder)) if sweep && holder != Some(firing.run.0) => {
+            Some((.., holder, _)) if sweep && holder != Some(firing.run.0) => {
                 Some(RunOutcome::LeaseLost)
             }
             Some(_) => None,

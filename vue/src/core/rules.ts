@@ -6,12 +6,23 @@ import type { Action, Rule, Version } from './contract/types.js'
 import { changedSteps, walkActions, type Step } from './rule.js'
 import { parseMoment } from './time.js'
 
-/** Whether a rule runs: active, inactive, or active and halted by its kill
- * switch. */
-export type RuleState = 'active' | 'inactive' | 'halted'
+/** Whether a rule runs: active, inactive, active and halted by its kill
+ * switch, or archived — inactive, and set apart until it is restored. */
+export type RuleState = 'active' | 'inactive' | 'halted' | 'archived'
 
-export function stateOf(rule: Pick<Rule, 'active' | 'halted'>): RuleState {
+export function stateOf(
+  rule: Pick<Rule, 'active' | 'halted'> & Partial<Pick<Rule, 'archived_at'>>,
+): RuleState {
+  if (rule.archived_at != null) return 'archived'
   return rule.halted ? 'halted' : rule.active ? 'active' : 'inactive'
+}
+
+/** Which rules a list shows: the live ones — active or not — or the
+ * archived, as `Engine::rules` reads them apart. */
+export type RuleStatus = 'live' | 'archived'
+
+export function statusOf(rule: Pick<Rule, 'archived_at'>): RuleStatus {
+  return rule.archived_at == null ? 'live' : 'archived'
 }
 
 export interface RuleRow {

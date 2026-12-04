@@ -279,8 +279,12 @@ pub enum Outcome {
     },
     /// It will not run.
     Cancelled {
-        /// Why.
-        reason: String,
+        /// Why: what a front end words in its language.
+        cause: CancelCause,
+        /// What else there is to say, as the engine words it: the failure
+        /// a retry cancelled would have run again for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// An approval was asked for, and waits for an answer.
     Asked {
@@ -307,6 +311,21 @@ pub enum Outcome {
     NoLongerHolds,
 }
 
+/// Why a job was cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CancelCause {
+    /// A new version of its rule was saved: the follow-ups and approvals of
+    /// the versions before are cancelled.
+    NewVersion,
+    /// Its rule was deactivated.
+    Deactivated,
+    /// Its rule was archived.
+    Archived,
+}
+
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -321,6 +340,8 @@ pub enum RunOutcome {
     Halted,
     /// The rule was deactivated while it ran: nothing more fires.
     Deactivated,
+    /// The rule was archived while it ran: nothing more fires.
+    Archived,
     /// A new version of the rule was saved while it ran: nothing more fires
     /// of this one.
     Superseded,
@@ -444,24 +465,55 @@ pub(crate) type Read = (
     i64,
     i32,
     Option<String>,
-    sqlx::types::Json<Entry>,
+    sqlx::types::Json<serde_json::Value>,
 );
 
 /// The columns a [`Read`] reads, in its order.
 pub(crate) const COLUMNS: &str = "id, at, run, rule_id, version, subject, entry";
 
-impl From<Read> for LogEntry {
-    fn from((id, at, run, rule, version, subject, entry): Read) -> Self {
-        LogEntry {
+impl TryFrom<Read> for LogEntry {
+    type Error = serde_json::Error;
+
+    fn try_from((id, at, run, rule, version, subject, entry): Read) -> Result<Self, Self::Error> {
+        Ok(LogEntry {
             id,
             at: at.into(),
             run: RunId(run),
             rule: RuleId(rule),
             version,
             key: subject.as_deref().map(key_of),
-            entry: entry.0,
+            entry: serde_json::from_value(upgraded(entry.0))?,
+        })
+    }
+}
+
+/// An entry as this build reads it: a cancellation logged before 0.10
+/// said its cause in words (`reason`), which were one of two.
+fn upgraded(mut entry: serde_json::Value) -> serde_json::Value {
+    let outcome = entry.get_mut("outcome").and_then(|o| o.as_object_mut());
+    if let Some(outcome) = outcome.filter(|o| o.get("outcome").is_some_and(|o| o == "cancelled")) {
+        if let Some(reason) = outcome.remove("reason") {
+            let cause = if reason == "a new version of the rule" {
+                CancelCause::NewVersion
+            } else {
+                CancelCause::Deactivated
+            };
+            outcome.insert("cause".to_owned(), serde_json::json!(cause));
         }
     }
+    entry
+}
+
+/// The rows of the log, read.
+fn entries(rows: Vec<Read>) -> Result<Vec<LogEntry>, Error> {
+    rows.into_iter()
+        .map(|row| {
+            let id = row.0;
+            LogEntry::try_from(row).map_err(|e| {
+                Error::Schema(format!("log entry {id} is not one this build reads: {e}"))
+            })
+        })
+        .collect()
 }
 
 impl Engine {
@@ -478,7 +530,7 @@ impl Engine {
         .bind(run.0)
         .fetch_all(self.pool())
         .await?;
-        Ok(rows.into_iter().map(LogEntry::from).collect())
+        entries(rows)
     }
 
     /// The log of `rule`, the latest first, `limit` entries at most: after
@@ -521,7 +573,7 @@ impl Engine {
                 .await?
             }
         };
-        Ok(rows.into_iter().map(LogEntry::from).collect())
+        entries(rows)
     }
 }
 
@@ -554,6 +606,49 @@ mod tests {
         for refused in ["", "1", "a:1", "1:b", "1:2:3"] {
             assert!(refused.parse::<LogCursor>().is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_cancellation_logged_in_words_is_read_as_its_cause() {
+        let cancelled = |reason: &str| {
+            let entry = serde_json::json!({
+                "kind": "action", "job": 3, "step": "0", "action": "follow_up",
+                "outcome": {"outcome": "cancelled", "reason": reason},
+            });
+            match serde_json::from_value(upgraded(entry)).unwrap() {
+                Entry::Action {
+                    outcome: Outcome::Cancelled { cause, detail },
+                    ..
+                } => (cause, detail),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            cancelled("a new version of the rule"),
+            (CancelCause::NewVersion, None)
+        );
+        assert_eq!(
+            cancelled("the rule was deactivated"),
+            (CancelCause::Deactivated, None)
+        );
+        let now = Entry::Action {
+            job: JobId(3),
+            step: "0".into(),
+            action: "send".into(),
+            outcome: Outcome::Cancelled {
+                cause: CancelCause::Archived,
+                detail: Some("503".into()),
+            },
+        };
+        let json = serde_json::to_value(&now).unwrap();
+        assert_eq!(
+            json["outcome"],
+            serde_json::json!({"outcome": "cancelled", "cause": "archived", "detail": "503"})
+        );
+        assert_eq!(
+            serde_json::from_value::<Entry>(upgraded(json)).unwrap(),
+            now
+        );
     }
 
     #[test]

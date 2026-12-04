@@ -7,11 +7,12 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as Days, TimeZone, Utc};
 use magic_automations::engine::{
-    self, Action, ActionExecutor, Ai, AiCondition, CalculatedFact, Cause, Channel, Channels,
-    Content, Cost, Decision, Definition, Document, DocumentRequest, Documents, DraftReply,
-    DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure, Guard,
-    Guards, History, Interval, JobState, MissingKind, Named, Notice, Notifier, Outcome, Question,
-    QuietHours, Reply, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
+    self, Action, ActionExecutor, Ai, AiCondition, CalculatedFact, CancelCause, Cause, Channel,
+    Channels, Content, Cost, Decision, Definition, Document, DocumentRequest, Documents,
+    DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure,
+    Guard, Guards, History, Interval, JobState, MissingKind, Named, Notice, Notifier, Outcome,
+    Question, QuietHours, Reply, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger,
+    Variable, Vocabulary,
 };
 use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
@@ -611,7 +612,14 @@ async fn a_rule_that_does_not_check_is_not_saved(pool: PgPool) {
         .create("other", "R", overdue(), None)
         .await
         .unwrap();
-    assert_eq!(shop.engine.rules("acme").await.unwrap().len(), 1);
+    assert_eq!(
+        shop.engine
+            .rules("acme", RuleStatus::Live)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 // Sweeps.
@@ -1393,8 +1401,8 @@ async fn a_new_version_cancels_the_follow_ups_and_approvals_that_wait_and_deacti
     let cancelled = log
         .iter()
         .filter(|e| {
-            matches!(&e.entry, Entry::Action { outcome: Outcome::Cancelled { reason }, .. }
-                if reason == "a new version of the rule")
+            matches!(&e.entry, Entry::Action { outcome: Outcome::Cancelled { cause, detail: None }, .. }
+                if *cause == CancelCause::NewVersion)
         })
         .count();
     assert_eq!(cancelled, 2);
@@ -1413,6 +1421,416 @@ async fn kinds(shop: &Shop, rule: engine::RuleId, state: JobState) -> Vec<&'stat
         .into_iter()
         .map(|j| j.action.kind())
         .collect()
+}
+
+// Archiving and restoring.
+
+/// Archives `rule` in a transaction of the application's, by `by`.
+async fn archive(shop: &Shop, rule: engine::RuleId) -> Result<engine::Rule, Error> {
+    let mut tx = shop.pool.begin().await.unwrap();
+    let archived = shop.engine.archive_in(&mut tx, rule, Some("ann")).await?;
+    tx.commit().await.unwrap();
+    Ok(archived)
+}
+
+/// Restores `rule` in a transaction of the application's.
+async fn restore(shop: &Shop, rule: engine::RuleId) -> Result<engine::Rule, Error> {
+    let mut tx = shop.pool.begin().await.unwrap();
+    let restored = shop.engine.restore_in(&mut tx, rule).await?;
+    tx.commit().await.unwrap();
+    Ok(restored)
+}
+
+/// The causes of the cancellations the log of `rule` says.
+async fn cancellations(shop: &Shop, rule: engine::RuleId) -> Vec<(CancelCause, Option<String>)> {
+    shop.engine
+        .rule_log(rule, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.entry {
+            Entry::Action {
+                outcome: Outcome::Cancelled { cause, detail },
+                ..
+            } => Some((cause, detail)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn block_after_approval() -> Definition {
+    Definition::new("customers", Trigger::Manual)
+        .action(Action::Approval {
+            audience: "managers".into(),
+            title: "Block {{name}}?".into(),
+            message: "{{name}} owes.".into(),
+            expires: Interval::hours(72),
+            then: vec![Action::Execute {
+                operation: "block_customer".into(),
+                input: json!({"customer": "{{id}}"}),
+            }],
+        })
+        .action(Action::FollowUp {
+            after: Interval::days(3),
+            recheck: None,
+            then: vec![notify("again")],
+        })
+}
+
+#[sqlx::test]
+async fn an_archived_rule_is_inactive_runs_nothing_and_frees_its_name(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Block", block_after_approval()).await;
+    let keys = vec![vec![Value::Int(1)], vec![Value::Int(2)]];
+    shop.engine.run(rule.id, keys, "r", None).await.unwrap();
+    shop.work().await;
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await.len(), 2);
+    assert_eq!(kinds(&shop, rule.id, JobState::Pending).await.len(), 2);
+
+    let archived = archive(&shop, rule.id).await.unwrap();
+    assert!(archived.is_archived());
+    assert!(!archived.active);
+    assert_eq!(archived.archived_by.as_deref(), Some("ann"));
+    assert!(kinds(&shop, rule.id, JobState::Waiting).await.is_empty());
+    assert!(kinds(&shop, rule.id, JobState::Pending).await.is_empty());
+    assert_eq!(
+        cancellations(&shop, rule.id).await,
+        vec![(CancelCause::Archived, None); 4]
+    );
+    let json = serde_json::to_value(&archived).unwrap();
+    assert!(json["archived_at"].is_string(), "{json}");
+
+    // Nothing runs it, nothing changes it, and it is archived once.
+    let approval = shop.notices.0.lock().unwrap()[0].approval.unwrap();
+    assert!(matches!(
+        shop.engine.approve(approval, "carol").await,
+        Err(Error::Job(_, "answered"))
+    ));
+    let one = vec![vec![Value::Int(1)]];
+    assert!(matches!(
+        shop.engine.run(rule.id, one, "again", None).await,
+        Err(Error::Archived(id)) if id == rule.id
+    ));
+    assert!(matches!(
+        shop.engine.activate(rule.id).await,
+        Err(Error::Archived(_))
+    ));
+    assert!(matches!(
+        shop.engine
+            .edit(rule.id, block_after_approval(), None)
+            .await,
+        Err(Error::Archived(_))
+    ));
+    assert!(matches!(
+        archive(&shop, rule.id).await,
+        Err(Error::Archived(_))
+    ));
+    shop.work().await;
+    assert!(shop.writes.0.lock().unwrap().is_empty());
+
+    // Listed apart.
+    let live = |rules: Vec<engine::Rule>| rules.into_iter().map(|r| r.id).collect::<Vec<_>>();
+    assert!(live(shop.engine.rules("acme", RuleStatus::Live).await.unwrap()).is_empty());
+    assert_eq!(
+        live(
+            shop.engine
+                .rules("acme", RuleStatus::Archived)
+                .await
+                .unwrap()
+        ),
+        [rule.id]
+    );
+
+    // Its name is free, and taken back only while no live rule has it.
+    let again = shop
+        .engine
+        .create("acme", "Block", block_after_approval(), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        restore(&shop, rule.id).await,
+        Err(Error::NameTaken { name, .. }) if name == "Block"
+    ));
+    assert!(restore(&shop, again.id)
+        .await
+        .is_err_and(|e| matches!(e, Error::NotArchived(id) if id == again.id)));
+    archive(&shop, again.id).await.unwrap();
+    assert_eq!(
+        shop.engine
+            .rules("acme", RuleStatus::Archived)
+            .await
+            .unwrap()
+            .len(),
+        2,
+        "two archived rules of one name"
+    );
+    let restored = restore(&shop, rule.id).await.unwrap();
+    assert!(!restored.is_archived() && !restored.active);
+    assert_eq!(restored.archived_by, None);
+    assert_eq!(
+        live(shop.engine.rules("acme", RuleStatus::Live).await.unwrap()),
+        [rule.id]
+    );
+    assert!(matches!(
+        restore(&shop, again.id).await,
+        Err(Error::NameTaken { .. })
+    ));
+    shop.engine.activate(rule.id).await.unwrap();
+    shop.engine
+        .run(rule.id, vec![vec![Value::Int(3)]], "after", None)
+        .await
+        .unwrap();
+    shop.work().await;
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await.len(), 1);
+}
+
+#[sqlx::test]
+async fn no_event_or_sweep_runs_an_archived_rule(pool: PgPool) {
+    let shop = shop(pool).await;
+    let swept = active(&shop, "Overdue", overdue()).await;
+    let paid = active(&shop, "Paid", paid()).await;
+    shop.owes("Ann", 1).await;
+    archive(&shop, swept.id).await.unwrap();
+    archive(&shop, paid.id).await.unwrap();
+    assert!(matches!(
+        shop.engine.sweep(swept.id).await,
+        Err(Error::Archived(_))
+    ));
+    shop.clock.set(noon() + Days::days(1));
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty());
+    let event = Event::new("e", "customer.paid.v1", json!({"id": 2}));
+    assert!(shop.engine.handle(&event).await.unwrap().is_empty());
+    shop.work().await;
+    assert!(shop.notices.titles().is_empty());
+}
+
+/// A sweep that holds its rule as the rule is archived applies and fires
+/// nothing more: archiving takes its lease.
+#[sqlx::test]
+async fn a_sweep_under_way_fires_nothing_once_its_rule_is_archived(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let slow = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .session(Slow(Arc::clone(&release)))
+    .build();
+    shop.owes("Ann", 1).await;
+    let behind = tokio::spawn({
+        let slow = slow.clone();
+        async move { slow.sweep(rule.id).await }
+    });
+    swept(&shop.pool, rule.id).await;
+    archive(&shop, rule.id).await.unwrap();
+    release.notify_one();
+    let run = behind.await.unwrap().unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (0, 0, RunOutcome::LeaseLost)
+    );
+
+    // One that asks the AI as the rule is archived fires nothing either.
+    let asks = active(
+        &shop,
+        "Asks",
+        overdue().ask(AiCondition::new("Will {{name}} pay?", ["name"], 0.5)),
+    )
+    .await;
+    *shop.oracle.delay.lock().unwrap() = Duration::from_millis(500);
+    let asking = tokio::spawn({
+        let engine = shop.engine.clone();
+        async move { engine.sweep(asks.id).await }
+    });
+    for _ in 0..500 {
+        if shop.oracle.asked() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    archive(&shop, asks.id).await.unwrap();
+    let run = asking.await.unwrap().unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (1, 0, RunOutcome::Archived)
+    );
+    assert!(shop
+        .engine
+        .jobs(asks.id, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// An approval answered as its rule is archived: whichever commits first,
+/// what it approves never runs, and neither waits for the other forever.
+#[sqlx::test]
+async fn an_approval_answered_as_its_rule_is_archived_runs_nothing(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Block", block_after_approval()).await;
+    let keys = vec![vec![Value::Int(1)], vec![Value::Int(2)]];
+    shop.engine.run(rule.id, keys, "r", None).await.unwrap();
+    shop.work().await;
+    let approvals: Vec<_> = shop
+        .notices
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.approval)
+        .collect();
+    assert_eq!(approvals.len(), 2);
+
+    // Answered first: what it approves is a job the archive cancels.
+    shop.engine.approve(approvals[0], "carol").await.unwrap();
+
+    // Archived first: the answer waits for it, and finds nothing to answer.
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine
+        .archive_in(&mut tx, rule.id, Some("ann"))
+        .await
+        .unwrap();
+    let answering = tokio::spawn({
+        let engine = shop.engine.clone();
+        let approval = approvals[1];
+        async move { engine.approve(approval, "carol").await }
+    });
+    waiting(&shop.pool).await;
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        answering.await.unwrap(),
+        Err(Error::Job(_, "answered"))
+    ));
+    shop.work().await;
+    assert!(shop.writes.0.lock().unwrap().is_empty());
+    assert!(kinds(&shop, rule.id, JobState::Pending).await.is_empty());
+    let causes = cancellations(&shop, rule.id).await;
+    assert_eq!(causes.len(), 4, "the execute, an approval, two follow-ups");
+    assert!(causes.iter().all(|(c, _)| *c == CancelCause::Archived));
+}
+
+/// A restore and a create of its name, at once: one waits for the other,
+/// and the second is refused.
+#[sqlx::test]
+async fn a_restore_and_a_create_of_one_name_at_once_keep_it_one_rules(pool: PgPool) {
+    let shop = shop(pool).await;
+    let first = active(&shop, "Overdue", overdue()).await;
+    archive(&shop, first.id).await.unwrap();
+
+    // Created first.
+    let mut tx = shop.pool.begin().await.unwrap();
+    let shared = Vec::new();
+    let created = shop
+        .engine
+        .create_in(&mut tx, "acme", "Overdue", overdue(), &shared, None)
+        .await
+        .unwrap();
+    let restoring = tokio::spawn({
+        let shop_pool = shop.pool.clone();
+        let engine = shop.engine.clone();
+        async move {
+            let mut tx = shop_pool.begin().await.unwrap();
+            engine.restore_in(&mut tx, first.id).await
+        }
+    });
+    waiting(&shop.pool).await;
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        restoring.await.unwrap(),
+        Err(Error::NameTaken { .. })
+    ));
+
+    // Restored first.
+    archive(&shop, created).await.unwrap();
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine.restore_in(&mut tx, first.id).await.unwrap();
+    let creating = tokio::spawn({
+        let engine = shop.engine.clone();
+        async move { engine.create("acme", "Overdue", overdue(), None).await }
+    });
+    waiting(&shop.pool).await;
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        creating.await.unwrap(),
+        Err(Error::NameTaken { .. })
+    ));
+    let live = shop.engine.rules("acme", RuleStatus::Live).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, first.id);
+}
+
+/// A document whose generation fails for a while as its rule is archived
+/// is not retried, and what runs after one generated is cancelled: the log
+/// says why, and what failed.
+struct Archiving {
+    pool: PgPool,
+    engine: Arc<Mutex<Option<Engine>>>,
+    answer: Result<Document, Failure>,
+}
+
+#[async_trait]
+impl Documents for Archiving {
+    async fn generate(&self, request: &DocumentRequest) -> Result<Document, Failure> {
+        let engine = self.engine.lock().unwrap().clone().unwrap();
+        let mut tx = self.pool.begin().await.unwrap();
+        engine
+            .archive_in(&mut tx, request.origin.rule, None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        self.answer.clone()
+    }
+}
+
+#[sqlx::test]
+async fn a_job_running_as_its_rule_is_archived_leaves_nothing_to_run(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let statement = Document::new("Statement", "https://docs.example/1.pdf");
+    for (name, answer) in [
+        ("Fails", Err(Failure::transient("503"))),
+        ("Runs", Ok(statement)),
+    ] {
+        let slot = Arc::new(Mutex::new(None));
+        let engine = Engine::builder(
+            pool.clone(),
+            Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+        )
+        .clock({
+            let clock = shop.clock.clone();
+            move || clock.now()
+        })
+        .notifier(shop.notices.clone())
+        .documents(Archiving {
+            pool: pool.clone(),
+            engine: Arc::clone(&slot),
+            answer,
+        })
+        .build();
+        *slot.lock().unwrap() = Some(engine.clone());
+        let definition = Definition::new("customers", Trigger::Manual).action(Action::Document {
+            kind: "statement".into(),
+            then: vec![notify("{{document.url}}")],
+        });
+        let rule = engine.create("acme", name, definition, None).await.unwrap();
+        engine.activate(rule.id).await.unwrap();
+        engine
+            .run(rule.id, vec![vec![Value::Int(1)]], "r", None)
+            .await
+            .unwrap();
+        while engine.work().await.unwrap() > 0 {}
+        assert!(engine
+            .jobs(rule.id, Some(JobState::Pending), 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let expected = match name {
+            "Fails" => (CancelCause::Archived, Some("503".to_owned())),
+            _ => (CancelCause::Archived, None),
+        };
+        assert_eq!(cancellations(&shop, rule.id).await, [expected], "{name}");
+    }
+    assert!(shop.notices.titles().is_empty());
 }
 
 // The AI.
@@ -1645,7 +2063,12 @@ async fn a_description_is_drafted_from_the_schema_and_checked(pool: PgPool) {
     let json = serde_json::to_value(&drafted).unwrap();
     assert_eq!(json["missing"][1]["kind"], "unresolved");
     assert_eq!(json["missing"][1]["detail"], "Who should be told?");
-    assert!(shop.engine.rules("acme").await.unwrap().is_empty());
+    assert!(shop
+        .engine
+        .rules("acme", RuleStatus::Live)
+        .await
+        .unwrap()
+        .is_empty());
 
     *shop.oracle.draft.lock().unwrap() = json!("I would rather not");
     let answered = shop.engine.describe("acme", words, &vocabulary).await;
@@ -2464,6 +2887,50 @@ async fn a_host_runs_each_step_in_a_migration_of_its_own(pool: PgPool) {
     }
     tx.commit().await.unwrap();
     engine.start().await.unwrap().stop().await;
+}
+
+/// A database of an earlier version is brought to this one by the steps
+/// it lacks, its rules kept: live, and of one name among the live ones.
+#[sqlx::test(migrations = false)]
+async fn a_database_of_version_1_is_upgraded_with_its_rules(pool: PgPool) {
+    sqlx::raw_sql(&engine::migration(1).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO magic_automations.rules (owner, name, version, active, created_at) \
+         VALUES ('acme', 'Overdue', 1, true, now())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    engine::install(&pool).await.unwrap();
+    let (version, archived): (i32, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT (SELECT version FROM magic_automations.version), \
+                (SELECT archived_at FROM magic_automations.rules)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((version, archived), (engine::SCHEMA_VERSION, None));
+    let again = "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
+                 VALUES ('acme', 'Overdue', 1, now())";
+    assert!(sqlx::raw_sql(again).execute(&pool).await.is_err());
+    sqlx::raw_sql(
+        "UPDATE magic_automations.rules SET active = false, archived_at = now(), \
+             archived_by = 'ann'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(again).execute(&pool).await.unwrap();
+    // Archived, a rule is inactive.
+    assert!(sqlx::raw_sql(
+        "UPDATE magic_automations.rules SET active = true WHERE archived_at IS NOT NULL"
+    )
+    .execute(&pool)
+    .await
+    .is_err());
 }
 
 /// Without TimescaleDB the log is a plain table; the idempotency keys are a
