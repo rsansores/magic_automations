@@ -34,6 +34,9 @@ export const MOST_FACTS = 16
 /** The most aggregations and numbers one formula has. */
 export const MOST_TERMS = 16
 
+/** An ASCII letter or `_`, then letters, digits and `_`. */
+export const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
 /** The words CEL reserves, which name no fact. */
 export const RESERVED: readonly string[] = [
   'as',
@@ -62,7 +65,7 @@ export const RESERVED: readonly string[] = [
 /** Whether `name` can name a calculated fact: an ASCII letter or `_`, then
  * letters, digits and `_`, no reserved word, and not `now`. */
 export function isFactName(name: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name !== 'now' && !RESERVED.includes(name)
+  return NAME.test(name) && name !== 'now' && !RESERVED.includes(name)
 }
 
 /** A list of rows a calculated fact can aggregate: a path of relations

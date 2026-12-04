@@ -394,4 +394,20 @@ describe('useRuleEditor', () => {
     expect(e.problemsByStep.value.only_if).toBe(1)
     scope.stop()
   })
+
+  it('names a fact as typed, and renames what names it once the name is done', () => {
+    const rule: Definition = {
+      ...(rules[2]!.definition as Definition),
+      facts: [{ name: 'n', formula: { aggregate: { function: 'count', list: 'orders_by_customer' } } }],
+      condition: 'n >= 2',
+    }
+    const { e, scope } = editor(ref(rule))
+    for (const typed of ['na', 'nam', 'name', '', 'late']) e.setFactName(0, typed)
+    expect(e.draft.value.facts![0]!.name).toBe('late')
+    expect(e.draft.value.condition).toBe('n >= 2')
+    e.renameFact(0, 'late', 'n')
+    expect(e.draft.value.condition).toBe('late >= 2')
+    expect(e.problems.value).toEqual([])
+    scope.stop()
+  })
 })

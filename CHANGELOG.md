@@ -32,9 +32,9 @@ its JSON.
   type its formula has, a rename renames what names it, the sentence says
   what it is (`Sentence.facts`, `sayFormula`), and what the crate would
   refuse is shown beside its part. `useRuleEditor` has `ownFacts`, `lists`,
-  `addFact`, `removeFact`, `setFactName`, `renameFact`, `term`, `setTerm`, `setFunction`,
-  `setList`, `setField`, `setTime`, `setWindow`, `setTermKind`,
-  `setNumber`, `combine`, `setArithmetic`, `keepSide`, `fieldsAt`,
+  `addFact`, `removeFact`, `setFactName`, `renameFact`, `term`, `setTerm`,
+  `setFunction`, `setList`, `setField`, `setTime`, `setWindow`,
+  `setTermKind`, `setNumber`, `combine`, `setArithmetic`, `keepSide`, `fieldsAt`,
   `timesAt`, `elementAt`, `filterFacts`, `filter` and `problemsInFact`;
   the core `listsOf`, `walkList`, `rowFieldsOf`, `rowField`, `fieldsFor`,
   `timesOf`, `parseWindow`, `windowOf`, the formula's tree (`termAt`,
@@ -45,7 +45,7 @@ its JSON.
   `ARITHMETIC`, `WINDOW_UNITS`,
   `MOST_FACTS`, `MOST_TERMS`; the types `CalculatedFact`, `Formula`,
   `Aggregation`, `AggregateFunction` and `TimeWindow`, generated from the
-  crate's; `Names::list`, and `Say::listing`; messages `calculated.*`,
+  crate's; `Names.list`, and `Say.listing`; messages `calculated.*`,
   `function.*`, `arithmetic.*`, `window.*`, `sentence.aggregate.*`,
   `sentence.window.*`, `sentence.arithmetic.*` and the problems of a
   calculated fact. What the pickers offer is what the crate takes, held by

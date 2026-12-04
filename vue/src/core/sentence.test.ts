@@ -175,6 +175,14 @@ describe('the sentence a rule reads as', () => {
         named,
       ),
     ).toBe('the greatest total of orders_by_customer')
+    const valued = { ...named, names: { ...named.names, value: () => 'guessed' } }
+    expect(
+      sayFormula(
+        { aggregate: { function: 'count', list: 'orders_by_customer', filter: 'status == "open"' } },
+        'customers',
+        valued,
+      ),
+    ).toBe('the number of orders_by_customer where status is open')
     expect(
       sayFormula(
         { aggregate: { function: 'max', list: 'orders_by_customer', field: 'total' } },

@@ -116,8 +116,10 @@ function sayAggregation(a: Aggregation, subject: string, say: Say): string {
   const { t, names } = say
   const element = elementOf(subject, a.list, say)
   // A field of a row of a list no listing says the subject of is said as
-  // its path: no name is asked of a subject guessed.
-  const rows: Say = element ? say : { ...say, names: { ...names, fact: (_, path) => path } }
+  // its path, and a value as written: no name is asked of a subject guessed.
+  const rows: Say = element
+    ? say
+    : { ...say, names: { ...names, fact: (_, path) => path, value: (_, __, value) => String(value) } }
   const of = element ?? subject
   const clauses = a.filter ? readCondition(a.filter) : []
   const conditions = clauses === null ? [t('sentence.raw')] : clauses.map((c) => sayClause(c, of, rows))

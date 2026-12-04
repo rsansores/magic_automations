@@ -13,6 +13,7 @@ import { parseInterval, parseSchedule, parseTimeOfDay } from './durations.js'
 import {
   MOST_FACTS,
   MOST_TERMS,
+  NAME,
   isFactName,
   isTime,
   nameTaken,
@@ -86,8 +87,6 @@ function texts(action: Action): [string, string][] {
       return []
   }
 }
-
-const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** What is wrong with `definition`, as far as the catalogue says, every
  * part once, in the order of the steps. */
