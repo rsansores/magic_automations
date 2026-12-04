@@ -177,26 +177,43 @@ fn bounded(formula: &Formula) -> Result<(), Invalid> {
 /// `facts` with the facts an owner declares, `owned`, each that checks:
 /// one that does not — a name a field of its subject has, a list that is
 /// not there — is none, and what names it is refused, saying so. Of two of
-/// one subject and name, the first.
+/// one subject and name, the first. A description longer than a text is
+/// cut, not the fact.
 pub(crate) fn owned(facts: &Facts, owned: &[OwnerFact]) -> Facts {
     let mut with = facts.clone();
     for fact in owned {
-        if described(fact.value.description.as_deref()).is_ok() {
-            let _ = with.define_keyed_at(&fact.subject, &fact.name, fact.value.clone(), true);
+        let mut value = fact.value.clone();
+        if let Some(description) = &mut value.description {
+            if let Some((cut, _)) = description.char_indices().nth(LONGEST_TEXT) {
+                description.truncate(cut);
+            }
         }
+        let _ = with.define_keyed_at(&fact.subject, &fact.name, value, true);
     }
     with
 }
 
 /// `facts` with the owner's `shared` facts, each that checks, but those a
 /// fact of `rule`'s own takes the place of; `None` for every one. A shared
-/// fact takes the place of an owner's fact of its subject and name.
+/// fact takes the place of an owner's fact of its subject and name, even
+/// one that does not check.
 pub(crate) fn with_shared(
     rule: Option<&Definition>,
     facts: &Facts,
     shared: &[SharedFact],
 ) -> Facts {
     let mut with = facts.clone();
+    // Every owner's fact another takes the place of goes before any fact is
+    // defined: one that reads it is then checked against what takes its
+    // place, never left reading what is gone.
+    for fact in shared {
+        with.forget_owned(&fact.subject, &fact.name);
+    }
+    if let Some(rule) = rule {
+        for fact in &rule.facts {
+            with.forget_owned(&rule.subject, &fact.name);
+        }
+    }
     for fact in shared {
         let mine = rule.is_some_and(|rule| {
             fact.subject == rule.subject && rule.facts.iter().any(|f| f.name == fact.name)
@@ -204,14 +221,7 @@ pub(crate) fn with_shared(
         if !mine && bounded(&fact.formula).is_ok() {
             // A shared fact that does not check is none: what names it is
             // refused, saying so.
-            let mut next = with.clone();
-            next.forget_owned(&fact.subject, &fact.name);
-            if next
-                .define_at(&fact.subject, &fact.name, fact.formula.clone())
-                .is_ok()
-            {
-                with = next;
-            }
+            let _ = with.define_at(&fact.subject, &fact.name, fact.formula.clone());
         }
     }
     with
@@ -239,6 +249,7 @@ fn own_facts<'a>(
     if definition.facts.is_empty() && shared.is_empty() {
         return (Cow::Borrowed(facts), Vec::new());
     }
+
     let mut own = with_shared(Some(definition), facts, shared);
     let mut problems = Vec::new();
     if definition.facts.len() > MOST_FACTS {
@@ -257,7 +268,7 @@ fn own_facts<'a>(
             let kept = previous.is_some_and(|p| p.facts.iter().any(|f| f.name == fact.name));
             let taken = if shared.iter().any(|s| s.name == fact.name) {
                 Some("a shared fact")
-            } else if own.owns(&definition.subject, &fact.name) {
+            } else if facts.owns(&definition.subject, &fact.name) {
                 Some("a fact of the owner's")
             } else {
                 None
@@ -272,7 +283,6 @@ fn own_facts<'a>(
                 ));
             }
         }
-        own.forget_owned(&definition.subject, &fact.name);
         if let Err(placed) = own.define_at(&definition.subject, &fact.name, fact.formula.clone()) {
             let (at, error) = *placed;
             problems.push(Invalid::new(format!("{part}{at}"), error.to_string()));
@@ -329,13 +339,16 @@ fn described(description: Option<&str>) -> Result<(), Invalid> {
     }
 }
 
-/// Checks `fact` as one an owner declares, whose shared facts are
-/// `shared`: its subject, its name — no field, relation or defined fact of
-/// its subject and no shared fact has it — its value and its description.
-/// Parts are of the fact: `name`, `value.list`, `value.description`.
+/// Checks `fact` as one an owner declares, whose other facts are `others`
+/// and whose shared facts are `shared`: its subject, its name — no field,
+/// relation or defined fact of its subject, and no other fact of the
+/// owner's or shared fact of its subject has it — its value and its
+/// description. Parts are of the fact: `name`, `value.list`,
+/// `value.description`.
 pub(crate) fn owner_fact(
     facts: &Facts,
     fact: &OwnerFact,
+    others: &[OwnerFact],
     shared: &[SharedFact],
 ) -> Result<(), Invalid> {
     if facts.catalog().subject(&fact.subject).is_none() {
@@ -344,13 +357,18 @@ pub(crate) fn owner_fact(
             format!("no subject is named `{}`", fact.subject),
         ));
     }
-    if shared
-        .iter()
-        .any(|s| s.subject == fact.subject && s.name == fact.name)
-    {
+    let same = |subject: &str, name: &str| subject == fact.subject && name == fact.name;
+    let taken = if others.iter().any(|o| same(&o.subject, &o.name)) {
+        Some("another fact of the owner's")
+    } else if shared.iter().any(|s| same(&s.subject, &s.name)) {
+        Some("a shared fact")
+    } else {
+        None
+    };
+    if let Some(taken) = taken {
         return Err(Invalid::new(
             "name",
-            format!("a shared fact is named `{}` already", fact.name),
+            format!("{taken} is named `{}` already", fact.name),
         ));
     }
     described(fact.value.description.as_deref()).map_err(|e| e.within("value"))?;

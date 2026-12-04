@@ -8,11 +8,12 @@ its rules, its editor and its AI drafts — and to no other owner's.
 
 - **`KeyedValue`** (`KeyedType`: text, integer, decimal, boolean, date, a
   list of options) — a fact read by key from a related list: the row of
-  `list`, a one-to-many path from the subject (over a foreign key or a
-  reference a view declares), whose `key_column` is `key`, its
-  `value_column` read as the type declared. **`Facts::define_keyed`**
-  defines one, checked against the catalogue: the list, both columns, the
-  key a value of its column's type (`DefinitionError::NotAColumn`,
+  `list` — many-to-one relations, then one one-to-many relation, over a
+  foreign key or a reference a view declares — whose `key_column` is
+  `key`, its `value_column` read as the type declared; nullable.
+  **`Facts::define_keyed`** defines one, checked against the catalogue:
+  the list, both columns, the key a value of its column's type
+  (`DefinitionError::NotOwnList`, `DefinitionError::NotAColumn`,
   `DefinitionError::KeyType`). A condition reads it as a field of its type,
   a list's options its values; it is a parameterized correlated subquery
   of the statement, so a condition over it, an aggregation's `field` and
@@ -34,13 +35,17 @@ its rules, its editor and its AI drafts — and to no other owner's.
   rule that names it is refused at `condition` naming it, and its runs
   fail saying so, without a retry.
 - **Names**: an owner's fact with a field's, a relation's or a defined
-  fact's name of its subject is none; **`Engine::check_owner_fact`** says
-  so, and refuses a shared fact's name, for an application to ask before
-  it keeps a field (`name`, `value.list`, `value.key`…). A shared fact of
-  its subject and name takes its place — no shared fact is created with an
-  owner's fact's name (`create[i].name`), one changed keeps its place — and
-  so does a fact of a rule's own, which is not saved with one's name
-  (`facts[i].name`) unless the version it follows had it already.
+  fact's name of its subject is none, and of two of one subject and name
+  the first is read; **`Engine::check_owner_fact`** says so, and refuses
+  another of the owner's facts' and a shared fact's name of its subject,
+  for an application to ask before it keeps a field (`name`, `value.list`,
+  `value.key`…). A shared fact of its subject and name takes its place —
+  even one that does not check; no shared fact is created with an owner's
+  fact's name (`create[i].name`), one changed keeps its place — and so does
+  a fact of a rule's own, which is not saved with one's name
+  (`facts[i].name`) unless the version it follows had it already. A fact
+  whose formula reads a name another took the place of is checked against
+  what took it.
 - **`Engine::listing(owner)`**: the catalogue's facts and the owner's
   (`FactKind::Keyed`, typed, described, a list's options its `values`),
   but one a shared fact takes the place of — what an editor lists for that
@@ -53,7 +58,10 @@ its rules, its editor and its AI drafts — and to no other owner's.
   checks the draft with them.
 - **Breaking:** `Engine::check_with`, `Engine::check_shared` and
   `Engine::check_saving` take the owner's facts (`&[OwnerFact]`) after its
-  shared facts; `&[]` for an owner that declares none.
+  shared facts; `&[]` for an owner that declares none. `check_shared`
+  refuses a shared fact an owner's fact has the name of, as one made; a
+  change of one that takes such a fact's place is checked with
+  `check_saving` (`update`).
 - **`magic_automations_vue`**: a fact of kind `keyed` is offered in every
   picker as a field of its subject; a list's options are the values a
   condition picks; a calculated fact aggregates it and filters by it, and

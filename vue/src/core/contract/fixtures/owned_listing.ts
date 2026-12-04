@@ -105,7 +105,7 @@ export default {
           "value_type": "timestamp",
           "field_type": "date",
           "values": [],
-          "nullable": false,
+          "nullable": true,
           "description": null
         },
         {

@@ -693,7 +693,7 @@ not archived, its reference to the record declared, is what the list walks.
 CREATE VIEW customer_values WITH (security_barrier) AS
 SELECT id, entity_id AS customer_id, field_id, value FROM custom_values
  WHERE entity_kind = 'customer' AND archived_at IS NULL
-   AND tenant_id = current_setting('app.tenant')::int;
+   AND tenant_id = NULLIF(current_setting('app.tenant', true), '')::int;
 GRANT SELECT ON customer_values TO automations_reader;
 ```
 
@@ -718,7 +718,7 @@ impl OwnerFacts for Fields {
     async fn facts(&self, conn: &mut sqlx::PgConnection, owner: &str) -> Result<Vec<OwnerFact>, Failure> {
         let rows: Vec<(i64, String, String, Vec<String>, Option<String>)> = sqlx::query_as(
             "SELECT id, name, type, options, description FROM custom_fields \
-             WHERE tenant = $1 AND entity_kind = 'customer' AND archived_at IS NULL",
+             WHERE tenant = $1 AND entity_kind = 'customer' AND archived_at IS NULL ORDER BY id",
         )
         .bind(owner)
         .fetch_all(conn)
@@ -745,6 +745,10 @@ impl OwnerFacts for Fields {
 // Engine::builder(pool, facts).owner_facts(Fields).build()
 ```
 
+Its list is many-to-one relations, if any, then one one-to-many relation:
+the subject's own rows of values, or those of a row it leads to. It is
+nullable — a record may have no row for the field.
+
 A rule names one as it names a field — `color == "red"`,
 `customer.color` from an order — in its condition, an aggregation's field
 or filter (`count` of the orders whose `express` is true), a question to
@@ -762,14 +766,19 @@ names it is refused when it is saved (`condition`, naming it), and fails its
 runs, saying so, without a retry; declared again, it runs as it did.
 
 An owner's fact has no field's, relation's or defined fact's name of its
-subject: one that has is none, and the field of that name is read.
-`Engine::check_owner_fact` says so — and refuses a shared fact's name —
-for an application to ask before it keeps a field. Where an owner's fact
-and a shared fact of its subject share a name — the shared one came first —
-the shared one is read, and no shared fact is made with an owner's fact's
-name. A fact of a rule's own takes the place of either, and is not saved
-with an owner's fact's name unless the version it follows had it before
-the owner's came.
+subject: one that has is none, and the field of that name is read. Of two
+of one subject and name, the first the application gives is read.
+`Engine::check_owner_fact` says so — and refuses another of the owner's
+facts' name of its subject, and a shared fact's — for an application to
+ask before it keeps a field. Where an owner's fact and a shared fact of its
+subject share a name — the shared one came first — the shared one is read,
+and no shared fact is made with an owner's fact's name. A fact of a rule's
+own takes the place of either, and is not saved with an owner's fact's
+name unless the version it follows had it before the owner's came. A fact
+whose formula reads a name another took the place of reads what took it:
+a filter by `express` that a shared fact `express` took the place of is a
+filter by a calculated fact, which no filter reads, so that fact is none
+and what names it is refused, saying so.
 
 `Engine::listing(owner)` is what an editor lists for an owner: the
 catalogue's facts and the owner's, each of kind `keyed`, typed as declared

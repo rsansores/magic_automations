@@ -1446,10 +1446,7 @@ fn owned() -> Facts {
         ),
         ("visits", customer(&uuid(2), KeyedType::Integer)),
         ("score", customer(&uuid(3), KeyedType::Decimal)),
-        (
-            "joined",
-            customer(&uuid(4), KeyedType::Date).nullable(false),
-        ),
+        ("joined", customer(&uuid(4), KeyedType::Date)),
         ("trusted", customer(&uuid(5), KeyedType::Boolean)),
         ("code", customer(&uuid(6), KeyedType::Text)),
     ] {

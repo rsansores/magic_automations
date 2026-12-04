@@ -276,7 +276,7 @@ fn on_customers(condition: &str) -> Definition {
 async fn active(shop: &Shop, owner: &str, definition: Definition) -> Rule {
     let rule = shop
         .engine
-        .create(owner, "Rule", definition, None)
+        .create(owner, &format!("Rule {}", keys_seen()), definition, None)
         .await
         .unwrap();
     shop.engine.activate(rule.id).await.unwrap();
@@ -558,20 +558,39 @@ async fn an_owners_fact_gives_way_to_a_shared_fact_and_a_rules_own_and_to_no_col
     // A field's name is no owner's fact.
     let mut named = level.clone();
     named.name = "name".into();
-    let refused = shop.engine.check_owner_fact(&named, &[]).unwrap_err();
+    let refused = shop.engine.check_owner_fact(&named, &[], &[]).unwrap_err();
     assert_eq!(refused.part(), "name");
     let mut listed = level.clone();
     listed.value.list = "orders_by_customer".into();
-    let refused = shop.engine.check_owner_fact(&listed, &[]).unwrap_err();
+    let refused = shop.engine.check_owner_fact(&listed, &[], &[]).unwrap_err();
     assert_eq!(refused.part(), "value.value_column");
+    // Nor another of the owner's of its subject, whatever its type.
+    let mut twice = level.clone();
+    twice.value.ty = KeyedType::Text;
+    let refused = shop
+        .engine
+        .check_owner_fact(&twice, &owned, &[])
+        .unwrap_err();
+    assert_eq!(
+        (refused.part(), refused.reason()),
+        (
+            "name",
+            "another fact of the owner's is named `level` already"
+        )
+    );
     let count = Aggregation::count("orders_by_customer");
     let shared_level = SharedFact::new("customers", "level", count.clone().into());
     let refused = shop
         .engine
-        .check_owner_fact(&level, std::slice::from_ref(&shared_level))
+        .check_owner_fact(&level, &[], std::slice::from_ref(&shared_level))
         .unwrap_err();
     assert_eq!(refused.part(), "name");
-    assert!(shop.engine.check_owner_fact(&level, &[]).is_ok());
+    let others: Vec<OwnerFact> = owned
+        .iter()
+        .filter(|f| f.name != "level")
+        .cloned()
+        .collect();
+    assert!(shop.engine.check_owner_fact(&level, &others, &[]).is_ok());
 
     // No shared fact is made of its name, and no fact of a rule's own.
     let saving = Saving::new(on_customers("level > 1")).create(shared_level.clone());
@@ -691,4 +710,214 @@ async fn a_stored_text_not_of_the_type_is_null_and_never_an_error(pool: PgPool) 
         tx.rollback().await.unwrap();
         assert_eq!(rows[0].fact("x"), Some(expected), "{ty:?} {text:?}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_fact_that_reads_an_owners_fact_another_takes_the_place_of_reads_what_takes_it(
+    pool: PgPool,
+) {
+    let shop = shop(pool).await;
+    let mut tx = shop.pool.begin().await.unwrap();
+    let owned = shop.engine.owner_facts(&mut tx, "a").await.unwrap();
+    tx.rollback().await.unwrap();
+    // The orders that go the same day, shared while `express` is the
+    // owner's.
+    let same_day = SharedFact::new(
+        "customers",
+        "same_day",
+        Aggregation::count("orders_by_customer")
+            .filter("express")
+            .into(),
+    );
+    let after = shop
+        .engine
+        .check_saving(
+            &Saving::new(on_customers("same_day > 0")).create(same_day),
+            &[],
+            &owned,
+            None,
+        )
+        .unwrap();
+    shop.shared.0.lock().unwrap().insert("a".into(), after);
+    let reads = active(&shop, "a", on_customers("same_day > 0")).await;
+    assert_eq!(
+        fired(&shop, &reads, &[1, 2], "r-1").await,
+        (vec![1, 2], RunOutcome::Completed)
+    );
+
+    // A rule of orders with a fact of its own named `express`, kept since
+    // before the owner's came: in it, `express` is its own, which no
+    // filter reads, so the shared fact that filters by it is none there.
+    sqlx::query("UPDATE field_definitions SET archived = true WHERE id = 3")
+        .execute(&shop.pool)
+        .await
+        .unwrap();
+    let own = Definition::new("orders", Trigger::Manual)
+        .fact(CalculatedFact::new(
+            "express",
+            Aggregation::count("order_values_by_order").into(),
+        ))
+        .condition("express >= 0")
+        .action(notify("{{id}}"));
+    let rule = active(&shop, "a", own.clone()).await;
+    sqlx::query("UPDATE field_definitions SET archived = false WHERE id = 3")
+        .execute(&shop.pool)
+        .await
+        .unwrap();
+    let mut both = own.clone();
+    both.condition = Some("customer.same_day > 0 && express >= 0".into());
+    match shop.engine.edit(rule.id, both.clone(), None).await {
+        Err(Error::Invalid(invalid)) => {
+            assert_eq!(invalid.part(), "condition");
+            assert!(invalid.reason().contains("same_day"), "{invalid}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Every other rule still reads the owner's.
+    assert_eq!(
+        fired(&shop, &reads, &[1, 2], "r-2").await,
+        (vec![1, 2], RunOutcome::Completed)
+    );
+    // And so does a shared fact of that name, wherever it is listed.
+    let express = SharedFact::new(
+        "orders",
+        "express",
+        Aggregation::count("order_values_by_order").into(),
+    );
+    let shared = shop.shared.0.lock().unwrap().get("a").cloned().unwrap();
+    for order in [
+        vec![shared[0].clone(), express.clone()],
+        vec![express.clone(), shared[0].clone()],
+    ] {
+        shop.shared.0.lock().unwrap().insert("a".into(), order);
+        let (keys, outcome) = fired(&shop, &reads, &[1], &format!("r-{}", keys_seen())).await;
+        assert!(keys.is_empty());
+        assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
+    }
+}
+
+/// A number no rule or run of the test used yet.
+fn keys_seen() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEEN: AtomicU64 = AtomicU64::new(10);
+    SEEN.fetch_add(1, Ordering::Relaxed)
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_key_of_each_type_finds_its_row_and_a_list_reaches_the_values_of_a_row_it_leads_to(
+    pool: PgPool,
+) {
+    let shop = shop(pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE tags (
+             id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+             customer_id bigint NOT NULL REFERENCES customers (id),
+             by_uuid     uuid,
+             by_text     text,
+             by_bool     boolean,
+             by_day      date,
+             value       text
+         );
+         GRANT SELECT ON tags TO automations_reader;
+         INSERT INTO tags (customer_id, by_uuid, by_text, by_bool, by_day, value) VALUES
+             (1, '6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c', NULL, NULL, NULL, 'uuid'),
+             (1, NULL, 'k', NULL, NULL, 'text'),
+             (1, NULL, NULL, true, NULL, 'bool'),
+             (1, NULL, NULL, NULL, '2026-12-01', 'day'),
+             (2, NULL, 'k', NULL, NULL, 'Bob''s');",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+    let catalog = Catalog::introspect(&shop.pool, ROLE).await.unwrap();
+    let mut facts = Facts::new(catalog);
+    for (name, column, key) in [
+        ("u", "by_uuid", "6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c"),
+        ("t", "by_text", "k"),
+        ("b", "by_bool", "true"),
+        ("d", "by_day", "2026-12-01"),
+    ] {
+        let value = KeyedValue::new("tags_by_customer", column, key, "value", KeyedType::Text);
+        facts.define_keyed("customers", name, value).unwrap();
+    }
+    // From an order, its customer's: many-to-one, then one-to-many.
+    facts
+        .define_keyed(
+            "orders",
+            "customer_t",
+            KeyedValue::new(
+                "customer.tags_by_customer",
+                "by_text",
+                "k",
+                "value",
+                KeyedType::Text,
+            ),
+        )
+        .unwrap();
+    let two_lists = KeyedValue::new(
+        "orders_by_customer.customer.tags_by_customer",
+        "by_text",
+        "k",
+        "value",
+        KeyedType::Text,
+    );
+    assert!(facts
+        .clone()
+        .define_keyed("districts", "x", two_lists.clone())
+        .is_err());
+    let mut many_first = two_lists;
+    many_first.list = "orders_by_customer".into();
+    assert!(facts
+        .clone()
+        .define_keyed("customers", "x", many_first)
+        .is_err());
+
+    let read = |subject: &'static str, paths: &'static [&'static str], key: i64, condition| {
+        let facts = facts.clone();
+        let pool = shop.pool.clone();
+        async move {
+            let mut query = facts.query(subject).unwrap();
+            for path in paths {
+                query = query.select(path).unwrap();
+            }
+            let query = query.filter(condition).unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::raw_sql(&format!(
+                "SET LOCAL ROLE {ROLE}; SELECT set_config('app.tenant', 'a', true);"
+            ))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let rows = query
+                .fetch(&mut *tx, &Scope::keys([key]), &At::new(noon().into()))
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            (
+                query
+                    .in_memory()
+                    .iter()
+                    .map(|c| (*c).to_owned())
+                    .collect::<Vec<_>>(),
+                rows.into_iter()
+                    .map(|r| (r.holds(), r.facts().values().cloned().collect::<Vec<_>>()))
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    let (_, rows) = read("customers", &["u", "t", "b", "d"], 1, "u == 'uuid'").await;
+    assert_eq!(
+        rows,
+        [(
+            true,
+            ["bool", "day", "text", "uuid"].map(Value::from).to_vec()
+        )]
+    );
+    // A keyed value in what memory evaluates: the database reads it, CEL
+    // decides.
+    let (memory, rows) = read("orders", &["customer_t"], 3, "size(customer_t) != 4").await;
+    assert_eq!(memory, ["size(customer_t) != 4"]);
+    assert_eq!(rows, [(true, vec![Value::from("Bob's")])]);
+    let (_, rows) = read("orders", &[], 1, "size(customer_t) != 4").await;
+    assert_eq!(rows, [(false, vec![Value::from("text")])]);
 }

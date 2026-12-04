@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 /// What a table of values by name gives each row of a subject — the extra
 /// fields a tenant adds to its records, kept as rows `(record, field,
 /// value)` rather than as columns. `list` is a path of relations from the
-/// subject to those rows: a one-to-many relation, as an aggregation's
-/// list, over a foreign key or a reference a view declares
+/// subject to those rows: many-to-one relations, if any, then one
+/// one-to-many relation — over a foreign key or a reference a view declares
 /// ([`View::references`](crate::View::references)). The statement reads it
 /// as a correlated subquery, so a condition over it, and an aggregation's
-/// filter, is computed in the database.
+/// filter, is computed in the database. It is nullable: a record may have
+/// no row of the key.
 ///
 /// The stored text is read as `ty` in SQL, and a text that is not one of
 /// the type is null, never an error of the statement: an integer is
@@ -38,8 +39,8 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KeyedValue {
-    /// The path of relations from the subject to its rows of values: one
-    /// many.
+    /// The path of relations from the subject to its rows of values:
+    /// many-to-one relations, then one one-to-many relation.
     pub list: String,
     /// The column of a row of the list that holds the key.
     pub key_column: String,
@@ -50,16 +51,9 @@ pub struct KeyedValue {
     /// What the value is read as.
     #[serde(rename = "type")]
     pub ty: KeyedType,
-    /// Whether a row may have no value: true unless said.
-    #[serde(default = "yes")]
-    pub nullable: bool,
     /// What it means, in words, for a person who picks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// What a [`KeyedValue`] is read as.
@@ -84,7 +78,7 @@ pub enum KeyedType {
 
 impl KeyedValue {
     /// The value of the row of `list` whose `key_column` is `key`, its
-    /// `value_column` read as `ty`; nullable.
+    /// `value_column` read as `ty`.
     pub fn new(
         list: impl Into<String>,
         key_column: impl Into<String>,
@@ -98,7 +92,6 @@ impl KeyedValue {
             key: key.into(),
             value_column: value_column.into(),
             ty,
-            nullable: true,
             description: None,
         }
     }
@@ -107,13 +100,6 @@ impl KeyedValue {
     #[must_use]
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
-        self
-    }
-
-    /// Never null, as the application says, or nullable.
-    #[must_use]
-    pub fn nullable(mut self, nullable: bool) -> Self {
-        self.nullable = nullable;
         self
     }
 }
@@ -157,7 +143,8 @@ impl Keyed {
             field: Field {
                 name: name.to_owned(),
                 ty,
-                nullable: value.nullable,
+                // A record may have no row of the key, or one not of the type.
+                nullable: true,
                 description: value.description.clone(),
                 naive: false,
                 plain: false,
@@ -202,11 +189,21 @@ pub(crate) fn key_sql(column: &str, ty: &FieldType, key: &str) -> String {
     }
 }
 
-/// `text`, the SQL of a stored text, read as `ty`: null where it is not a
-/// value of the type, never an error. Each `CASE` guards the cast inside
-/// it, which PostgreSQL evaluates only once the guard holds.
-pub(crate) fn cast(ty: &FieldType, text: &str) -> String {
-    let t = format!("btrim({text})");
+/// What a keyed value of type `ty` reads of `text`, the SQL of its stored
+/// text: the text without the spaces around it, or as it is.
+pub(crate) fn stored(ty: &FieldType, text: &str) -> String {
+    match ty {
+        FieldType::Integer | FieldType::Decimal | FieldType::Boolean | FieldType::Date => {
+            format!("btrim({text}::text)")
+        }
+        _ => format!("{text}::text"),
+    }
+}
+
+/// `t`, a column of what [`stored`] reads, read as `ty`: null where it is
+/// not a value of the type, never an error. Each `CASE` guards the cast
+/// inside it, which PostgreSQL evaluates only once the guard holds.
+pub(crate) fn cast(ty: &FieldType, t: &str) -> String {
     match ty {
         FieldType::Integer => format!(
             "CASE WHEN {t} ~ '^[+-]?[0-9]{{1,30}}$' THEN CASE WHEN {t}::numeric \
@@ -237,7 +234,7 @@ pub(crate) fn cast(ty: &FieldType, text: &str) -> String {
                  THEN ({t}::date::timestamp AT TIME ZONE 'UTC') END END"
             )
         }
-        _ => format!("{text}::text"),
+        _ => t.to_owned(),
     }
 }
 
@@ -286,7 +283,6 @@ mod tests {
             r#"{"list": "values_by_customer", "key_column": "field_id", "key": "7", "value_column": "value", "type": {"list": ["a"]}}"#,
         )
         .unwrap();
-        assert!(value.nullable);
         assert_eq!(value.ty, KeyedType::List(vec!["a".into()]));
         assert!(serde_json::from_str::<KeyedValue>(
             r#"{"list": "l", "key_column": "k", "key": "7", "value_column": "v", "type": "text", "colour": 1}"#

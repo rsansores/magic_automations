@@ -204,6 +204,12 @@ pub enum DefinitionError {
         /// Why.
         cause: Box<Cause>,
     },
+    /// A keyed value's list walks a one-to-many relation before its last,
+    /// so a row of the subject has the values of many others.
+    #[error(
+        "`{0}` is no list of a row's own values: many-to-one relations, then one one-to-many relation"
+    )]
+    NotOwnList(String),
     /// A keyed value's key or value column is no column of a row of its
     /// list.
     #[error("`{column}` is no column of a row of `{list}`")]
@@ -282,7 +288,9 @@ impl Facts {
     }
 
     /// Takes away the owner's keyed value `name` of `subject`, if any: a
-    /// fact of the same name takes its place.
+    /// fact of the same name takes its place. Only before the facts that
+    /// may read it are defined: a formula's paths are resolved again when
+    /// its SQL is written.
     pub(crate) fn forget_owned(&mut self, subject: &str, name: &str) {
         if self.owns(subject, name) {
             self.defined.remove(&(subject.to_owned(), name.to_owned()));
@@ -412,6 +420,11 @@ impl Facts {
         })?;
         if !walk.is_many() {
             return Err(at("list", DefinitionError::NotAList(list)));
+        }
+        let many = |r: &Relation| r.cardinality() == Cardinality::OneToMany;
+        let hops = walk.hops();
+        if hops.iter().filter(|r| many(r)).count() > 1 || !hops.last().is_some_and(|r| many(r)) {
+            return Err(at("list", DefinitionError::NotOwnList(list)));
         }
         let element = walk.subject();
         let column = |part: &str, name: &str| {

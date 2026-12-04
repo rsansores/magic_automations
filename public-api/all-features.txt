@@ -781,7 +781,7 @@ pub async fn magic_automations::engine::Engine::backtest(&self, magic_automation
 impl magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::builder(sqlx_postgres::PgPool, magic_automations::Facts) -> magic_automations::engine::Builder
 pub fn magic_automations::engine::Engine::check(&self, &magic_automations::engine::Definition) -> core::result::Result<(), magic_automations::engine::Invalid>
-pub fn magic_automations::engine::Engine::check_owner_fact(&self, &magic_automations::engine::OwnerFact, &[magic_automations::engine::SharedFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_owner_fact(&self, &magic_automations::engine::OwnerFact, &[magic_automations::engine::OwnerFact], &[magic_automations::engine::SharedFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::check_saving(&self, &magic_automations::engine::Saving, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::check_shared(&self, &magic_automations::engine::SharedFact, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::check_with(&self, &magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<(), magic_automations::engine::Invalid>
@@ -1838,6 +1838,7 @@ pub magic_automations::DefinitionError::NotANumber::function: magic_automations:
 pub magic_automations::DefinitionError::NotANumber::list: alloc::string::String
 pub magic_automations::DefinitionError::NotANumber::ty: magic_automations::ValueType
 pub magic_automations::DefinitionError::NotFinite(f64)
+pub magic_automations::DefinitionError::NotOwnList(alloc::string::String)
 pub magic_automations::DefinitionError::TimeType(alloc::string::String)
 pub magic_automations::DefinitionError::UnexpectedField(alloc::string::String)
 pub magic_automations::DefinitionError::UnknownSubject(alloc::string::String)
@@ -2522,13 +2523,11 @@ pub magic_automations::KeyedValue::description: core::option::Option<alloc::stri
 pub magic_automations::KeyedValue::key: alloc::string::String
 pub magic_automations::KeyedValue::key_column: alloc::string::String
 pub magic_automations::KeyedValue::list: alloc::string::String
-pub magic_automations::KeyedValue::nullable: bool
 pub magic_automations::KeyedValue::ty: magic_automations::KeyedType
 pub magic_automations::KeyedValue::value_column: alloc::string::String
 impl magic_automations::KeyedValue
 pub fn magic_automations::KeyedValue::description(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::KeyedValue::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, magic_automations::KeyedType) -> Self
-pub fn magic_automations::KeyedValue::nullable(self, bool) -> Self
 impl core::clone::Clone for magic_automations::KeyedValue
 pub fn magic_automations::KeyedValue::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::KeyedValue

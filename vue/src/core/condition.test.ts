@@ -130,7 +130,14 @@ describe('a condition', () => {
     expect(at('tier')).toMatchObject({ kind: 'keyed', fieldType: 'enum', values: ['gold', 'silver'] })
     expect(operatorsOf(at('tier'))).toEqual(['eq', 'ne', 'in', 'not_in', 'is_null', 'is_not_null'])
     expect(operatorsOf(at('visits'))).toEqual(['eq', 'ne', 'gt', 'ge', 'lt', 'le', 'is_null', 'is_not_null'])
-    expect(operatorsOf(at('joined'))).toEqual(['older_than', 'within_last', 'before', 'after'])
+    expect(operatorsOf(at('joined'))).toEqual([
+      'older_than',
+      'within_last',
+      'before',
+      'after',
+      'is_null',
+      'is_not_null',
+    ])
     expect(operatorsOf(at('trusted'))).toEqual(['is_true', 'is_false', 'is_null', 'is_not_null'])
     expect(operatorsOf(at('customer.code', 'orders'))).toContain('starts_with')
     expect(at('express', 'orders')).toMatchObject({ kind: 'keyed', valueType: 'bool' })

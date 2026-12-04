@@ -488,21 +488,30 @@ impl Engine {
         check::shared_fact(&self.facts_for(owned), fact, others, false)
     }
 
-    /// Checks `fact` as one `owner` declares — what an application asks
-    /// before it keeps a field an owner adds — against the catalogue and
-    /// `shared`, the owner's shared facts: its subject; its name, which no
-    /// field, relation or defined fact of its subject and no shared fact
-    /// has; its list, a one-to-many path from the subject; its key and
-    /// value columns, columns of a row of the list; its key, a value of the
-    /// key column's type; and its description. An owner's fact that does
-    /// not check is none, wherever the engine reads it.
+    /// Checks `fact` as one an owner declares — what an application asks
+    /// before it keeps a field an owner adds or changes — against the
+    /// catalogue, `others`, the other facts the owner declares (`fact`'s
+    /// earlier self left out), and `shared`, the owner's shared facts: its
+    /// subject; its name, which no field, relation or defined fact of its
+    /// subject, no other fact of the owner's of its subject and no shared
+    /// fact of its subject has; its list, many-to-one relations then one
+    /// one-to-many from the subject; its key and value columns, columns of
+    /// a row of the list; its key, a value of the key column's type; and
+    /// its description. An owner's fact that does not check is none
+    /// wherever the engine reads it, and of two of one subject and name the
+    /// engine reads the first [`OwnerFacts::facts`] gives.
     ///
     /// # Errors
     ///
     /// [`Invalid`], naming the part of the fact (`name`, `value.list`,
     /// `value.key`) and what is wrong.
-    pub fn check_owner_fact(&self, fact: &OwnerFact, shared: &[SharedFact]) -> Result<(), Invalid> {
-        check::owner_fact(&self.facts(), fact, shared)
+    pub fn check_owner_fact(
+        &self,
+        fact: &OwnerFact,
+        others: &[OwnerFact],
+        shared: &[SharedFact],
+    ) -> Result<(), Invalid> {
+        check::owner_fact(&self.facts(), fact, others, shared)
     }
 
     /// Checks what an editor saves: each shared fact it creates or

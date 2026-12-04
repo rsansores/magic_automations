@@ -790,7 +790,7 @@ impl<'q, 'f> Writer<'q, 'f> {
             &keyed.key_type,
             &key,
         );
-        let text = format!("{previous}.{}::text", ident(&keyed.value.value_column));
+        let text = format!("{previous}.{}", ident(&keyed.value.value_column));
         let order: Vec<String> = walk
             .subject()
             .primary_key()
@@ -803,9 +803,12 @@ impl<'q, 'f> Writer<'q, 'f> {
         } else {
             format!(" ORDER BY {}", order.join(", "))
         };
+        let ty = keyed.field.ty();
+        let read = ident(&format!("v{n}"));
         FactSql::value(format!(
-            "(SELECT {} FROM {from} WHERE {join} AND {key}{order} LIMIT 1)",
-            keyed::cast(keyed.field.ty(), &text)
+            "(SELECT {} FROM (SELECT {} AS \"t\" FROM {from} WHERE {join} AND {key}{order} LIMIT 1) {read})",
+            keyed::cast(ty, &format!("{read}.\"t\"")),
+            keyed::stored(ty, &text),
         ))
     }
 
@@ -1682,15 +1685,14 @@ mod tests {
         let statement = query.statement(&Scope::All, &at()).unwrap();
         let sql = statement.sql();
         assert!(
-            sql.contains(
-                "(SELECT CASE WHEN btrim(\"v0h0\".\"value\"::text) ~ '^[+-]?[0-9]{1,30}$'"
-            ),
+            sql.contains("(SELECT CASE WHEN \"v0\".\"t\" ~ '^[+-]?[0-9]{1,30}$'"),
             "{sql}"
         );
         assert!(
             sql.contains(
-                "FROM \"public\".\"customer_values\" \"v0h0\" WHERE \"v0h0\".\"customer_id\" = \"j0\".\"id\" \
-                 AND \"v0h0\".\"field_id\" = $1::text::uuid ORDER BY \"v0h0\".\"id\" DESC LIMIT 1)"
+                "(SELECT btrim(\"v0h0\".\"value\"::text) AS \"t\" FROM \"public\".\"customer_values\" \"v0h0\" \
+                 WHERE \"v0h0\".\"customer_id\" = \"j0\".\"id\" AND \"v0h0\".\"field_id\" = $1::text::uuid \
+                 ORDER BY \"v0h0\".\"id\" DESC LIMIT 1) \"v0\")"
             ),
             "{sql}"
         );

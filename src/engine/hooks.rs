@@ -426,9 +426,10 @@ pub trait SharedFacts: Send + Sync {
 /// catalogue's facts and the shared ones.
 #[async_trait]
 pub trait OwnerFacts: Send + Sync {
-    /// The facts `owner` declares; a transient [`Failure`] when they
-    /// cannot be read now, and the run is tried again as any run that
-    /// failed.
+    /// The facts `owner` declares, in an order that holds from one call to
+    /// the next — of two of one subject and name, the first is read; a
+    /// transient [`Failure`] when they cannot be read now, and the run is
+    /// tried again as any run that failed.
     ///
     /// `conn` is a connection of the engine's pool, or the transaction a
     /// rule is saved in, as for [`SharedFacts::shared`]. It neither
