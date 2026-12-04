@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.0 — unreleased
+## 0.11.0 — 2026-12-04
 
 The schemas of an application's OpenAPI document, a code on every refusal,
 and a rule renamed.
