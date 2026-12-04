@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 — unreleased
+## 0.8.0 — 2026-12-04
 
 Shared calculated facts: a calculated fact made inside a rule is the
 rule's alone, or used in every rule of its owner. The application keeps
