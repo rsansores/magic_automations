@@ -204,8 +204,9 @@ pub enum DefinitionError {
         /// Why.
         cause: Box<Cause>,
     },
-    /// A keyed value's list walks a one-to-many relation before its last,
-    /// so a row of the subject has the values of many others.
+    /// A keyed value's list is not many-to-one relations followed by
+    /// exactly one one-to-many relation: a row of the subject would read
+    /// the values of many others, or of none.
     #[error(
         "`{0}` is no list of a row's own values: many-to-one relations, then one one-to-many relation"
     )]

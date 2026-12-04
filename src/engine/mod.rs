@@ -628,9 +628,7 @@ impl Engine {
         let owned = self.owner_facts(&mut conn, owner).await?;
         let shared = self.shared_of(&mut conn, owner).await?;
         let mut facts = self.facts_for(&owned);
-        for fact in &shared {
-            facts.forget_owned(&fact.subject, &fact.name);
-        }
+        check::give_way(&mut facts, &shared, None);
         Ok(facts.listing())
     }
 

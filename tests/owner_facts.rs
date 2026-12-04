@@ -12,8 +12,8 @@ use magic_automations::engine::{
     Session, SharedFact, SharedFacts, Trigger, Vocabulary,
 };
 use magic_automations::{
-    Aggregation, At, Catalog, FactKind, Facts, Introspection, KeyedType, KeyedValue, Scope, Value,
-    View,
+    Aggregation, At, Catalog, DefinitionError, FactKind, Facts, Introspection, KeyedType,
+    KeyedValue, Scope, Value, View,
 };
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -778,13 +778,21 @@ async fn a_fact_that_reads_an_owners_fact_another_takes_the_place_of_reads_what_
         fired(&shop, &reads, &[1, 2], "r-2").await,
         (vec![1, 2], RunOutcome::Completed)
     );
-    // And so does a shared fact of that name, wherever it is listed.
+    // A shared fact of that name takes its place for every rule, whichever
+    // is listed first: the fact that filters by it is none, and the run
+    // fails.
     let express = SharedFact::new(
         "orders",
         "express",
         Aggregation::count("order_values_by_order").into(),
     );
     let shared = shop.shared.0.lock().unwrap().get("a").cloned().unwrap();
+    // Checked, it is refused as it would be read.
+    let refused = shop
+        .engine
+        .check_shared(&shared[0], std::slice::from_ref(&express), &owned)
+        .unwrap_err();
+    assert_eq!(refused.part(), "formula.aggregate.filter");
     for order in [
         vec![shared[0].clone(), express.clone()],
         vec![express.clone(), shared[0].clone()],
@@ -854,23 +862,17 @@ async fn a_key_of_each_type_finds_its_row_and_a_list_reaches_the_values_of_a_row
             ),
         )
         .unwrap();
-    let two_lists = KeyedValue::new(
+    // Two lists, or a list that ends on one row, are no row's own values.
+    for list in [
         "orders_by_customer.customer.tags_by_customer",
-        "by_text",
-        "k",
-        "value",
-        KeyedType::Text,
-    );
-    assert!(facts
-        .clone()
-        .define_keyed("districts", "x", two_lists.clone())
-        .is_err());
-    let mut many_first = two_lists;
-    many_first.list = "orders_by_customer".into();
-    assert!(facts
-        .clone()
-        .define_keyed("customers", "x", many_first)
-        .is_err());
+        "orders_by_customer.customer",
+    ] {
+        let value = KeyedValue::new(list, "by_text", "k", "value", KeyedType::Text);
+        assert_eq!(
+            facts.clone().define_keyed("customers", "x", value),
+            Err(DefinitionError::NotOwnList(list.into())),
+        );
+    }
 
     let read = |subject: &'static str, paths: &'static [&'static str], key: i64, condition| {
         let facts = facts.clone();

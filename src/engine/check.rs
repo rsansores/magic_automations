@@ -203,17 +203,7 @@ pub(crate) fn with_shared(
     shared: &[SharedFact],
 ) -> Facts {
     let mut with = facts.clone();
-    // Every owner's fact another takes the place of goes before any fact is
-    // defined: one that reads it is then checked against what takes its
-    // place, never left reading what is gone.
-    for fact in shared {
-        with.forget_owned(&fact.subject, &fact.name);
-    }
-    if let Some(rule) = rule {
-        for fact in &rule.facts {
-            with.forget_owned(&rule.subject, &fact.name);
-        }
-    }
+    give_way(&mut with, shared, rule);
     for fact in shared {
         let mine = rule.is_some_and(|rule| {
             fact.subject == rule.subject && rule.facts.iter().any(|f| f.name == fact.name)
@@ -225,6 +215,21 @@ pub(crate) fn with_shared(
         }
     }
     with
+}
+
+/// Takes from `facts` every owner's fact a shared fact of `shared`, or a
+/// fact of `rule`'s own, takes the place of: before any of those is
+/// defined, so one that reads such a name is checked against what takes
+/// its place, never left reading what is gone.
+pub(crate) fn give_way(facts: &mut Facts, shared: &[SharedFact], rule: Option<&Definition>) {
+    for fact in shared {
+        facts.forget_owned(&fact.subject, &fact.name);
+    }
+    if let Some(rule) = rule {
+        for fact in &rule.facts {
+            facts.forget_owned(&rule.subject, &fact.name);
+        }
+    }
 }
 
 /// `facts` as a run of `definition` reads them: with the owner's `shared`
@@ -316,6 +321,7 @@ pub(crate) fn shared_fact(
     }
     bounded(&fact.formula).map_err(|e| e.within("formula"))?;
     let mut facts = facts.clone();
+    give_way(&mut facts, others, None);
     if replaces {
         facts.forget_owned(&fact.subject, &fact.name);
     }
