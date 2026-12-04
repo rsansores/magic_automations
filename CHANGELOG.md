@@ -53,8 +53,10 @@ and a rule renamed.
   **`ProblemCode`** — the crate's, or one that says more of it
   (**`REFINED`**, **`crateCode`**), the package's checks held to say the
   crate's code where the crate refuses (`fixtures/verdicts.ts`, checked as
-  a save is). It refuses a list of more than **`MOST_LISTED`** (64) items
-  as the crate does, and `problem.too_many` says any such list. The editor
+  a save is). It refuses a list of more than **`MOST_LISTED`** (64) items,
+  and an operation's input too big, as the crate does; `problem.too_many`
+  says any such list, and `problem.too_many_actions` (refining `too_many`)
+  a rule of too many actions. The editor
   says the server's refusal by `refusal.<code>` when the host gives that
   message, its reason otherwise.
 

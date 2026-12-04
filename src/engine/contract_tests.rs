@@ -775,8 +775,13 @@ fn the_package_bounds_a_rule_as_the_crate_does() {
         ("LONGEST_TEXT", check::LONGEST_TEXT),
         ("MOST_LISTED", MOST_LISTED),
     ] {
-        let written = format!("export const {name} = {}\n", most).replace("10000", "10_000");
-        assert!(source.contains(&written), "check.ts: {written}");
+        let written: usize = source
+            .split_once(&format!("export const {name} = "))
+            .and_then(|(_, rest)| rest.lines().next())
+            .map(|value| value.replace('_', ""))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_else(|| panic!("check.ts does not say {name}"));
+        assert_eq!(written, most, "check.ts: {name}");
     }
 }
 
@@ -1232,6 +1237,29 @@ fn the_package_refuses_what_the_crate_refuses() {
                 },
             )
             .action(notify("x")),
+        ),
+        (
+            "too long a text of an input",
+            manual().action(Action::Execute {
+                operation: "hold".into(),
+                input: serde_json::json!({"note": "x".repeat(check::LONGEST_TEXT + 1)}),
+            }),
+        ),
+        (
+            "too many keys of an input",
+            manual().action(Action::Execute {
+                operation: "hold".into(),
+                input: serde_json::json!({"lines": [(0..=MOST_LISTED)
+                    .map(|i| (format!("k{i}"), serde_json::Value::from(i)))
+                    .collect::<serde_json::Map<_, _>>()]}),
+            }),
+        ),
+        (
+            "too long a key of an input",
+            manual().action(Action::Execute {
+                operation: "hold".into(),
+                input: serde_json::json!({ "x".repeat(check::LONGEST_TEXT + 1): 1 }),
+            }),
         ),
         (
             "too many variables",

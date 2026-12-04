@@ -1466,7 +1466,13 @@ fn invalid_code() -> RefOr<Schema> {
 /// told apart by `operation`, its `input` the operation's own schema in
 /// place of any JSON, so that the document holds no free-form object. A
 /// document without the schemas of a rule, or given no operation, is left
-/// as it is. Each input is described, as every type of the document is.
+/// as it is, and so is one they were laid over already.
+///
+/// Each input is described, as every type of the document is. The engine
+/// puts a fact of the row in place of each `{{…}}` of its texts, and holds
+/// every text of it to 10 000 characters and every list or object to 64
+/// items: an input's schema takes a text with `{{…}}` wherever a value may
+/// come from a fact, and is no looser than those bounds.
 ///
 /// ```
 /// use magic_automations::openapi::OperationInputs;
@@ -1531,15 +1537,24 @@ impl Modify for OperationInputs {
             return;
         };
         let schemas = &mut components.schemas;
-        if self.inputs.is_empty() || !schemas.contains_key(ACTION_EXECUTE) {
+        let laid = schemas
+            .get(ACTION_EXECUTE)
+            .is_some_and(|execute| matches!(execute, RefOr::T(Schema::OneOf(_))));
+        if self.inputs.is_empty() || !schemas.contains_key(ACTION_EXECUTE) || laid {
             return;
         }
         schemas.remove(OPERATION_INPUT);
         let mut alternatives: Vec<(&str, String)> = Vec::new();
         for (i, (operation, input)) in self.inputs.iter().enumerate() {
-            let mut name = format!("AutomationOperation{}", pascal(operation));
-            if schemas.contains_key(&name) || alternatives.iter().any(|(_, n)| *n == name) {
-                name = format!("{name}{i}");
+            let base = format!("AutomationOperation{}", pascal(operation));
+            let taken = |name: &str| {
+                schemas.contains_key(name) || alternatives.iter().any(|(_, n)| n == name)
+            };
+            let mut name = base.clone();
+            let mut suffix = i;
+            while taken(&name) {
+                name = format!("{base}{suffix}");
+                suffix += 1;
             }
             schemas.insert(name.clone(), operation_action(operation, input.clone()));
             alternatives.push((operation, name));
@@ -1582,7 +1597,11 @@ fn operation_action(operation: &str, input: RefOr<Schema>) -> RefOr<Schema> {
     };
     doing(
         "execute",
-        &format!("The operation `{operation}` of the application, with its input."),
+        &format!(
+            "The operation `{operation}` of the application, with its input: each text of it \
+             may hold `{{{{…}}}}`, a fact of the row, is at most {LONGEST_TEXT} characters, and \
+             each list or object of it at most {MOST_LISTED} items."
+        ),
     )
     .property(
         "operation",

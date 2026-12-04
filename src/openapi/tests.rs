@@ -1,6 +1,6 @@
 //! The schemas held to what an API's contract owes a stranger — every
 //! type and property described, every text, number and list bounded,
-//! no free-form object, every union discriminated — and to what the
+//! no free-form object, every `oneOf` discriminated — and to what the
 //! engine reads: what it reads validates, and what it refuses does not.
 
 use super::*;
@@ -100,7 +100,7 @@ fn unfit(text: &str) -> Option<&'static str> {
 }
 
 /// Everything `schema`, at `at`, owes a caller: described; and, sent,
-/// bounded and typed, every union discriminated.
+/// bounded and typed, every `oneOf` discriminated.
 fn breaches(
     schemas: &Map<String, Value>,
     at: &str,
@@ -274,6 +274,23 @@ fn every_schema_keeps_the_contract_once_the_operations_are_said() {
     }
     assert!(!sent.contains("AutomationRule"));
     assert!(!schemas.contains_key("AutomationOperationInput"));
+    // Laid over again, it is as it was.
+    let mut api = OpenApi::default();
+    api.components = Some(utoipa::openapi::Components::default());
+    if let Some(components) = api.components.as_mut() {
+        let mut all = Schemas::new();
+        add_type::<Saving>(&mut all);
+        components.schemas = all.into_iter().collect();
+        components
+            .schemas
+            .insert("AutomationOperationHoldOrder1".into(), Object::new().into());
+    }
+    operations().modify(&mut api);
+    let once = serde_json::to_value(&api).unwrap();
+    operations().modify(&mut api);
+    assert_eq!(serde_json::to_value(&api).unwrap(), once);
+    let held = &once["components"]["schemas"];
+    assert!(held["AutomationOperationHoldOrder2"]["properties"]["input"].is_object());
     // The operation said twice is its last input.
     assert_eq!(
         schemas["AutomationOperationHold"]["properties"]["input"]["required"],

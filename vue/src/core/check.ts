@@ -31,8 +31,12 @@ import { withSharedFacts } from './shared.js'
 
 /** The codes the package finds that say more than the crate's, each with
  * the crate's code it refines: a clause that lacks a value of its fact's
- * type is a condition that does not check. */
-export const REFINED = { clause_value: 'condition' } as const satisfies Record<string, InvalidCode>
+ * type is a condition that does not check; more actions than the most, more
+ * of something than the most. */
+export const REFINED = {
+  clause_value: 'condition',
+  too_many_actions: 'too_many',
+} as const satisfies Record<string, InvalidCode>
 
 /** What is wrong with a part, as a code: the crate's (`Invalid.code`), or
  * one that says more of it (`REFINED`). */
@@ -174,6 +178,23 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   }
 
   const trigger = definition.trigger
+  /** What of an operation's input is too big, as the crate walks it: a
+   * text, or a key, longer than the longest, a list or an object of more
+   * items than the most. */
+  const oversized = (part: string, value: unknown): void => {
+    if (typeof value === 'string') {
+      if ([...value].length > LONGEST_TEXT) add(part, 'too_long', { most: LONGEST_TEXT })
+    } else if (Array.isArray(value)) {
+      if (value.length > MOST_LISTED) add(part, 'too_many', { most: MOST_LISTED })
+      else value.forEach((item, i) => oversized(`${part}[${i}]`, item))
+    } else if (value && typeof value === 'object') {
+      const entries = Object.entries(value)
+      if (entries.length > MOST_LISTED) add(part, 'too_many', { most: MOST_LISTED })
+      else if (entries.some(([key]) => [...key].length > LONGEST_TEXT))
+        add(part, 'too_long', { most: LONGEST_TEXT })
+      else entries.forEach(([key, item]) => oversized(`${part}.${key}`, item))
+    }
+  }
   /** A list longer than the most. */
   const listed = (part: string, items: readonly unknown[]) => {
     if (items.length > MOST_LISTED) add(part, 'too_many', { most: MOST_LISTED })
@@ -230,7 +251,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
     list.forEach((action, i) => {
       const path = [...at, i]
       const here = `${part}[${i}]`
-      if (++count > MOST_ACTIONS) add(here, 'too_many', { most: MOST_ACTIONS })
+      if (++count > MOST_ACTIONS) add(here, 'too_many_actions', { most: MOST_ACTIONS })
       const allowed = placeholdersAt(definition, path)
       for (const [field, value] of texts(action)) {
         const fieldPart = `${here}.${field}`
@@ -256,6 +277,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
           break
         case 'execute':
           text(`${here}.operation`, action.operation)
+          oversized(`${here}.input`, action.input)
           break
         case 'document':
           text(`${here}.kind`, action.kind)

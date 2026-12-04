@@ -10,6 +10,9 @@ use serde::de::{Deserialize, Deserializer, Error as _};
 use serde_json::{Map, Value};
 use serde_path_to_error::Segment;
 
+/// What a reason ends with when two variants are given where one is.
+pub(crate) const BESIDE: &str = "`: it is one of them, not both";
+
 /// A shape's error, and where in its JSON.
 pub(crate) type Tracked = serde_path_to_error::Error<serde_json::Error>;
 
@@ -68,10 +71,7 @@ where
             ),
             None => (
                 &keys[1],
-                format!(
-                    "`{}` is beside `{}`: it is one of them, not both",
-                    keys[1], keys[0]
-                ),
+                format!("`{}` is beside `{}{BESIDE}", keys[1], keys[0]),
             ),
         };
         return Err(D::Error::custom(nest(key, &reason)));

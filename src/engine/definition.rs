@@ -1,4 +1,4 @@
-use super::{Interval, Invalid, InvalidCode};
+use super::{Interval, IntervalError, Invalid, InvalidCode};
 use crate::{Formula, KeyedValue};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -150,22 +150,25 @@ impl Definition {
 /// read from what the reader said, which `each_code_of_what_does_not_read`
 /// holds to every one.
 fn unreadable((part, reason): (String, String)) -> Invalid {
+    // The text a reason quotes is the caller's: only what is said after it
+    // tells one reason from another.
+    let after = |tail: &str| reason.starts_with('`') && reason.ends_with(tail);
     let code = if reason.starts_with("unknown field") {
         InvalidCode::UnknownKey
     } else if reason.starts_with("missing field") {
         InvalidCode::MissingKey
     } else if reason.starts_with("unknown variant") {
         InvalidCode::UnknownVariant
-    } else if reason.contains("` is beside `") {
-        InvalidCode::TwoVariants
-    } else if reason.contains("` is no interval") {
+    } else if after(&IntervalError::tail()) {
         InvalidCode::Interval
-    } else if reason.contains("` is no window") {
+    } else if after(&crate::WindowError::tail()) {
         InvalidCode::Window
-    } else if reason.contains("` is no schedule") {
+    } else if after(&ScheduleError::tail()) {
         InvalidCode::Schedule
-    } else if reason.contains("` is no time of day") {
+    } else if after(&TimeOfDayError::tail()) {
         InvalidCode::QuietHours
+    } else if after(crate::strict::BESIDE) {
+        InvalidCode::TwoVariants
     } else {
         InvalidCode::Malformed
     };
@@ -456,6 +459,14 @@ pub enum Schedule {
 #[error("`{0}` is no schedule: write `every <interval>` (`every 15m`, one minute at least) or `daily` and times of day (`daily 09:00 18:30`)")]
 pub struct ScheduleError(String);
 
+impl ScheduleError {
+    /// What it says after the text it quotes: what tells it from another
+    /// error, whatever the text.
+    pub(crate) fn tail() -> String {
+        Self(String::new()).to_string().split_off(2)
+    }
+}
+
 impl FromStr for Schedule {
     type Err = ScheduleError;
 
@@ -542,6 +553,14 @@ pub struct TimeOfDay(u16);
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{0}` is no time of day: write hours and minutes, `09:00` to `23:59`")]
 pub struct TimeOfDayError(String);
+
+impl TimeOfDayError {
+    /// What it says after the text it quotes: what tells it from another
+    /// error, whatever the text.
+    pub(crate) fn tail() -> String {
+        Self(String::new()).to_string().split_off(2)
+    }
+}
 
 impl TimeOfDay {
     /// `hour:minute`, if it is a time of day.
@@ -1254,7 +1273,7 @@ mod tests {
     #[test]
     fn each_code_of_what_does_not_read() {
         let (rule, _) = every_shape();
-        let cases: [(&str, serde_json::Value, InvalidCode); 10] = [
+        let cases: [(&str, serde_json::Value, InvalidCode); 14] = [
             ("/colour", "red".into(), InvalidCode::UnknownKey),
             (
                 "/trigger",
@@ -1285,6 +1304,27 @@ mod tests {
                 InvalidCode::QuietHours,
             ),
             ("/actions/0/after", "soon".into(), InvalidCode::Interval),
+            // What the caller wrote says nothing of what is wrong.
+            (
+                "/ask/threshold",
+                "x` is no interval".into(),
+                InvalidCode::Malformed,
+            ),
+            (
+                "/guards/cooldown",
+                "1x` is beside `y`: it is one of them, not both".into(),
+                InvalidCode::Interval,
+            ),
+            (
+                "/facts/0/formula/divide/0/aggregate/window",
+                "x` is no schedule: write".into(),
+                InvalidCode::Window,
+            ),
+            (
+                "/actions/0/do",
+                "x` is no interval".into(),
+                InvalidCode::UnknownVariant,
+            ),
         ];
         for (at, value, code) in cases {
             let mut typo = rule.clone();

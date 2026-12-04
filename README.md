@@ -1126,7 +1126,10 @@ An operation's input is the operation's. Unsaid, it is any JSON within the
 bounds (`AutomationOperationInput`), an object of free keys among it; an
 application whose document is to hold no free-form object says each
 operation's input with `openapi::OperationInputs`, and an execute action is
-then one alternative per operation, told apart by `operation`:
+then one alternative per operation, told apart by `operation`. The engine
+fills each `{{…}}` of an input's texts with a fact of the row, and holds
+them to the bounds above: an input's schema takes a text with `{{…}}`
+wherever a value may come from a fact, and is no looser than those bounds.
 
 ```rust
 # #[cfg(feature = "utoipa")]
