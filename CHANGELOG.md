@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 — unreleased
+## 0.10.0 — 2026-12-04
 
 Rules archived and restored, the causes of a cancellation typed, and the
 switches run in the application's transaction.
