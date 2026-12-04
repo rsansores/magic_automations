@@ -40,6 +40,27 @@ impl From<RuleRow> for Rule {
     }
 }
 
+/// Locks the rules of `which` (`r.id = $1`, `r.owner = $1`) for the
+/// transaction `conn` is in, then reads them as they are once locked: a
+/// lock taken by a join would read the version a concurrent edit replaced,
+/// and drop the rule.
+async fn locked<B>(conn: &mut PgConnection, which: &str, bind: B) -> Result<Vec<Rule>, sqlx::Error>
+where
+    B: for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Clone + Send,
+{
+    sqlx::query(&format!(
+        "SELECT r.id FROM magic_automations.rules r WHERE {which} ORDER BY r.id FOR UPDATE"
+    ))
+    .bind(bind.clone())
+    .execute(&mut *conn)
+    .await?;
+    let rows: Vec<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE {which} ORDER BY r.id"))
+        .bind(bind)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows.into_iter().map(Rule::from).collect())
+}
+
 /// What a version's row says of its trigger, for the engine to find it.
 fn trigger_columns(definition: &Definition) -> (&'static str, Vec<String>) {
     match &definition.trigger {
@@ -216,18 +237,13 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<(), Error> {
         let now = clamped(self.now());
-        let previous: Option<(i32, Json<Definition>)> = sqlx::query_as(
-            "SELECT r.version, v.definition FROM magic_automations.rules r \
-             JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version \
-             WHERE r.id = $1 FOR UPDATE OF r",
-        )
-        .bind(rule.0)
-        .fetch_optional(&mut *conn)
-        .await?;
-        let (version, previous) = previous.ok_or(Error::UnknownRule(rule))?;
-        self.checked(&mut *conn, shared, &definition, Some(&previous.0))
+        let previous = locked(&mut *conn, "r.id = $1", rule.0)
+            .await?
+            .pop()
+            .ok_or(Error::UnknownRule(rule))?;
+        self.checked(&mut *conn, shared, &definition, Some(&previous.definition))
             .await?;
-        let version = version + 1;
+        let version = previous.version + 1;
         insert_version(&mut *conn, rule.0, version, &definition, by, now).await?;
         let next = first_tick(&mut *conn, &definition, self.now()).await?;
         sqlx::query(
@@ -240,7 +256,7 @@ impl Engine {
         .execute(&mut *conn)
         .await?;
         // What a sweep found held of another subject holds of no row of this one.
-        if previous.0.subject != definition.subject {
+        if previous.definition.subject != definition.subject {
             sqlx::query("DELETE FROM magic_automations.holding WHERE rule_id = $1")
                 .bind(rule.0)
                 .execute(&mut *conn)
@@ -303,15 +319,13 @@ impl Engine {
         fact.name = to.to_owned();
         self.check_shared(&fact, &after)?;
         after.push(fact.clone());
-        let rows: Vec<RuleRow> = sqlx::query_as(&format!(
-            "{RULE} WHERE r.owner = $1 ORDER BY r.id FOR UPDATE OF r"
-        ))
-        .bind(owner)
-        .fetch_all(&mut *conn)
-        .await?;
+        if from == to {
+            return Ok(Vec::new());
+        }
+        let rules = locked(&mut *conn, "r.owner = $1", owner).await?;
         let facts = self.facts();
         let mut renamed = Vec::new();
-        for rule in rows.into_iter().map(Rule::from) {
+        for rule in rules {
             let definition = &rule.definition;
             if !definition
                 .shared_uses(&facts, shared)
@@ -351,12 +365,10 @@ impl Engine {
     pub async fn activate(&self, rule: RuleId) -> Result<(), Error> {
         let now = self.now();
         let mut tx = self.pool().begin().await?;
-        let row: Option<RuleRow> =
-            sqlx::query_as(&format!("{RULE} WHERE r.id = $1 FOR UPDATE OF r"))
-                .bind(rule.0)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let current = row.map(Rule::from).ok_or(Error::UnknownRule(rule))?;
+        let current = locked(&mut tx, "r.id = $1", rule.0)
+            .await?
+            .pop()
+            .ok_or(Error::UnknownRule(rule))?;
         if current.active {
             return Ok(());
         }

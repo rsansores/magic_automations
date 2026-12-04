@@ -56,6 +56,10 @@ leaving the rule.
   drafts whose formula a shared fact of its subject has already is left
   out, the draft naming the shared one; one that has a shared fact's name
   and another formula is named anew. A fact the AI drafts is the rule's own.
+- **A rule edited, or activated, while another transaction edits it** is
+  read as that transaction left it, once its lock is had: it was dropped
+  as no rule (`Error::UnknownRule`), the lock taken by a join that read
+  the version replaced.
 - **Breaking:** `DefinitionError::NameTaken` is a field's or a relation's
   name; a defined fact's is the new `DefinitionError::FactTaken`, whose
   reason says so — so a refusal tells a field from a fact.

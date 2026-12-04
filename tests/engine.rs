@@ -2226,12 +2226,51 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
     assert_eq!(stored("acme").await, [spent_7d()]);
     // Nor to a name that is no name.
     assert!(matches!(rename("spent week").await, Err(Error::Invalid(i)) if i.part() == "name"));
-    // A rule edited meanwhile is renamed as it is now.
+    // A rule that no longer checks, for another reason, keeps it from being
+    // renamed, and says so.
+    sqlx::raw_sql(
+        "ALTER TABLE customers ADD COLUMN nickname text; \
+         GRANT SELECT ON customers TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reread = || async { Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()) };
+    engine.set_facts(reread().await);
+    let mut nicknamed = on_spent();
+    nicknamed.condition = Some("spent_7d > 0.0 && nickname != null".into());
+    let broken = engine
+        .create("acme", "Nicknamed", nicknamed, None)
+        .await
+        .unwrap();
+    sqlx::raw_sql("ALTER TABLE customers DROP COLUMN nickname")
+        .execute(&pool)
+        .await
+        .unwrap();
+    engine.set_facts(reread().await);
+    match rename("spent_week").await {
+        Err(Error::Renaming { rule, invalid }) => {
+            assert_eq!((rule, invalid.part()), (broken.id, "condition"))
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut fixed = on_spent();
+    fixed.condition = Some("spent_7d > 0.0".into());
+    engine.edit(broken.id, fixed, None).await.unwrap();
+    // A rule edited while the rename waits for it is renamed as it is then.
     let mut edited = on_spent();
     edited.condition = Some("spent_7d > 1.0".into());
-    engine.edit(other.id, edited, None).await.unwrap();
-    let renamed = rename("spent_week").await.unwrap();
-    assert_eq!(renamed, [id, other.id, blocking.id]);
+    let mut editing = pool.begin().await.unwrap();
+    engine
+        .edit_in(&mut editing, other.id, edited, &shared, None)
+        .await
+        .unwrap();
+    let renaming = tokio::spawn(rename("spent_week"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!renaming.is_finished(), "the rename waits for the edit");
+    editing.commit().await.unwrap();
+    let renamed = renaming.await.unwrap().unwrap();
+    assert_eq!(renamed, [id, other.id, blocking.id, broken.id]);
     assert_eq!(
         engine
             .rule(other.id)
@@ -2249,6 +2288,16 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
     );
     assert_eq!(first.version, 2);
     assert_eq!(engine.rule(other.id).await.unwrap().version, 3);
+    // To the name it has, it renames nothing.
+    let shared = stored("acme").await;
+    let mut tx = pool.begin().await.unwrap();
+    let same = engine
+        .rename_shared_in(&mut tx, "acme", &shared, "spent_week", "spent_week", None)
+        .await
+        .unwrap();
+    assert!(same.is_empty());
+    tx.commit().await.unwrap();
+    assert_eq!(engine.rule(id).await.unwrap().version, 2);
     let run = engine
         .run(id, vec![vec![Value::Int(1)]], "r-1", None)
         .await
