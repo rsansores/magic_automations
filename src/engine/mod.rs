@@ -69,7 +69,7 @@ mod uses;
 mod contract_tests;
 
 pub use backtest::{Backtest, Firing};
-pub use check::Invalid;
+pub use check::{Invalid, InvalidCode};
 pub use definition::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, OwnerFact,
     QuietHours, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay, TimeOfDayError, Trigger,

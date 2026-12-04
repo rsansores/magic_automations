@@ -1,4 +1,4 @@
-use super::{Interval, Invalid};
+use super::{Interval, Invalid, InvalidCode};
 use crate::{Formula, KeyedValue};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -100,7 +100,7 @@ impl Definition {
     /// [`Invalid`], naming the part as a check names it — the key itself
     /// when there is no such key, the key missing when one is — and why.
     pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
-        crate::strict::read(json).map_err(|(part, reason)| Invalid::new(part, reason))
+        crate::strict::read(json).map_err(unreadable)
     }
 
     /// The rule, with one more calculated fact of its own.
@@ -144,6 +144,23 @@ impl Definition {
         self.time_zone = time_zone.into();
         self
     }
+}
+
+/// What does not read at `part`, and why, as an [`Invalid`]: its code
+/// read from what the reader said.
+fn unreadable((part, reason): (String, String)) -> Invalid {
+    let code = if reason.starts_with("unknown field") {
+        InvalidCode::UnknownKey
+    } else if reason.starts_with("missing field") {
+        InvalidCode::MissingKey
+    } else if reason.starts_with("unknown variant") {
+        InvalidCode::UnknownVariant
+    } else if reason.contains("` is beside `") {
+        InvalidCode::TwoVariants
+    } else {
+        InvalidCode::Malformed
+    };
+    Invalid::new(code, part, reason)
 }
 
 /// A calculated fact of a rule: a name on the rule's subject, the value of
@@ -364,7 +381,7 @@ impl Saving {
     ///
     /// [`Invalid`], naming the part and why.
     pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
-        crate::strict::read(json).map_err(|(part, reason)| Invalid::new(part, reason))
+        crate::strict::read(json).map_err(unreadable)
     }
 }
 

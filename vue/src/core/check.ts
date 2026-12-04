@@ -5,7 +5,7 @@
 // the operations' inputs, the time zone — and its refusal (`Invalid`) is
 // shown the same way.
 
-import type { Action, Definition, Interval } from './contract/types.js'
+import type { Action, Definition, Interval, InvalidCode } from './contract/types.js'
 import { factAt, subjectOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
@@ -29,11 +29,24 @@ import {
 import { holdsThen, placeholdersAt, placeholdersIn, thenOf } from './rule.js'
 import { withSharedFacts } from './shared.js'
 
+/** The codes the package finds that say more than the crate's, each with
+ * the crate's code it refines: a clause that lacks a value of its fact's
+ * type is a condition that does not check. */
+export const REFINED = { clause_value: 'condition' } as const satisfies Record<string, InvalidCode>
+
+/** What is wrong with a part, as a code: the crate's (`Invalid.code`), or
+ * one that says more of it (`REFINED`). */
+export type ProblemCode = InvalidCode | keyof typeof REFINED
+
+/** The crate's code of `code`: itself, or the one it refines. */
+export const crateCode = (code: ProblemCode): InvalidCode =>
+  code in REFINED ? REFINED[code as keyof typeof REFINED] : (code as InvalidCode)
+
 /** Something wrong with a part of the draft. `code` is a message key
  * (`problem.<code>`); `params` what it says. */
 export interface Problem {
   part: string
-  code: string
+  code: ProblemCode
   params?: Record<string, string | number>
 }
 
@@ -108,7 +121,7 @@ export interface Sharing {
  * place of; `sharing` says which of its own are to be shared. */
 export function problemsOf(definition: Definition, catalogue: Catalogue, sharing: Sharing = {}): Problem[] {
   const problems: Problem[] = []
-  const add = (part: string, code: string, params?: Problem['params']) => {
+  const add = (part: string, code: ProblemCode, params?: Problem['params']) => {
     if (!problems.some((p) => p.part === part)) problems.push({ part, code, ...(params ? { params } : {}) })
   }
   const subject = subjectOf(catalogue.facts, definition.subject)
@@ -276,7 +289,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
  * says. */
 interface FactProblem {
   at: string
-  code: string
+  code: ProblemCode
   params?: Problem['params']
 }
 

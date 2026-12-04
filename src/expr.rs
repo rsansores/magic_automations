@@ -58,6 +58,9 @@ impl fmt::Display for Position {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Cause {
+    /// It is empty, or only spaces.
+    #[error("a condition is empty")]
+    Empty,
     /// It is no CEL: what the parser said.
     #[error("{0}")]
     Syntax(String),
@@ -356,6 +359,9 @@ pub(crate) fn check(
     scope: Scope,
     source: &str,
 ) -> Result<Checked, ExpressionError> {
+    if source.trim().is_empty() {
+        return Err(ExpressionError::new(source, 0, Cause::Empty));
+    }
     let (ast, info) = Parser::default()
         .max_recursion_depth(MAX_DEPTH)
         .parse_with_source_info(source)

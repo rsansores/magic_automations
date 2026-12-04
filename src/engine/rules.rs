@@ -4,8 +4,8 @@
 use super::check;
 use super::jobs::{self, Cancel};
 use super::{
-    time, CancelCause, Definition, Engine, Error, Invalid, OwnerFact, Rule, RuleId, RuleStatus,
-    SharedFact, Trigger, Version,
+    time, CancelCause, Definition, Engine, Error, Invalid, InvalidCode, OwnerFact, Rule, RuleId,
+    RuleStatus, SharedFact, Trigger, Version,
 };
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
@@ -96,7 +96,7 @@ impl Engine {
             self.0.executor.as_deref(),
         )?;
         let (zone, offset) = crate::query::time_zone(&definition.time_zone)
-            .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
+            .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
         if !offset {
             let known: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1) \
@@ -107,6 +107,7 @@ impl Engine {
             .await?;
             if !known {
                 return Err(Invalid::new(
+                    InvalidCode::TimeZone,
                     "time_zone",
                     format!("the database knows no time zone `{zone}`"),
                 )
@@ -189,9 +190,7 @@ impl Engine {
         shared: &[SharedFact],
         by: Option<&str>,
     ) -> Result<RuleId, Error> {
-        if name.trim().is_empty() {
-            return Err(Invalid::new("name", "a rule has a name").into());
-        }
+        named(name)?;
         let now = clamped(self.now());
         self.lock_owner(&mut *conn, owner).await?;
         let owned = self.owner_facts(&mut *conn, owner).await?;
@@ -332,7 +331,8 @@ impl Engine {
     /// Holds `owner` for the transaction `conn` is in, until it ends: every
     /// save of the owner's rules ([`Engine::create_in`],
     /// [`Engine::edit_in`], [`Engine::rename_shared_in`],
-    /// [`Engine::archive_in`], [`Engine::restore_in`], and
+    /// [`Engine::archive_in`], [`Engine::restore_in`],
+    /// [`Engine::rename_in`], and
     /// [`Engine::create`] and [`Engine::edit`] in theirs) holds it first,
     /// so one waits for another. An application takes it before it reads
     /// its owner's shared facts to save a rule, and before it changes or
@@ -397,10 +397,13 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<Vec<RuleId>, Error> {
         self.lock_owner(&mut *conn, owner).await?;
-        let at = shared
-            .iter()
-            .position(|s| s.name == from)
-            .ok_or_else(|| Invalid::new("name", format!("no shared fact is named `{from}`")))?;
+        let at = shared.iter().position(|s| s.name == from).ok_or_else(|| {
+            Invalid::new(
+                InvalidCode::UnknownSharedFact,
+                "name",
+                format!("no shared fact is named `{from}`"),
+            )
+        })?;
         let mut after = shared.to_vec();
         let mut fact = after.remove(at);
         fact.name = to.to_owned();
@@ -438,6 +441,7 @@ impl Engine {
             }
             if let Some(i) = own {
                 return Err(blocked(Invalid::new(
+                    InvalidCode::FactNameTaken,
                     format!("facts[{i}].name"),
                     format!("a fact of the rule's own is named `{to}`"),
                 )));
@@ -646,6 +650,64 @@ impl Engine {
         self.rule_in(conn, rule).await
     }
 
+    /// Renames the rule `name` in the transaction `conn` is in — the
+    /// application's, which records that it did in the same one. The name
+    /// is checked as [`Engine::create_in`] checks one. Its version, its
+    /// switches and its jobs are as they were: a rename saves no version and
+    /// cancels nothing. Holds the owner ([`Engine::lock_owner`]). Answers
+    /// the rule, renamed. Nothing is committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an empty name; [`Error::UnknownRule`];
+    /// [`Error::Archived`] for an archived rule, which is restored first;
+    /// [`Error::NameTaken`] when another live rule of the owner has the
+    /// name — found by the unique index, as when the transaction's snapshot
+    /// predates the other rule (REPEATABLE READ), it leaves the transaction
+    /// aborted, to be rolled back.
+    pub async fn rename_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+        name: &str,
+    ) -> Result<Rule, Error> {
+        named(name)?;
+        let current = self.held(&mut *conn, rule).await?;
+        if current.is_archived() {
+            return Err(Error::Archived(rule));
+        }
+        if current.name == name {
+            return Ok(current);
+        }
+        let taken = || Error::NameTaken {
+            owner: current.owner.clone(),
+            name: name.to_owned(),
+        };
+        let other: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM magic_automations.rules \
+                 WHERE owner = $1 AND name = $2 AND archived_at IS NULL)",
+        )
+        .bind(&current.owner)
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await?;
+        if other {
+            return Err(taken());
+        }
+        let renamed = sqlx::query("UPDATE magic_automations.rules SET name = $2 WHERE id = $1")
+            .bind(rule.0)
+            .bind(name)
+            .execute(&mut *conn)
+            .await;
+        match renamed {
+            Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => {
+                return Err(taken());
+            }
+            other => other?,
+        };
+        self.rule_in(conn, rule).await
+    }
+
     /// The rule, its owner held and then the rule, in the transaction
     /// `conn` is in.
     async fn held(&self, conn: &mut PgConnection, rule: RuleId) -> Result<Rule, Error> {
@@ -806,6 +868,18 @@ impl Engine {
         .await?;
         Ok(rows.into_iter().map(rule_of).collect())
     }
+}
+
+/// Refuses a rule's name that is empty.
+fn named(name: &str) -> Result<(), Invalid> {
+    if name.trim().is_empty() {
+        return Err(Invalid::new(
+            InvalidCode::Empty,
+            "name",
+            "a rule has a name",
+        ));
+    }
+    Ok(())
 }
 
 /// A sweep rule's first tick after `after`; none for a rule of another

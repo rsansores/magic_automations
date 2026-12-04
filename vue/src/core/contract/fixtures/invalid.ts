@@ -3,5 +3,6 @@ import type { Invalid } from '../types.js'
 
 export default {
   "part": "condition",
+  "code": "condition",
   "reason": "1:1: `>` does not take (int, string)"
 } satisfies Invalid

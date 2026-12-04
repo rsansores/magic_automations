@@ -3,5 +3,6 @@ import type { Invalid } from '../types.js'
 
 export default {
   "part": "create[0].name",
+  "code": "shared_name_taken",
   "reason": "a shared fact is named `spent_30d` already"
 } satisfies Invalid
