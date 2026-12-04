@@ -844,8 +844,8 @@ impl Actions<'_> {
     }
 }
 
-/// The item `index` of `list` was left out: each refusal in it now names
-/// the list, each question about it goes, and each part under an item
+/// The item `index` of `list` was left out: its refusal now names the
+/// list, what was said of anything in it goes, and each part under an item
 /// after it names the item before.
 fn shift(missing: &mut Vec<Missing>, list: &[Segment], index: usize) {
     for m in missing.iter_mut() {
@@ -856,15 +856,12 @@ fn shift(missing: &mut Vec<Missing>, list: &[Segment], index: usize) {
             continue;
         }
         match at[list.len()] {
-            Segment::Index(j) if j == index => {
-                // A question about what is gone is no question; why it went
-                // is said at its list.
-                if m.kind == MissingKind::Unresolved {
-                    m.part.clear();
-                } else {
-                    m.part = render(list);
-                }
+            // Why the item went is said at its list; what was in it went
+            // with it.
+            Segment::Index(j) if j == index && at.len() == list.len() + 1 => {
+                m.part = render(list);
             }
+            Segment::Index(j) if j == index => m.part.clear(),
             Segment::Index(j) if j > index => {
                 at[list.len()] = Segment::Index(j - 1);
                 m.part = render(&at);
@@ -1627,6 +1624,10 @@ mod tests {
             "unresolved": [{"part": "actions[1].then[0].audience", "question": "Who?"}],
         }));
         assert_eq!(definition.actions.len(), 1);
+        assert_eq!(
+            missing[0].detail,
+            "what the AI wrote here is not an action a rule holds"
+        );
         assert_eq!(
             parts(&missing),
             [
