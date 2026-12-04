@@ -512,39 +512,9 @@ fn the_json_the_package_reads_is_the_contract() {
     fixture("drafted", "Drafted", drafted());
 }
 
-/// The JSON a fixture of the package exports.
-fn exported(file: &str) -> serde_json::Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("vue/src/core/contract/fixtures")
-        .join(file);
-    let text = std::fs::read_to_string(path).unwrap();
-    let (_, json) = text.split_once("export default ").unwrap();
-    let (json, _) = json.rsplit_once(" satisfies ").unwrap();
-    serde_json::from_str(json).unwrap()
-}
-
-/// Every rule the package's fixtures hold — those 0.6.0 serialized, what a
-/// host stored — reads as the crate reads a rule, keys and all.
+/// Every rule of the fixtures reads as the crate reads a rule.
 #[test]
-fn every_stored_rule_reads_strictly() {
-    let mut read = 0;
-    for (file, rules) in [
-        ("rules.ts", exported("rules.ts")),
-        ("versions.ts", exported("versions.ts")),
-        ("verdicts.ts", exported("verdicts.ts")),
-        ("drafted.ts", serde_json::json!([exported("drafted.ts")])),
-    ] {
-        for rule in rules.as_array().unwrap() {
-            let definition = Definition::from_json(rule["definition"].clone())
-                .unwrap_or_else(|e| panic!("{file}: {e}"));
-            assert_eq!(
-                serde_json::to_value(definition).unwrap(),
-                rule["definition"]
-            );
-            read += 1;
-        }
-    }
-    assert!(read >= 5, "{read}");
+fn every_rule_reads_strictly() {
     for (name, definition) in definitions() {
         let json = serde_json::to_value(&definition).unwrap();
         assert_eq!(Definition::from_json(json), Ok(definition), "{name}");

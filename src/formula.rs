@@ -195,6 +195,7 @@ impl Aggregation {
 /// let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
 /// # let _ = ratio;
 /// ```
+// Read through `FormulaShape`, which holds how its JSON reads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]

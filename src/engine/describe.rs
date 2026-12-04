@@ -324,7 +324,8 @@ pub struct Drafted {
 #[non_exhaustive]
 pub struct Missing {
     /// Where, as a path into the rule's JSON, as an `Invalid` names it:
-    /// `trigger.types`, `actions[1].audience`.
+    /// `trigger.types`, `actions[1].audience`; empty for what the AI wrote
+    /// that no part of a rule has a place for.
     pub part: String,
     /// Whether the description left it out, or the AI wrote what the rule
     /// cannot hold.
@@ -701,6 +702,7 @@ fn settle(
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let mut definition = read(written, &mut missing);
+    strays(answer, written, &mut missing);
 
     if facts
         .catalog()
@@ -860,13 +862,6 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
     if let Some(zone) = field("time_zone").and_then(Value::as_str) {
         definition.time_zone = zone.to_owned();
     }
-    for key in written.keys().filter(|k| !PARTS.contains(&k.as_str())) {
-        refuse(
-            missing,
-            key,
-            "what the AI wrote here is no part of a rule, and was left out".to_owned(),
-        );
-    }
     let mut reading = Actions {
         count: 0,
         left_out: Vec::new(),
@@ -941,13 +936,44 @@ impl Actions<'_> {
 
 /// `json` as a `T`, or why not: `what`, then where in it and what is wrong.
 fn strictly<T: serde::de::DeserializeOwned>(json: Value, what: &str) -> Result<T, String> {
-    crate::strict::read(json).map_err(|(part, reason)| {
-        if part.is_empty() {
-            format!("{what}: {reason}")
+    crate::strict::read(json)
+        .map_err(|(part, reason)| format!("{what}: {}", crate::strict::nest(&part, &reason)))
+}
+
+/// Says what the AI wrote that no part of a draft has: a key of the rule
+/// at its part, when it is a name; the rest at the draft as a whole (`""`).
+fn strays(answer: &Map<String, Value>, written: &Map<String, Value>, missing: &mut Vec<Missing>) {
+    let mut strays: Vec<&str> = answer
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !matches!(*k, "definition" | "unresolved"))
+        .collect();
+    for key in written.keys().filter(|k| !PARTS.contains(&k.as_str())) {
+        if is_name(key) {
+            let reason = "what the AI wrote here is no part of a rule, and was left out";
+            refuse(missing, key, reason.to_owned());
         } else {
-            format!("{what}: at `{part}`: {reason}")
+            strays.push(key);
         }
-    })
+    }
+    if !strays.is_empty() {
+        let keys: Vec<String> = strays.iter().map(|k| format!("`{}`", shown(k))).collect();
+        let reason = format!(
+            "the AI wrote {}, which a draft has not, and it was left out",
+            keys.join(", ")
+        );
+        refuse(missing, "", reason);
+    }
+}
+
+/// Whether `key` is a part of one field: a name, as a part's fields are.
+fn is_name(key: &str) -> bool {
+    key.len() <= 64 && segments(key).is_some_and(|s| matches!(s.as_slice(), [Segment::Field(_)]))
+}
+
+/// A key the AI wrote, cut to be said.
+fn shown(key: &str) -> String {
+    key.chars().take(64).collect()
 }
 
 /// The item `index` of `list` was left out: its refusal now names the
@@ -987,18 +1013,32 @@ fn unresolved(answer: &Map<String, Value>) -> Vec<Missing> {
         .into_iter()
         .flatten()
         .filter_map(|gap| {
-            // A gap is a part and a question, and nothing else.
             let gap = gap.as_object()?;
-            if gap.keys().any(|k| k != "part" && k != "question") {
-                return None;
-            }
             let part = gap.get("part")?.as_str()?;
             let question = gap.get("question")?.as_str()?.trim();
-            (is_part(part) && !question.is_empty()).then(|| Missing {
-                part: part.to_owned(),
-                kind: MissingKind::Unresolved,
-                detail: question.chars().take(LONGEST_QUESTION).collect(),
-            })
+            let question: String = question.chars().take(LONGEST_QUESTION).collect();
+            if !is_part(part) || question.is_empty() {
+                return None;
+            }
+            // A gap is a part and a question: one with more is refused, its
+            // question said.
+            Some(
+                match gap.keys().find(|k| *k != "part" && *k != "question") {
+                    Some(key) => Missing {
+                        part: part.to_owned(),
+                        kind: MissingKind::Refused,
+                        detail: format!(
+                            "the AI asked here, beside `{}`, which a question has not: {question}",
+                            shown(key)
+                        ),
+                    },
+                    None => Missing {
+                        part: part.to_owned(),
+                        kind: MissingKind::Unresolved,
+                        detail: question,
+                    },
+                },
+            )
         })
         .take(MOST_UNRESOLVED)
         .collect()
@@ -1838,10 +1878,12 @@ mod tests {
                 "guards": {"cooldown": "1d", "max_per_day": 3},
                 "actions": [notify, odd],
                 "priority": "high",
+                "actions[0]": {},
             },
             "unresolved": [
                 {"part": "actions[0].audience", "question": "Who?", "colour": "red"},
             ],
+            "notes": "none",
         }));
         assert_eq!(
             definition.actions,
@@ -1858,6 +1900,8 @@ mod tests {
                 ("facts", MissingKind::Refused),
                 ("ask", MissingKind::Refused),
                 ("actions", MissingKind::Refused),
+                ("actions[0].audience", MissingKind::Refused),
+                ("", MissingKind::Refused),
                 ("guards.max_per_day", MissingKind::Refused),
                 ("priority", MissingKind::Refused),
             ]
@@ -1868,6 +1912,11 @@ mod tests {
         assert!(detail("actions").contains("at `colour`: unknown field `colour`"));
         assert!(detail("guards.max_per_day").contains("unknown field `max_per_day`"));
         assert!(detail("priority").contains("no part of a rule"));
+        assert!(detail("").contains("`notes`, `actions[0]`"));
+        assert!(
+            detail("actions[0].audience").contains("beside `colour`")
+                && detail("actions[0].audience").ends_with("Who?")
+        );
     }
 
     #[test]

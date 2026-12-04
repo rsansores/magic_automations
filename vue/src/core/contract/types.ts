@@ -787,7 +787,8 @@ cost: Cost, };
 export type Missing = { 
 /**
  * Where, as a path into the rule's JSON, as an `Invalid` names it:
- * `trigger.types`, `actions[1].audience`.
+ * `trigger.types`, `actions[1].audience`; empty for what the AI wrote
+ * that no part of a rule has a place for.
  */
 part: string, 
 /**

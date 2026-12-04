@@ -191,9 +191,10 @@ impl CalculatedFact {
 
 /// What sets a rule off. Any rule also runs when it is asked to
 /// ([`Engine::run`](super::Engine::run)).
+// Read through `shapes::TriggerShape`, which holds how its JSON reads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(tag = "on", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "on", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Trigger {
     /// An event of one of these types (its `ce-type`, as `order.placed.v1`),
@@ -202,7 +203,6 @@ pub enum Trigger {
         /// The event types it listens to.
         types: Vec<String>,
         /// Where the event names the rows it is about.
-        #[serde(default)]
         key: EventKey,
     },
     /// A sweep of every row, on a schedule, that fires for a row when the
@@ -218,9 +218,10 @@ pub enum Trigger {
 
 /// Where an event names the rows of the subject it is about: a value of the
 /// subject's primary key, which has one column, or a list of them.
+// Read through `shapes::EventKeyShape`, which holds how its JSON reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EventKey {
     /// The event's subject, its CloudEvents `subject` attribute (`ce-subject`).
@@ -528,9 +529,10 @@ impl AiCondition {
 /// run twice for one firing. Text may hold `{{path}}`, a fact of the row
 /// (read when it fired); `{{ai.<field>}}`, what the AI condition
 /// extracted; and in what an action runs after, its result.
+// Read through `shapes::ActionShape`, which holds how its JSON reads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "do", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Action {
     /// A notice to people of the application, delivered by its
@@ -568,7 +570,6 @@ pub enum Action {
         /// Which document, by the name the application knows it.
         kind: String,
         /// What runs once it is generated.
-        #[serde(default)]
         then: Vec<Action>,
     },
     /// A question to the AI, telling it `facts`; `then` has its answer,
@@ -577,10 +578,8 @@ pub enum Action {
         /// The question; a `{{path}}` in it is one of `facts`.
         question: String,
         /// The facts the AI is told, by path.
-        #[serde(default)]
         facts: Vec<String>,
         /// What runs with the answer.
-        #[serde(default)]
         then: Vec<Action>,
     },
     /// A look again, `after` the firing: `then` runs if `recheck` — the
@@ -654,9 +653,10 @@ pub enum Channel {
 }
 
 /// What a message says.
+// Read through `shapes::ContentShape`, which holds how its JSON reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Content {
     /// A template the provider holds, with the values of its variables in
@@ -668,7 +668,6 @@ pub enum Content {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<String>,
         /// Each variable it uses and its value.
-        #[serde(default)]
         variables: Vec<Variable>,
     },
     /// Text written in the rule.

@@ -1,0 +1,1515 @@
+[
+  {
+    "subject": "customers",
+    "trigger": {
+      "on": "sweep",
+      "schedule": "daily 09:00"
+    },
+    "condition": "vip == true && district.name in [\"North\", \"South\"] && orders_30d == 0",
+    "guards": {
+      "cooldown": "7d",
+      "max_per_run": 500,
+      "quiet_hours": {
+        "from": "21:00",
+        "to": "08:00"
+      }
+    },
+    "actions": [
+      {
+        "do": "document",
+        "kind": "statement",
+        "then": [
+          {
+            "do": "send",
+            "channel": "email",
+            "to": "accounts@example.com",
+            "content": {
+              "text": {
+                "subject": "{{name}}'s statement",
+                "text": "{{name}} has not ordered in 30 days: {{document.url}}"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "do": "follow_up",
+        "after": "3d",
+        "recheck": "orders_30d == 0",
+        "then": [
+          {
+            "do": "notify",
+            "audience": "sales",
+            "title": "{{name}} still has not ordered",
+            "body": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+          }
+        ]
+      }
+    ],
+    "time_zone": "America/Mexico_City"
+  },
+  {
+    "subject": "orders",
+    "trigger": {
+      "on": "event",
+      "types": [
+        "order.placed.v1"
+      ],
+      "key": {
+        "body": "/order_id"
+      }
+    },
+    "condition": "total > 1000.0 && status == \"open\"",
+    "ask": {
+      "question": "Does an order of {{total}} look like a mistake?",
+      "facts": [
+        "total",
+        "customer.name"
+      ],
+      "fields": [
+        "reason"
+      ],
+      "threshold": 0.8
+    },
+    "guards": {
+      "max_per_hour": 20
+    },
+    "actions": [
+      {
+        "do": "approval",
+        "audience": "managers",
+        "title": "Hold order {{id}}?",
+        "message": "The AI says: {{ai.reason}}",
+        "expires": "24h",
+        "then": [
+          {
+            "do": "execute",
+            "operation": "hold_order",
+            "input": {
+              "note": "{{ai.reason}}",
+              "order": "{{id}}"
+            }
+          }
+        ]
+      },
+      {
+        "do": "ask",
+        "question": "Write one line to {{customer.name}} about their order.",
+        "facts": [
+          "customer.name",
+          "total"
+        ],
+        "then": [
+          {
+            "do": "send",
+            "channel": "whatsapp",
+            "to": "+5215512345678",
+            "content": {
+              "template": {
+                "name": "order_note",
+                "language": "en",
+                "variables": [
+                  {
+                    "name": "1",
+                    "value": "{{ai.answer}}"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "time_zone": "UTC"
+  },
+  {
+    "subject": "customers",
+    "trigger": {
+      "on": "manual"
+    },
+    "guards": {},
+    "actions": [
+      {
+        "do": "send",
+        "channel": "chat",
+        "to": "sales",
+        "content": {
+          "text": {
+            "text": "Say hello to {{name}}."
+          }
+        }
+      }
+    ],
+    "time_zone": "UTC"
+  },
+  {
+    "subject": "customers",
+    "trigger": {
+      "on": "sweep",
+      "schedule": "daily 09:00"
+    },
+    "condition": "vip == true && district.name in [\"North\", \"South\"] && orders_30d == 0",
+    "guards": {},
+    "actions": [
+      {
+        "do": "document",
+        "kind": "statement",
+        "then": [
+          {
+            "do": "send",
+            "channel": "email",
+            "to": "accounts@example.com",
+            "content": {
+              "text": {
+                "subject": "{{name}}'s statement",
+                "text": "{{name}} has not ordered in 30 days: {{document.url}}"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "do": "follow_up",
+        "after": "3d",
+        "recheck": "orders_30d == 0",
+        "then": [
+          {
+            "do": "notify",
+            "audience": "sales",
+            "title": "{{name}} still has not ordered",
+            "body": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+          }
+        ]
+      }
+    ],
+    "time_zone": "America/Mexico_City"
+  },
+  {
+    "subject": "customers",
+    "trigger": {
+      "on": "sweep",
+      "schedule": "daily 09:00"
+    },
+    "condition": "vip == true && district.name in [\"North\", \"South\"] && orders_30d == 0",
+    "guards": {
+      "cooldown": "7d",
+      "max_per_run": 500
+    },
+    "actions": [
+      {
+        "do": "document",
+        "kind": "statement",
+        "then": [
+          {
+            "do": "send",
+            "channel": "email",
+            "to": "accounts@example.com",
+            "content": {
+              "text": {
+                "subject": "{{name}}'s statement",
+                "text": "{{name}} has not ordered in 30 days: {{document.url}}"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "do": "follow_up",
+        "after": "3d",
+        "recheck": "orders_30d == 0",
+        "then": [
+          {
+            "do": "notify",
+            "audience": "sales",
+            "title": "{{name}} still has not ordered",
+            "body": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+          }
+        ]
+      }
+    ],
+    "time_zone": "America/Mexico_City"
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "Hi {{name}}",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "Hi {{{name}}}",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "Hi {{a}b}}",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "Hi {{name",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "{{ai.answer}}",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "ask": {
+      "facts": [
+        "name"
+      ],
+      "fields": [
+        "answer",
+        "why"
+      ],
+      "question": "Is {{name}} late?",
+      "threshold": 0.5
+    },
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "do": "ask",
+        "facts": [],
+        "question": "Why?",
+        "then": [
+          {
+            "audience": "sales",
+            "body": "{{ai.answer}} {{ai.why}}",
+            "do": "notify",
+            "title": "t"
+          }
+        ]
+      }
+    ],
+    "ask": {
+      "facts": [
+        "name"
+      ],
+      "fields": [
+        "answer",
+        "why"
+      ],
+      "question": "Is {{name}} late?",
+      "threshold": 0.5
+    },
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "ask": {
+      "facts": [
+        "vip"
+      ],
+      "fields": [],
+      "question": "Is {{name}} late?",
+      "threshold": 0.5
+    },
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "do": "ask",
+        "facts": [
+          "vip"
+        ],
+        "question": "Write to {{name}}",
+        "then": [
+          {
+            "audience": "sales",
+            "body": "{{ai.answer}}",
+            "do": "notify",
+            "title": "t"
+          }
+        ]
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "after": "1d",
+        "do": "follow_up",
+        "recheck": "",
+        "then": [
+          {
+            "audience": "sales",
+            "body": "again",
+            "do": "notify",
+            "title": "t"
+          }
+        ]
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "condition": "orders_30d > \"many\"",
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "condition": "orders_30d > 1.5",
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "{{open_30d}} open, {{latest}}",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "condition": "open_30d >= 2 && average > 10.5 && latest == \"open\"",
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "open_30d"
+      },
+      {
+        "formula": {
+          "divide": [
+            {
+              "aggregate": {
+                "field": "total",
+                "function": "sum",
+                "list": "orders_by_customer"
+              }
+            },
+            {
+              "add": [
+                {
+                  "aggregate": {
+                    "function": "count",
+                    "list": "orders_by_customer"
+                  }
+                },
+                {
+                  "number": 1.0
+                }
+              ]
+            }
+          ]
+        },
+        "name": "average"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "field": "status",
+            "function": "last",
+            "list": "orders_by_customer",
+            "time": "placed_at"
+          }
+        },
+        "name": "latest"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "field": "total",
+            "function": "avg",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "24h"
+          }
+        },
+        "name": "a"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "field": "placed_at",
+            "function": "min",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "4sw"
+          }
+        },
+        "name": "b"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "field": "name",
+            "filter": "vip == true",
+            "function": "max",
+            "list": "district.customers_by_district"
+          }
+        },
+        "name": "c"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "name"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "orders_30d"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "open 30d"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "now"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "null"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "field": "total",
+            "function": "sum",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "function": "count",
+            "list": "purchases"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "function": "count",
+            "list": "district"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "field": "total",
+            "function": "count",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "function": "sum",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "field": "status",
+            "function": "sum",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "field": "price",
+            "function": "max",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "function": "count",
+            "list": "orders_by_customer",
+            "window": "7d"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "field": "total",
+            "function": "last",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "total",
+            "window": "7d"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "vip == true",
+            "function": "count",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "total > \"x\"",
+            "function": "count",
+            "list": "orders_by_customer"
+          }
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "add": [
+            {
+              "aggregate": {
+                "field": "status",
+                "function": "max",
+                "list": "orders_by_customer"
+              }
+            },
+            {
+              "aggregate": {
+                "filter": "status == \"open\"",
+                "function": "count",
+                "list": "orders_by_customer",
+                "time": "placed_at",
+                "window": "30d"
+              }
+            }
+          ]
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n0"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n1"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n2"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n3"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n4"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n5"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n6"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n7"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n8"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n9"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n10"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n11"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n12"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n13"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n14"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n15"
+      },
+      {
+        "formula": {
+          "aggregate": {
+            "filter": "status == \"open\"",
+            "function": "count",
+            "list": "orders_by_customer",
+            "time": "placed_at",
+            "window": "30d"
+          }
+        },
+        "name": "n16"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "actions": [
+      {
+        "audience": "sales",
+        "body": "x",
+        "do": "notify",
+        "title": "t"
+      }
+    ],
+    "facts": [
+      {
+        "formula": {
+          "add": [
+            {
+              "add": [
+                {
+                  "add": [
+                    {
+                      "add": [
+                        {
+                          "add": [
+                            {
+                              "add": [
+                                {
+                                  "add": [
+                                    {
+                                      "add": [
+                                        {
+                                          "add": [
+                                            {
+                                              "add": [
+                                                {
+                                                  "add": [
+                                                    {
+                                                      "add": [
+                                                        {
+                                                          "add": [
+                                                            {
+                                                              "add": [
+                                                                {
+                                                                  "add": [
+                                                                    {
+                                                                      "add": [
+                                                                        {
+                                                                          "aggregate": {
+                                                                            "filter": "status == \"open\"",
+                                                                            "function": "count",
+                                                                            "list": "orders_by_customer",
+                                                                            "time": "placed_at",
+                                                                            "window": "30d"
+                                                                          }
+                                                                        },
+                                                                        {
+                                                                          "number": 1.0
+                                                                        }
+                                                                      ]
+                                                                    },
+                                                                    {
+                                                                      "number": 1.0
+                                                                    }
+                                                                  ]
+                                                                },
+                                                                {
+                                                                  "number": 1.0
+                                                                }
+                                                              ]
+                                                            },
+                                                            {
+                                                              "number": 1.0
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "number": 1.0
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "number": 1.0
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "number": 1.0
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "number": 1.0
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "number": 1.0
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "number": 1.0
+                                    }
+                                  ]
+                                },
+                                {
+                                  "number": 1.0
+                                }
+                              ]
+                            },
+                            {
+                              "number": 1.0
+                            }
+                          ]
+                        },
+                        {
+                          "number": 1.0
+                        }
+                      ]
+                    },
+                    {
+                      "number": 1.0
+                    }
+                  ]
+                },
+                {
+                  "number": 1.0
+                }
+              ]
+            },
+            {
+              "number": 1.0
+            }
+          ]
+        },
+        "name": "n"
+      }
+    ],
+    "guards": {},
+    "subject": "customers",
+    "time_zone": "UTC",
+    "trigger": {
+      "on": "manual"
+    }
+  },
+  {
+    "subject": "orders",
+    "trigger": {
+      "on": "event",
+      "types": [
+        "order.placed.v1"
+      ],
+      "key": "subject"
+    },
+    "condition": "total > 1000.0",
+    "ask": {
+      "question": "Does an order of {{total}} look odd?",
+      "facts": [
+        "total"
+      ],
+      "fields": [],
+      "threshold": 0.8
+    },
+    "guards": {},
+    "actions": [
+      {
+        "do": "notify",
+        "audience": "",
+        "title": "Order {{id}} looks odd",
+        "body": ""
+      }
+    ],
+    "time_zone": "UTC"
+  }
+]

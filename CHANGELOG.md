@@ -15,10 +15,12 @@
   `serde_json` says the same path within an action, a trigger, a formula
   or a message's content (``at `then[1].to`: …``).
 - **`Engine::describe`** takes out and says a key the AI wrote that a rule
-  does not have, as any other part that does not read: at the part when
-  the rule has no such part, at the fact, the question or the action that
-  holds it otherwise, its reason naming the key. A gap with a key other
-  than its part and its question is not read.
+  does not have, as any other part that does not read: at the fact, the
+  question or the action that holds it, its reason naming the key; at the
+  key itself when the rule has no such part and the key is a name; and
+  otherwise, with a key of the answer beside the draft, at the draft as a
+  whole (`Missing::part` empty). A gap with a key other than its part and
+  its question is refused at its part, its question said.
 
 ## 0.6.0 — 2026-12-04
 

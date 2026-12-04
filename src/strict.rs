@@ -57,7 +57,10 @@ where
 {
     let value = Value::deserialize(deserializer)?;
     if let Some(map) = value.as_object().filter(|m| m.len() > 1) {
-        let keys: Vec<&String> = map.keys().collect();
+        // Sorted, so that the key refused is the same whatever order the
+        // map keeps.
+        let mut keys: Vec<&String> = map.keys().collect();
+        keys.sort();
         let (key, reason) = match keys.iter().find(|k| !variants.contains(&k.as_str())) {
             Some(key) => (
                 key,
@@ -127,7 +130,7 @@ fn placed(error: &Tracked, tag: Option<&str>) -> (String, String) {
 }
 
 /// `reason`, said at `path` within a shape.
-fn nest(path: &str, reason: &dyn std::fmt::Display) -> String {
+pub(crate) fn nest(path: &str, reason: &dyn std::fmt::Display) -> String {
     if path.is_empty() {
         reason.to_string()
     } else {
