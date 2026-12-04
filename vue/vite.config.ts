@@ -12,7 +12,7 @@ const demo = process.env.BUILD_DEMO === '1'
 export default defineConfig(({ command }) => ({
   plugins: [vue()],
   // Served from https://rsansores.github.io/magic_automations/.
-  base: demo ? (process.env.DEMO_BASE ?? '/magic_automations/') : undefined,
+  base: demo ? '/magic_automations/' : undefined,
   build: demo
     ? { outDir: 'dist-demo', emptyOutDir: true }
     : command === 'build'

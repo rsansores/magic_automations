@@ -14,10 +14,11 @@ on:
 
 permissions: {}
 
-# One deploy at a time; a newer push cancels one in flight.
+# One deploy at a time; one in flight finishes, so a deployment is never
+# cut off halfway.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:

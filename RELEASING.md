@@ -70,6 +70,11 @@ published against what the lockfile holds.
   crates.io token (Account Settings → API Tokens) with the scopes
   `publish-new` and `publish-update`.
 
+- In the repository's settings, **Pages → Build and deployment → Source:
+  GitHub Actions**, so the `Pages` workflow can publish the editor's demo at
+  <https://rsansores.github.io/magic_automations/>, which both READMEs link
+  to.
+
 ## Once, after the first release
 
 Make the workflow the only publisher, and delete the token: on crates.io,

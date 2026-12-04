@@ -124,6 +124,8 @@ function ledger(): { customers: Customer[]; invoices: Invoice[] } {
 }
 
 const { invoices } = ledger()
+const byCustomer = new Map<Customer, Invoice[]>()
+for (const inv of invoices) byCustomer.set(inv.customer, [...(byCustomer.get(inv.customer) ?? []), inv])
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
@@ -131,7 +133,7 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 function factsAt(invoice: Invoice, at: number): Record<string, Literal | null> {
   const open = (inv: Invoice) => inv.issued <= at && (inv.paid == null || inv.paid > at)
   const unpaid = open(invoice)
-  const owed = invoices.filter((inv) => inv.customer === invoice.customer && open(inv))
+  const owed = byCustomer.get(invoice.customer)!.filter(open)
   const { customer } = invoice
   return {
     id: invoice.id,
@@ -212,6 +214,14 @@ function holds(clause: Clause, facts: Record<string, Literal | null>, at: number
 // The facts a firing shows.
 const SHOWN = ['number', 'customer.name', 'days_overdue', 'balance', 'customer.balance']
 
+/** The facts of invoice `id` at `at`, as a run's log would show them. */
+export function invoiceFacts(id: number, at: number): Record<string, Literal | null> {
+  const invoice = invoices.find((inv) => inv.id === id)
+  if (!invoice) throw new Error(`no invoice ${id}`)
+  const facts = factsAt(invoice, at)
+  return Object.fromEntries(['status', ...SHOWN].map((path) => [path, facts[path] ?? null]))
+}
+
 // How far `zone` is from UTC at `at`, in ms: `-05:00` is -5 hours.
 function offsetOf(zone: string, at: number): number {
   const name = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
@@ -221,74 +231,105 @@ function offsetOf(zone: string, at: number): number {
   return sign ? (sign === '-' ? -1 : 1) * (Number(h) * 60 + Number(m)) * 60_000 : 0
 }
 
-/** The sweeps of a schedule over `days` days up to NOW, in the rule's time
- * zone — the demo sweeps once a day, at a daily schedule's first time. */
-function ticks(definition: Definition, days: number): number[] {
-  const out: number[] = []
-  const schedule = definition.trigger.on === 'sweep' ? parseSchedule(definition.trigger.schedule) : null
-  const [hh = 9, mm = 0] = schedule?.kind === 'daily' ? schedule.times[0]!.split(':').map(Number) : []
-  const today = Math.floor(NOW / DAY) * DAY
-  for (let d = days - 1; d >= 0; d--) {
-    const local = today - d * DAY + (hh * 60 + mm) * 60_000
-    const at = local - offsetOf(definition.time_zone, local)
-    if (at <= NOW) out.push(at)
+/** The sweeps of a schedule over the `days` days up to NOW: each of a daily
+ * schedule's times in the rule's time zone, or every interval. */
+function ticks(schedule: string, zone: string, days: number): number[] {
+  const when = parseSchedule(schedule)
+  const from = NOW - days * DAY
+  if (!when) return []
+  if (when.kind === 'every') {
+    const step = secondsOf(when.every) * 1000
+    const out: number[] = []
+    for (let at = Math.ceil(from / step) * step; at <= NOW; at += step) out.push(at)
+    return out
   }
-  return out
+  const today = Math.floor(NOW / DAY) * DAY
+  const out: number[] = []
+  for (let d = days; d >= 0; d--)
+    for (const time of when.times) {
+      const [hh = 0, mm = 0] = time.split(':').map(Number)
+      const local = today - d * DAY + (hh * 60 + mm) * 60_000
+      const at = local - offsetOf(zone, local)
+      if (at > from && at <= NOW) out.push(at)
+    }
+  return out.sort((a, b) => a - b)
 }
 
 /** What the rule would have done over the last `days` days, had it been
- * active: as the crate's `Backtest` serializes it. */
+ * active: as the crate's `Backtest` serializes it. Like `Engine::backtest`,
+ * a rule run only when asked fires for nothing, and the limits apply: a
+ * cooldown per invoice, and the most per hour and per run, the rows they
+ * hold back firing at the next sweep. Only invoices have a past here. */
 export function backtest(definition: Definition, days: number, rule = 0, version = 1): Backtest {
-  if (definition.subject !== 'invoices') throw new Error('This demo has a past only for invoices.')
+  const done = (moments: number, firings: Firing[]): Backtest => ({
+    rule,
+    version,
+    moments,
+    firings,
+    asks_ai: definition.ask != null,
+    as_of: true,
+  })
+  const trigger = definition.trigger
+  if (trigger.on === 'manual' || definition.subject !== 'invoices') return done(0, [])
   const clauses = readCondition(definition.condition)
   if (clauses == null) throw new Error('This demo tests only conditions the editor draws as clauses.')
-  const cooldown = definition.guards.cooldown ? parseInterval(definition.guards.cooldown) : null
-  const wait = cooldown ? secondsOf(cooldown) * 1000 : 0
+  const { cooldown, max_per_hour, max_per_run } = definition.guards
+  const length = cooldown ? parseInterval(cooldown) : null
+  const wait = length ? secondsOf(length) * 1000 : 0
   const check = (inv: Invoice, at: number) => {
     const facts = factsAt(inv, at)
     return { facts, holds: inv.issued <= at && clauses.every((c) => holds(c, facts, at)) }
   }
   const firings: Firing[] = []
+  const times: number[] = []
   const last = new Map<number, number>()
+  const cooling = (inv: Invoice, at: number) => at - (last.get(inv.id) ?? -Infinity) < wait
+  const full = (at: number, inRun: number) =>
+    (max_per_run != null && inRun >= max_per_run) ||
+    (max_per_hour != null && times.filter((t) => t > at - 3_600_000).length >= max_per_hour)
   const fire = (inv: Invoice, at: number, facts: Record<string, Literal | null>) => {
-    const before = last.get(inv.id)
-    if (before != null && at - before < wait) return
     last.set(inv.id, at)
+    times.push(at)
     firings.push({
       at: new Date(at).toISOString(),
       key: [inv.id],
       facts: Object.fromEntries(SHOWN.map((path) => [path, facts[path]])),
     })
   }
-  let moments: number
-  if (definition.trigger.on === 'event') {
+  if (trigger.on === 'event') {
     // Each event of its types in the period, about the invoice it names.
-    const types = definition.trigger.types
     const from = NOW - days * DAY
     const events = invoices
       .flatMap((inv) => [
-        ...(types.includes('invoice.sent.v1') ? [{ inv, at: inv.issued }] : []),
-        ...(types.includes('invoice.paid.v1') && inv.paid != null ? [{ inv, at: inv.paid }] : []),
+        ...(trigger.types.includes('invoice.sent.v1') ? [{ inv, at: inv.issued }] : []),
+        ...(trigger.types.includes('invoice.paid.v1') && inv.paid != null ? [{ inv, at: inv.paid }] : []),
       ])
       .filter((e) => e.at > from && e.at <= NOW)
       .sort((a, b) => a.at - b.at)
     for (const { inv, at } of events) {
       const { facts, holds: yes } = check(inv, at)
-      if (yes) fire(inv, at, facts)
+      if (yes && !cooling(inv, at) && !full(at, 0)) fire(inv, at, facts)
     }
-    moments = events.length
-  } else {
-    // A sweep fires for a row when the condition becomes true of it.
-    const times = ticks(definition, days)
-    const was = new Map<number, boolean>()
-    for (const inv of invoices) was.set(inv.id, check(inv, (times[0] ?? NOW) - DAY).holds)
-    for (const at of times)
-      for (const inv of invoices) {
-        const { facts, holds: yes } = check(inv, at)
-        if (yes && !was.get(inv.id)) fire(inv, at, facts)
-        was.set(inv.id, yes)
-      }
-    moments = times.length
+    return done(events.length, firings)
   }
-  return { rule, version, moments, firings, asks_ai: definition.ask != null, as_of: true }
+  // A sweep fires for a row when the condition becomes true of it.
+  const sweeps = ticks(trigger.schedule, definition.time_zone, days)
+  const was = new Map<number, boolean>()
+  for (const inv of invoices) was.set(inv.id, check(inv, (sweeps[0] ?? NOW) - DAY).holds)
+  for (const at of sweeps) {
+    let inRun = 0
+    for (const inv of invoices) {
+      const { facts, holds: yes } = check(inv, at)
+      if (yes && !was.get(inv.id)) {
+        // Held back by a limit: it is still to fire, at the next sweep.
+        if (full(at, inRun)) continue
+        if (!cooling(inv, at)) {
+          fire(inv, at, facts)
+          inRun++
+        }
+      }
+      was.set(inv.id, yes)
+    }
+  }
+  return done(sweeps.length, firings)
 }

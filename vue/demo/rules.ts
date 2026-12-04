@@ -2,6 +2,7 @@
 // first, and the log of one of its runs — shaped as the crate serializes
 // them (`Rule`, `Version`, `LogEntry`).
 import type { Definition, LogEntry, Rule, Version } from '../src/index.js'
+import { invoiceFacts } from './ledger.js'
 
 const reminder: Definition = {
   subject: 'invoices',
@@ -45,7 +46,7 @@ const reminder: Definition = {
       ],
     },
   ],
-  time_zone: 'America/New_York',
+  time_zone: 'UTC',
 }
 
 export const rules: Rule[] = [
@@ -82,7 +83,7 @@ export const rules: Rule[] = [
           },
         },
       ],
-      time_zone: 'America/New_York',
+      time_zone: 'UTC',
     },
     active: true,
     halted: false,
@@ -120,7 +121,7 @@ export const rules: Rule[] = [
           ],
         },
       ],
-      time_zone: 'America/New_York',
+      time_zone: 'UTC',
     },
     active: true,
     halted: true,
@@ -152,7 +153,7 @@ export const rules: Rule[] = [
           ],
         },
       ],
-      time_zone: 'America/New_York',
+      time_zone: 'UTC',
     },
     active: false,
     halted: false,
@@ -180,11 +181,13 @@ export const versions: Version[] = [
   { rule: 1, version: 3, definition: reminder, created_by: 'James', created_at: '2026-11-12T14:05:00Z' },
 ]
 
-// One sweep of the first rule, two days ago: four invoices read, one the
-// AI held back, one in its cooldown, two reminded — and two days later, the
-// second look at each: one still unpaid, one paid meanwhile.
-const tick = '2026-11-28T14:00:00Z'
-const later = '2026-11-30T14:00:00Z'
+// One sweep of the first rule, read off the ledger: the four invoices whose
+// condition became true on Nov 24. The AI held one back; the other three
+// were reminded, one after WhatsApp failed once; and two days later the
+// second look at each found it still unpaid, so their account managers were
+// told.
+const tick = '2026-11-24T09:00:00Z'
+const later = '2026-11-26T09:00:00Z'
 let next = 0
 const entry = (at: string, key: number | null, e: LogEntry['entry']): LogEntry => ({
   id: ++next,
@@ -194,14 +197,6 @@ const entry = (at: string, key: number | null, e: LogEntry['entry']): LogEntry =
   version: 3,
   key: key == null ? null : [key],
   entry: e,
-})
-const facts = (number: string, customer: string, days: number, balance: number, owed: number) => ({
-  number,
-  'customer.name': customer,
-  status: 'sent',
-  days_overdue: days,
-  balance,
-  'customer.balance': owed,
 })
 const asked = (answer: boolean, confidence: number): LogEntry['entry'] => ({
   kind: 'asked',
@@ -213,47 +208,35 @@ const asked = (answer: boolean, confidence: number): LogEntry['entry'] => ({
   cost: { input_tokens: 214, output_tokens: 9, amount: 0.0004 },
 })
 type Outcome = Extract<LogEntry['entry'], { kind: 'action' }>['outcome']
-const done = (at: string, key: number, job: number, step: string, action: string, outcome: Outcome) =>
-  entry(at, key, { kind: 'action', job, step, action, outcome })
+const job = (at: string, key: number, id: number, step: string, action: string, outcome: Outcome) =>
+  entry(at, key, { kind: 'action', job: id, step, action, outcome })
+const read = (id: number) =>
+  entry(tick, id, { kind: 'evaluated', holds: true, facts: invoiceFacts(id, Date.parse(tick)) })
+// An invoice reminded: the AI's yes, the firing and its message.
+const reminded = (id: number, confidence: number, jobs: number, send: Outcome[]) => [
+  read(id),
+  entry(tick, id, asked(true, confidence)),
+  entry(tick, id, { kind: 'fired', window: tick, jobs: [jobs, jobs + 1] }),
+  ...send.map((outcome) => job(tick, id, jobs, 'actions[0]', 'send', outcome)),
+]
+// Two days later, the second look: still unpaid, so the account manager is told.
+const lookedAgain = (id: number, jobs: number) => [
+  job(later, id, jobs + 1, 'actions[1]', 'follow_up', { outcome: 'still_holds' }),
+  job(later, id, jobs + 2, 'actions[1].then[0]', 'notify', { outcome: 'done' }),
+]
 
 export const log: LogEntry[] = [
   entry(tick, null, { kind: 'triggered', by: { trigger: 'sweep', tick } }),
-  entry(tick, 1042, {
-    kind: 'evaluated',
-    holds: true,
-    facts: facts('INV-1042', 'Northwind Traders', 3, 1840.5, 2310.75),
-  }),
-  entry(tick, 1042, asked(true, 0.93)),
-  entry(tick, 1042, { kind: 'fired', window: tick, jobs: [5101, 5102] }),
-  entry(tick, 1057, {
-    kind: 'evaluated',
-    holds: true,
-    facts: facts('INV-1057', 'Summit Dental', 4, 720, 720),
-  }),
-  entry(tick, 1057, asked(false, 0.91)),
-  entry(tick, 1063, {
-    kind: 'evaluated',
-    holds: true,
-    facts: facts('INV-1063', 'Harborview Hotel', 5, 960, 1415.2),
-  }),
-  entry(tick, 1063, { kind: 'held', guard: { name: 'cooldown', until: '2026-11-30T14:00:00Z' } }),
-  entry(tick, 1071, {
-    kind: 'evaluated',
-    holds: true,
-    facts: facts('INV-1071', 'Granite Builders', 3, 655.4, 1204.9),
-  }),
-  entry(tick, 1071, asked(true, 0.88)),
-  entry(tick, 1071, { kind: 'fired', window: tick, jobs: [5103, 5104] }),
-  entry(tick, null, { kind: 'finished', evaluated: 4, fired: 2, outcome: { outcome: 'completed' } }),
-  done(tick, 1042, 5101, 'actions[0]', 'send', { outcome: 'done' }),
-  done(tick, 1071, 5103, 'actions[0]', 'send', {
-    outcome: 'retrying',
-    attempt: 1,
-    at: '2026-11-28T14:03:00Z',
-    reason: 'WhatsApp answered 503',
-  }),
-  done('2026-11-28T14:03:00Z', 1071, 5103, 'actions[0]', 'send', { outcome: 'done' }),
-  done(later, 1042, 5102, 'actions[1]', 'follow_up', { outcome: 'still_holds' }),
-  done(later, 1042, 5105, 'actions[1].then[0]', 'notify', { outcome: 'done' }),
-  done(later, 1071, 5104, 'actions[1]', 'follow_up', { outcome: 'no_longer_holds' }),
+  ...reminded(1004, 0.93, 5101, [{ outcome: 'done' }]),
+  read(1038),
+  entry(tick, 1038, asked(false, 0.91)),
+  ...reminded(1097, 0.88, 5104, [
+    { outcome: 'retrying', attempt: 1, at: '2026-11-24T09:03:00Z', reason: 'WhatsApp answered 503' },
+  ]),
+  ...reminded(1124, 0.9, 5107, [{ outcome: 'done' }]),
+  entry(tick, null, { kind: 'finished', evaluated: 4, fired: 3, outcome: { outcome: 'completed' } }),
+  job('2026-11-24T09:03:00Z', 1097, 5104, 'actions[0]', 'send', { outcome: 'done' }),
+  ...lookedAgain(1004, 5101),
+  ...lookedAgain(1097, 5104),
+  ...lookedAgain(1124, 5107),
 ]

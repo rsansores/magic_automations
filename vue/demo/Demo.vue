@@ -3,7 +3,7 @@
 // automations. Every view of the package, styled by demo.css over the
 // `ma-*` classes, over made-up data; the backtest runs in the browser
 // (ledger.ts) where an app would call its server.
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef } from 'vue'
 import {
   BacktestPanel,
   FactCatalogue,
@@ -43,14 +43,15 @@ const rule = computed<Rule | null>(() => {
   return r.view === 'rule' ? (rules.find((x) => x.id === r.id) ?? null) : null
 })
 const tab = computed(() => (route.value.view === 'rule' ? route.value.tab : null))
-const draft = shallowRef<Definition | null>(null)
-watch(rule, (r) => (draft.value = r?.definition ?? null), { immediate: true })
+// Each rule's draft, kept while the tabs change and handed back to the
+// editor: an edit stays on screen, and the backtest tests what is shown.
+const drafts = shallowReactive(new Map<number, Definition>())
+const draft = computed(() => (rule.value ? (drafts.get(rule.value.id) ?? rule.value.definition) : null))
 
-// What each rule did lately: its own definition tested over the ledger.
+// What each running rule did lately: made up, as the ledger is — its own
+// definition tested over the last 30 days.
 const activity = new Map(
-  rules
-    .filter((r) => r.definition.subject === 'invoices' && r.definition.trigger.on !== 'manual')
-    .map((r) => [r.id, backtest(r.definition, 30).firings.length]),
+  rules.filter((r) => r.active && !r.halted).map((r) => [r.id, backtest(r.definition, 30).firings.length]),
 )
 
 function run(days: number): Promise<Backtest> {
@@ -157,11 +158,11 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
         <RuleEditor
           v-if="tab === 'steps'"
           :key="rule.id"
-          :definition="rule.definition"
+          :definition="draft"
           :catalogue="catalogue"
           :names="names"
           :messages="messages"
-          @change="draft = $event"
+          @change="drafts.set(rule.id, $event)"
         >
           <template #runs-as>
             <p class="ma-hint">

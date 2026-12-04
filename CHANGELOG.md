@@ -29,9 +29,8 @@ went, and what the catalogue reads and the linter finds is unchanged.
   `engine::Invalid`, as `{"part": …, "reason": …}`.
 - **`ValueType`** is `Serialize` and `Deserialize` whatever the features,
   where it was with `serde` alone.
-- **The READMEs**, the crate's and the Vue package's, say what the project
-  is for in plain words first, with screenshots and a demo of the editor
-  over a made-up invoicing app, live on GitHub Pages.
+- **The READMEs** and the packages' descriptions say first, in plain words,
+  what the project is for; a live demo of the editor is on GitHub Pages.
 
 ## 0.3.0 — 2026-12-03
 

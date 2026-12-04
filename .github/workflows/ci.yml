@@ -197,6 +197,8 @@ jobs:
       - run: pnpm test
       # Builds, packs, and lints the tarball as npm and TypeScript read it.
       - run: pnpm check:pack
+      # The demo GitHub Pages publishes (pages.yml) builds.
+      - run: pnpm build:demo
 
   # Every link the documents and the rustdoc comments make into the
   # repository, anchors included, against the tree.

@@ -1,11 +1,13 @@
 # magic_automations
 
-Let the people who use your app write their own automations — *when
-something becomes true, do this* — safely, over your own PostgreSQL data.
+A Rust engine and a Vue 3 editor that let the people who use your app
+write their own automations — *when something becomes true, do this* —
+safely, over your own PostgreSQL data.
 
 **▶ [Try the editor live](https://rsansores.github.io/magic_automations/)**
 — a made-up invoicing app. It runs entirely in your browser: nothing is
-saved or sent.
+saved or sent. (The look in the demo and the screenshots is the demo's own
+stylesheet; the editor itself ships unstyled.)
 
 ![Editing a rule: the condition changes from a balance over $500 to one over $2,000, the sentence the rule reads as follows, and testing it against the last 30 days now finds 11 firings instead of 30](https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/demo.gif)
 
@@ -24,7 +26,7 @@ them. This project is the second option, done carefully:
   users see. The list of rules; a rule built step by step — **when** →
   **only if** → **ask the AI** → **do this** → **limits**; the plain
   sentence it reads as; what it would have done last month; and what one
-  run did. Unstyled, so it takes your app's look.
+  run did. It ships without a look of its own, so it takes your app's.
 
 The two are released together, at one version.
 
@@ -39,26 +41,31 @@ The two are released together, at one version.
   rule fired.
 - **The AI only where words are needed.** A rule may ask an AI a yes-or-no
   question (*"is this customer still silent about when they will pay?"*),
-  but only about the rows the condition already holds of, telling it only
-  the facts the rule lists. Its answer, its confidence and what it cost are
-  in the log.
+  but only for the rows that already match the condition and that no limit
+  holds back. It is told the facts the rule lists and those its question
+  quotes, nothing else of the row. Its answer, its confidence and what it
+  cost are in the log.
 - **Test it before you switch it on.** A backtest replays a rule over the
   past — *it would have fired 30 times, for these 30 invoices, last month*
-  — and does nothing.
+  — and does nothing. It reads the rows as they were when your app keeps
+  their history (the `History` trait), and as they are now when it does
+  not; for a rule that asks the AI, it counts the rows the AI would have
+  been asked about.
 - **Nothing runs twice, nothing floods.** Each action is a durable job that
-  runs once per firing, is retried when a provider fails for a while, and
-  is set aside when it fails for good. Per-row cooldowns, a most per hour
-  and per run, quiet hours for messages, and a kill switch per rule or for
-  all of them.
-- **It sees only what your database lets it see.** What a rule can look at
-  is what one database role may read; which rows, your row-level security
-  decides. A role that bypasses it is refused.
+  never runs twice for one firing, is retried when a provider fails for a
+  while, and is set aside when it fails for good. A cooldown per row, at
+  most so many firings an hour and a run, quiet hours during which messages
+  wait, and a kill switch per rule or for all of them.
+- **It sees only what your database lets it see.** A rule can look only at
+  the tables and columns one database role may read, and only at the rows
+  your row-level security lets that role see. A role that bypasses
+  row-level security is refused.
 - **Nothing is declared twice.** The facts are your tables, columns,
   comments and foreign keys. A linter, run in your own test suite, says
   what keeps the schema from serving automations.
 
 <p>
-  <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/rules.png" alt="The list of rules: each one's name, whether it asks the AI, when it runs, how often it fired in the last 30 days, and whether it is active" width="49%">
+  <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/rules.png" alt="The list of rules: each one's name, whether it asks the AI, when it runs, how often it fired in the last 30 days, and whether it is active, halted or inactive" width="49%">
   <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/run-log.png" alt="One run's log: for each invoice, the facts read, whether the condition held, the AI's answer and confidence, and what became of each action" width="49%">
 </p>
 
@@ -71,18 +78,19 @@ The two are released together, at one version.
    the automations' role.
 3. **The condition decides.** On a schedule, a rule fires when its
    condition *becomes* true of a row, not at every sweep it stays true.
-4. **The AI is asked**, if the rule says so — only about those rows.
-5. **The limits apply**: cooldown, most per hour, most per run, quiet hours.
+4. **The limits apply**: the cooldown, the most per hour and per run. A row
+   they hold back costs no call to the AI.
+5. **The AI is asked**, if the rule says so — only about the rows left.
 6. **Its actions run as jobs**: notify, send a message (email, WhatsApp or
    chat, through [magic_channels](https://github.com/rsansores/magic_channels)),
    run one of your app's operations, generate a document, ask the AI, look
    again later, or wait for someone's approval — each with what runs after
-   it.
+   it. During quiet hours a message waits, rather than goes.
 7. **Every step is logged**, by run, for the editor to show.
 
 What your app provides: the database role, and small traits for what only
 it can do — the AI, its writes, its notices, its documents, its message
-channels. Rules are stored in your database, in a schema of the crate's
+channels, and its past, for backtests. Rules are stored in your database, in a schema of the crate's
 own (`magic_automations`), one version per edit.
 
 ## Getting started
