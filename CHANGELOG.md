@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 — unreleased
+## 0.7.0 — 2026-12-04
 
 - **Breaking: a rule's JSON refuses a key it does not have.** Every shape
   of a `Definition` did but `Aggregation`, where a typo — `widow` for
