@@ -45,6 +45,7 @@
   },
   "scripts": {
     "dev": "vite --host --port 5198",
+    "build:demo": "BUILD_DEMO=1 vite build",
     "build": "vite build && vue-tsc -p tsconfig.build.json && node scripts/finish-build.js",
     "check:pack": "pnpm run build && publint --strict --pack pnpm && attw --pack . --profile esm-only",
     "prepack": "cp ../LICENSE-MIT ../LICENSE-APACHE . && pnpm run build",

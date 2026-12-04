@@ -13,7 +13,7 @@ repository = "https://github.com/rsansores/magic_automations"
 authors = ["Ricardo Sansores <ricardo@ssf.mx>"]
 readme = "README.md"
 documentation = "https://docs.rs/magic_automations"
-exclude = [".github/", "scripts/", "deny.toml", "vue/"]
+exclude = [".github/", "docs/", "scripts/", "deny.toml", "vue/"]
 
 [features]
 # `Serialize` and `Deserialize` for what is stored as data: formulas,

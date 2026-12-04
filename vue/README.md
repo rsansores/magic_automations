@@ -6,6 +6,12 @@ rules, for Vue 3: the list of an owner's rules, a rule edited step by step
 runs after an action nested inside it — the sentence the rule reads as, its
 backtest, one run's log, and the facts a rule can use.
 
+**▶ [Try it live](https://rsansores.github.io/magic_automations/)** — the
+views over a made-up invoicing app, styled by the demo's own stylesheet,
+running entirely in your browser.
+
+![The rule editor: the five steps on the left; beside them, the sentence the rule reads as and how often it would have fired over the last 30 days](https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/editor.png)
+
 There is no flow diagram. A rule branches only where the crate lets it: a
 follow-up runs what it holds after a while, if its condition still holds;
 an approval runs what it holds once approved.
@@ -174,7 +180,8 @@ it its own way. The keys are in `src/core/i18n.ts`.
 
 ```sh
 pnpm install
-pnpm dev           # every view over the crate's fixtures
+pnpm dev           # the demo: every view, over a made-up invoicing app
+pnpm build:demo    # the demo as static files, for GitHub Pages (dist-demo/)
 pnpm test
 pnpm type-check
 pnpm lint
