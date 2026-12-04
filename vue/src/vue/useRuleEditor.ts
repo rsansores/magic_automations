@@ -13,6 +13,7 @@ import {
   effectScope,
   onScopeDispose,
   ref,
+  shallowRef,
   toValue,
   watch,
   type EffectScope,
@@ -40,11 +41,14 @@ import type {
   AiCondition,
   Content,
   Definition,
+  Drafted,
   EventKey,
   Guards,
   Invalid,
+  Missing,
   Trigger,
 } from '../core/contract/types.js'
+import { gapsLeft } from '../core/describe.js'
 import { parseSchedule, parseTimeOfDay, scheduleOf, type Unit } from '../core/durations.js'
 import {
   STEPS,
@@ -124,11 +128,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
   onScopeDispose(forgetRechecks)
   // A host that hands back what `draft` says — a v-model — starts nothing
   // over.
+  /** A draft the AI made, and the gaps it left. */
+  const drafted = shallowRef<{ definition: Definition; missing: Missing[] } | null>(null)
   watch(
     saved,
     (definition) => {
       if (sameDefinition(definition, draft.value)) return
       forgetRechecks()
+      drafted.value = null
       draft.value = clone(definition)
     },
     { deep: true },
@@ -139,8 +146,19 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The draft starts over: from what is saved, or from `definition`. */
   const reset = (definition?: Definition) => {
     forgetRechecks()
+    drafted.value = null
     draft.value = clone(definition ?? saved.value)
   }
+  /** The draft starts over from one the AI made (`Engine::describe`), each
+   * part it left missing marked until it is filled. */
+  const fill = (made: Drafted) => {
+    reset(made.definition)
+    drafted.value = { definition: clone(made.definition), missing: made.missing }
+  }
+  /** What the AI's draft left missing that the draft still lacks. */
+  const gaps = computed<Missing[]>(() =>
+    drafted.value ? gapsLeft(drafted.value.missing, drafted.value.definition, draft.value) : [],
+  )
   const change = (patch: Partial<Definition>) => (draft.value = { ...draft.value, ...patch })
 
   // ------------------------------------------------------------ when
@@ -447,9 +465,11 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The server's refusal of the last save: the host clears it as it sees
    * fit. */
   const invalid = computed(() => toValue(options.invalid) ?? null)
-  /** Every problem, said: the server's refusal first. */
+  /** Every problem, said: the server's refusal first, then what the AI's
+   * draft left missing. */
   const said = computed<Said[]>(() => [
     ...(invalid.value ? [{ part: invalid.value.part, message: invalid.value.reason }] : []),
+    ...gaps.value.map((g) => ({ part: g.part, message: t(`describe.${g.kind}`, { detail: g.detail }) })),
     ...problems.value.map((p) => ({ part: p.part, message: t(`problem.${p.code}`, p.params) })),
   ])
   /** What is wrong with `part` exactly, said. */
@@ -476,6 +496,8 @@ export function useRuleEditor(options: RuleEditorOptions) {
     draft,
     dirty,
     reset,
+    fill,
+    gaps,
     t,
     locale,
     names,

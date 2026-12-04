@@ -399,7 +399,8 @@ impl QuietHours {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AiCondition {
-    /// The question, in plain words; `{{path}}` puts a fact in it.
+    /// The question, in plain words; `{{path}}` puts in it a fact of
+    /// `facts`, and no other.
     pub question: String,
     /// The facts the AI is told, by path: only these leave the database.
     #[serde(default)]
@@ -491,7 +492,7 @@ pub enum Action {
     /// A question to the AI, telling it `facts`; `then` has its answer,
     /// `{{ai.answer}}`.
     Ask {
-        /// The question.
+        /// The question; a `{{path}}` in it is one of `facts`.
         question: String,
         /// The facts the AI is told, by path.
         #[serde(default)]

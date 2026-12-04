@@ -727,7 +727,8 @@ impl Engine {
                 let ai = self.0.ai.as_ref().ok_or_else(|| missing("AI"))?;
                 let question = Question {
                     origin,
-                    question: fill(question)?,
+                    question: template::fill(question, &job.bindings.told(facts).variables())
+                        .map_err(Failure::permanent)?,
                     facts: job.bindings.values(facts),
                     fields: Vec::new(),
                 };

@@ -76,6 +76,24 @@ const en: MessageTable = {
   'value.true': 'yes',
   'value.false': 'no',
 
+  // A rule described in words, drafted by the AI.
+  'describe.title': 'Describe it',
+  'describe.label': 'What should it do?',
+  'describe.placeholder': 'When this happens, and only if that holds, do this.',
+  'describe.hint':
+    'Say in your own words when it runs, what it looks at and what it does: the AI drafts the steps below, and you check them before saving.',
+  'describe.submit': 'Draft the steps',
+  'describe.busy': 'Drafting…',
+  'describe.done': 'The steps below are the draft.',
+  'describe.left': plural(
+    'One thing is left to you, marked below.',
+    '{n} things are left to you, marked below.',
+  ),
+  'describe.failed': 'The AI could not draft it: {reason}',
+  'describe.cost': 'AI: {amount}',
+  'describe.unresolved': 'To say: {detail}',
+  'describe.refused': 'Taken out: {detail}',
+
   // Ask the AI.
   'ask.add': 'Ask the AI',
   'ask.remove': 'Do not ask the AI',
@@ -314,6 +332,7 @@ const en: MessageTable = {
   'problem.threshold': 'A confidence is from 0 to 1.',
   'problem.field_name': '“{name}” is no field name, or one named twice.',
   'problem.placeholder': '{{{name}}} has no value here.',
+  'problem.untold_fact': '{{{name}}} is not among the facts the AI is told: tick it, or take it out.',
   'problem.no_action': 'A rule does something: add an action.',
   'problem.too_deep': 'Actions nest {most} deep at most.',
   'problem.too_many': 'A rule has {most} actions at most.',

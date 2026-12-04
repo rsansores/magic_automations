@@ -746,7 +746,7 @@ impl Engine {
         })?;
         let question = Question {
             origin,
-            question: template::fill(&ask.question, &bindings.variables())
+            question: template::fill(&ask.question, &bindings.told(&ask.facts).variables())
                 .map_err(super::Failure::permanent)?,
             facts: bindings.values(&ask.facts),
             fields: ask.fields.clone(),

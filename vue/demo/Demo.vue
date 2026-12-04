@@ -6,27 +6,35 @@
 import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef } from 'vue'
 import {
   BacktestPanel,
+  DescribeBox,
   FactCatalogue,
   RuleEditor,
   RuleList,
   RuleSentence,
   RuleVersions,
   RunLog,
+  emptyDefinition,
   type Backtest,
   type Definition,
+  type Drafted,
   type Messages,
   type Rule,
 } from '../src/index.js'
 import { catalogue, listing, names } from './catalogue.js'
+import { draft as drafter, example } from './describe.js'
 import { backtest } from './ledger.js'
 import { log, rules, versions } from './rules.js'
 
 type Route =
-  { view: 'rules' } | { view: 'facts' } | { view: 'rule'; id: number; tab: 'steps' | 'run' | 'history' }
+  | { view: 'rules' }
+  | { view: 'facts' }
+  | { view: 'new' }
+  | { view: 'rule'; id: number; tab: 'steps' | 'run' | 'history' }
 
 function parse(hash: string): Route {
   const [, first, id, tab] = hash.replace(/^#/, '').split('/')
   if (first === 'facts') return { view: 'facts' }
+  if (first === 'new') return { view: 'new' }
   if (first === 'rules' && rules.some((r) => r.id === Number(id)))
     return { view: 'rule', id: Number(id), tab: tab === 'run' || tab === 'history' ? tab : 'steps' }
   return { view: 'rules' }
@@ -80,6 +88,25 @@ const messages: Messages = {
     'backtest.row': 'Invoice',
   },
 }
+// A new rule, described in words: the stand-in for the AI answers after a
+// moment, as a server would.
+const fresh = ref<Definition>(emptyDefinition('invoices'))
+const description = ref('')
+const describe = (text: string) =>
+  new Promise<Drafted>((resolve) => setTimeout(() => resolve(drafter(text)), 700))
+function runFresh(days: number): Promise<Backtest> {
+  const tested = fresh.value
+  return new Promise((resolve, reject) =>
+    setTimeout(() => {
+      try {
+        resolve(backtest(tested, days, 0, 1))
+      } catch (e) {
+        reject(e)
+      }
+    }, 450),
+  )
+}
+
 const factsShown = (facts: Record<string, unknown>) =>
   Object.entries(facts).filter(([path]) => path !== 'number' && path !== 'customer.name')
 const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
@@ -108,6 +135,7 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
         <div class="demo-head">
           <h1>Automations</h1>
           <input v-model="query" type="search" class="demo-search" placeholder="Search rules" />
+          <a class="demo-new" href="#/new">New automation</a>
         </div>
         <RuleList
           :rules="rules"
@@ -137,6 +165,44 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
         </p>
         <FactCatalogue :listing="listing" :query="factQuery" :names="names" />
       </section>
+
+      <template v-else-if="route.view === 'new'">
+        <a class="demo-back" href="#/">← All automations</a>
+        <div class="demo-title">
+          <h1>New automation</h1>
+          <span class="demo-muted">a draft: nothing is saved</span>
+        </div>
+        <RuleEditor
+          :definition="fresh"
+          :catalogue="catalogue"
+          :names="names"
+          :messages="messages"
+          @change="fresh = $event"
+        >
+          <template #describe="{ editor }">
+            <div class="demo-describe">
+              <DescribeBox v-model:text="description" :editor="editor" :describe="describe" />
+              <p v-if="description === ''" class="demo-try">
+                Try:
+                <button type="button" class="demo-link" @click="description = example">
+                  “{{ example }}”
+                </button>
+              </p>
+            </div>
+          </template>
+          <template #aside="{ editor }">
+            <div class="demo-aside">
+              <RuleSentence :sentence="editor.sentence.value" :title="editor.t('sentence.title')" />
+              <BacktestPanel
+                v-if="editor.ready.value"
+                :definition="fresh"
+                :run="runFresh"
+                :messages="messages"
+              />
+            </div>
+          </template>
+        </RuleEditor>
+      </template>
 
       <template v-else-if="rule && draft">
         <a class="demo-back" href="#/">← All automations</a>

@@ -45,8 +45,10 @@
 //! The [`engine`] runs rules over the facts: versioned rules kept as data,
 //! set off by events (from NATS JetStream with the `jetstream` feature), by
 //! sweeps that fire when a condition becomes true, or on demand; an
-//! optional AI question asked only of the rows the condition holds of;
-//! guards; durable jobs for its actions; a run log; and backtests.
+//! optional AI question asked only of the rows the condition holds of,
+//! and told only the facts the rule lists; guards; durable jobs for its
+//! actions; a run log; backtests; and rules drafted by the AI from a
+//! person's description, checked as a saved rule is.
 //!
 //! ```no_run
 //! use magic_automations::{Catalog, Conventions, Table};

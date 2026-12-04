@@ -509,6 +509,46 @@ fn the_json_the_package_reads_is_the_contract() {
     fixture("ai_log", "Array<LogEntry>", ai_log());
     fixture("backtest", "Backtest", backtest());
     fixture("invalid", "Invalid", invalid);
+    fixture("drafted", "Drafted", drafted());
+}
+
+/// A rule drafted from "tell sales about big orders that look odd": the
+/// audience left to the person, a fact the AI made up taken out.
+fn drafted() -> Drafted {
+    let definition = Definition::new(
+        "orders",
+        Trigger::Event {
+            types: vec!["order.placed.v1".into()],
+            key: EventKey::Subject,
+        },
+    )
+    .condition("total > 1000.0")
+    .ask(AiCondition::new(
+        "Does an order of {{total}} look odd?",
+        ["total"],
+        0.8,
+    ))
+    .action(Action::Notify {
+        audience: String::new(),
+        title: "Order {{id}} looks odd".into(),
+        body: String::new(),
+    });
+    Drafted {
+        definition,
+        missing: vec![
+            Missing {
+                part: "actions[0].audience".into(),
+                kind: MissingKind::Unresolved,
+                detail: "Who should be told?".into(),
+            },
+            Missing {
+                part: "actions[0].body".into(),
+                kind: MissingKind::Refused,
+                detail: "`total_margin`: no fact `total_margin` on `orders`".into(),
+            },
+        ],
+        cost: Cost::new(3120, 410, 0.0153),
+    }
 }
 
 /// Every form of clause the package's editor writes (`vue/src/core/condition.ts`),
@@ -609,6 +649,20 @@ fn the_package_refuses_what_the_crate_refuses() {
             }),
         ),
         (
+            "a fact the AI condition quotes and is not told",
+            manual()
+                .ask(AiCondition::new("Is {{name}} late?", ["vip"], 0.5))
+                .action(notify("x")),
+        ),
+        (
+            "a fact an ask quotes and is not told",
+            manual().action(Action::Ask {
+                question: "Write to {{name}}".into(),
+                facts: vec!["vip".into()],
+                then: vec![notify("{{ai.answer}}")],
+            }),
+        ),
+        (
             "an empty recheck",
             manual().action(Action::FollowUp {
                 after: Interval::days(1),
@@ -705,6 +759,9 @@ fn the_packages_types_are_generated_from_these() {
         (Outcome::docs(), Outcome::decl(&cfg)),
         (RunOutcome::docs(), RunOutcome::decl(&cfg)),
         (Cost::docs(), Cost::decl(&cfg)),
+        (Drafted::docs(), Drafted::decl(&cfg)),
+        (Missing::docs(), Missing::decl(&cfg)),
+        (MissingKind::docs(), MissingKind::decl(&cfg)),
         (Backtest::docs(), Backtest::decl(&cfg)),
         (Firing::docs(), Firing::decl(&cfg)),
         (Listing::docs(), Listing::decl(&cfg)),

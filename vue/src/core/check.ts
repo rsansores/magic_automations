@@ -131,6 +131,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
     placeholdersIn(ask.question).forEach((name) => {
       if (name.startsWith('ai.') || name.startsWith('document.') || !known(name))
         add('ask.question', 'placeholder', { name })
+      else if (!ask.facts.includes(name)) add('ask.question', 'untold_fact', { name })
     })
   }
 
@@ -149,6 +150,8 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
         for (const name of placeholdersIn(value)) {
           const context = name.startsWith('ai.') || name.startsWith('document.')
           if (context ? !allowed.includes(name) : !known(name)) add(fieldPart, 'placeholder', { name })
+          else if (!context && action.do === 'ask' && !action.facts.includes(name))
+            add(fieldPart, 'untold_fact', { name })
         }
       }
       switch (action.do) {

@@ -84,6 +84,7 @@ export {
   lengthText,
   readWhen,
 } from './values.js'
+export { valueAt, gapsLeft } from './describe.js'
 export { problemsOf, MOST_ACTIONS, DEEPEST, LONGEST_TEXT } from './check.js'
 export type { Problem } from './check.js'
 export { namesOf } from './names.js'

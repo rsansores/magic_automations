@@ -147,7 +147,7 @@ impl Cost {
 pub struct Question {
     /// What it is about.
     pub origin: Origin,
-    /// The question, its `{{…}}` filled.
+    /// The question, its `{{…}}` filled from `facts` alone.
     pub question: String,
     /// The facts the rule tells the AI, by path: no others.
     pub facts: BTreeMap<String, Value>,
@@ -209,6 +209,43 @@ impl Reply {
     }
 }
 
+/// A request to draft a rule from a person's description
+/// ([`Engine::describe`](super::Engine::describe)): an answer in JSON that
+/// `schema` describes.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct DraftRequest {
+    /// Whose rule it is to be.
+    pub owner: String,
+    /// What the AI is told: what a rule is, the facts and the application's
+    /// vocabulary — the schema, never a row — and how to answer. The
+    /// system prompt.
+    pub instruction: String,
+    /// The person's words: the user's message, sent apart from
+    /// `instruction` and never inside it, as data.
+    pub description: String,
+    /// The JSON Schema (2020-12) of the answer, for a provider's structured
+    /// output, or a tool whose input it is.
+    pub schema: serde_json::Value,
+}
+
+/// The AI's answer to a [`DraftRequest`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct DraftReply {
+    /// The JSON it answered, which the engine checks.
+    pub answer: serde_json::Value,
+    /// What it cost.
+    pub cost: Cost,
+}
+
+impl DraftReply {
+    /// `answer`, at `cost`.
+    pub fn new(answer: serde_json::Value, cost: Cost) -> Self {
+        DraftReply { answer, cost }
+    }
+}
+
 /// The AI, as the application wires it: any provider, any model.
 #[async_trait]
 pub trait Ai: Send + Sync {
@@ -218,6 +255,14 @@ pub trait Ai: Send + Sync {
 
     /// Answers an [`Action::Ask`](super::Action::Ask) in words.
     async fn answer(&self, question: &Question) -> Result<Reply, Failure>;
+
+    /// Drafts a rule: answers `request.description` with JSON that
+    /// `request.schema` describes, told `request.instruction`. Refused by
+    /// default, for an AI that drafts none.
+    async fn draft(&self, request: &DraftRequest) -> Result<DraftReply, Failure> {
+        let _ = request;
+        Err(Failure::permanent("this AI drafts no rules"))
+    }
 }
 
 /// A write of the application an action asks for.

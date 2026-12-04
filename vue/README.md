@@ -45,6 +45,7 @@ them.
 | a save refused                 | `Engine::create` / `Engine::edit` → `Error::Invalid(Invalid)`: `{ "part", "reason" }`                                |
 | a backtest                     | `Engine::backtest` → `Backtest`                                                                                      |
 | a run's log, a rule's log page | `Engine::log`, `Engine::rule_log` → `LogEntry[]`                                                                     |
+| a rule drafted from words      | `Engine::describe` → `Drafted`                                                                                       |
 | what an editor picks from      | the host's own: event types, operations and their input's JSON Schema, documents, audiences, templates (`Catalogue`) |
 
 A rule is saved as the `Definition` the editor holds, which the crate
@@ -78,7 +79,7 @@ const catalogue: Catalogue = {
 
 ```vue
 <script setup lang="ts">
-import { RuleEditor, RuleSentence, BacktestPanel } from 'magic_automations_vue'
+import { RuleEditor, RuleSentence, BacktestPanel, DescribeBox } from 'magic_automations_vue'
 </script>
 
 <template>
@@ -88,7 +89,9 @@ import { RuleEditor, RuleSentence, BacktestPanel } from 'magic_automations_vue'
     :invalid="refusal"
     @change="draft = $event"
   >
-    <template #describe>…a box that asks the AI to write the steps…</template>
+    <template #describe="{ editor }">
+      <DescribeBox :editor="editor" :describe="(text) => api.describe(text)" />
+    </template>
     <template #runs-as>Runs as {{ agent }}, and does only what it may.</template>
     <template #aside="{ editor }">
       <RuleSentence :sentence="editor.sentence.value" :title="editor.t('sentence.title')" />
@@ -98,17 +101,18 @@ import { RuleEditor, RuleSentence, BacktestPanel } from 'magic_automations_vue'
 </template>
 ```
 
-| View                                                                                                       | What it draws                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RuleList`                                                                                                 | a row per rule: name, subject, whether it asks the AI, when it runs, its state; slots `name`, `activity` (what it did lately, the host's), `state`, `empty`; emits `open` |
-| `RuleEditor`                                                                                               | the five steps; slots `describe`, `when`, `only-if`, `ask`, `do`, `limits`, `runs-as`, `aside`, each given the `editor`; emits `change` with the draft                    |
-| `WhenStep`, `OnlyIfStep`, `AskStep`, `DoStep`, `LimitsStep`                                                | one step each, over a `useRuleEditor` state, for a host that lays the steps out itself                                                                                    |
-| `ActionList`, `ActionItem`, `ConditionClauses`, `TextField`, `IntervalInput`, `NumberInput`, `ProblemList` | the pieces the steps are made of                                                                                                                                          |
-| `RuleSentence`                                                                                             | the sentence a rule reads as, its when set apart                                                                                                                          |
-| `RuleVersions`                                                                                             | a rule's versions, the latest first, each with the steps it changed; emits `select`                                                                                       |
-| `BacktestPanel`                                                                                            | how often the rule would have fired, for which rows, and what each action would have done; runs it through `run`, or shows `backtest`                                     |
-| `RunLog`                                                                                                   | one run: what set it off, each row's facts, condition, AI answer and cost, guard, firing and jobs, and how it ended                                                       |
-| `FactCatalogue`                                                                                            | each subject's facts, their kinds and types, and its relations; searched by `query`                                                                                       |
+| View                                                                                                       | What it draws                                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RuleList`                                                                                                 | a row per rule: name, subject, whether it asks the AI, when it runs, its state; slots `name`, `activity` (what it did lately, the host's), `state`, `empty`; emits `open`                        |
+| `RuleEditor`                                                                                               | the five steps; slots `describe`, `when`, `only-if`, `ask`, `do`, `limits`, `runs-as`, `aside`, each given the `editor`; emits `change` with the draft                                           |
+| `WhenStep`, `OnlyIfStep`, `AskStep`, `DoStep`, `LimitsStep`                                                | one step each, over a `useRuleEditor` state, for a host that lays the steps out itself                                                                                                           |
+| `ActionList`, `ActionItem`, `ConditionClauses`, `TextField`, `IntervalInput`, `NumberInput`, `ProblemList` | the pieces the steps are made of                                                                                                                                                                 |
+| `RuleSentence`                                                                                             | the sentence a rule reads as, its when set apart                                                                                                                                                 |
+| `RuleVersions`                                                                                             | a rule's versions, the latest first, each with the steps it changed; emits `select`                                                                                                              |
+| `BacktestPanel`                                                                                            | how often the rule would have fired, for which rows, and what each action would have done; runs it through `run`, or shows `backtest`                                                            |
+| `RunLog`                                                                                                   | one run: what set it off, each row's facts, condition, AI answer and cost, guard, firing and jobs, and how it ended                                                                              |
+| `FactCatalogue`                                                                                            | each subject's facts, their kinds and types, and its relations; searched by `query`                                                                                                              |
+| `DescribeBox`                                                                                              | a box that asks the AI to write the steps: the person's words go to the host's `describe`, and the editor is filled with the draft, what it left missing marked beside each step; `v-model:text` |
 
 The editor saves nothing. It says the draft on every change; the host
 sends it, and hands the refusal back as `invalid`, which the editor shows
@@ -116,6 +120,14 @@ beside the part it names (`actions[0].then[1].to`). A `definition` that
 says what the draft says starts nothing over, so a host may hand the draft
 back (a v-model); one that says something else — another version, the AI's
 proposal — does.
+
+A rule can start from words. `DescribeBox` sends what the person wrote to
+the host's `describe`, which calls `Engine::describe` with the host's own
+vocabulary and answers the `Drafted`; the package makes no request of its
+own. `editor.fill(drafted)` puts the draft in the editor, and each part the
+AI left missing (`editor.gaps`) is shown beside it — the AI's question, or
+why what it wrote was taken out — until the person changes that part.
+Nothing is saved: the draft is sent as any other.
 
 A backtest tests the rule as it is saved: `BacktestPanel` takes the tested
 version's `definition`, and `run` takes the number of days back, the end of
@@ -129,21 +141,22 @@ is made (`editor.problems`).
 Every view is a composable underneath, which a host calls in a component of
 its own and draws with its own pieces:
 
-| Composable                                          | What it gives                                                                                                                                                                                                                                                                                                                                                                                   |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `useRuleEditor({ definition, catalogue, invalid })` | the draft; each step's pickers (`subjects`, `facts`, `events`, `operations`, `inputOf`, `templates`…); every change a field asks for, made from what was typed (`setTrigger`, `setDailyTimes`, `setEvery`, `condition.setValue`, `setAskFields`, `setTemplate`, `setInputField`, `recheck(path)`, `setMost`, `add`, `move`…); `problems`, `problemAt`, `problemsIn`, `problemsLeft`; `sentence` |
-| `useCondition`                                      | a condition as clauses — fact, operator, value — and the CEL written from them                                                                                                                                                                                                                                                                                                                  |
-| `useRuleList(rules, { query })`                     | the rows, searched                                                                                                                                                                                                                                                                                                                                                                              |
-| `useBacktest({ run, backtest, definition })`        | the result, its summary, `start`: `run(days)` through the host                                                                                                                                                                                                                                                                                                                                  |
-| `useRunLog(entries)`                                | the run, and a sentence for each thing in it                                                                                                                                                                                                                                                                                                                                                    |
-| `useFactCatalogue(listing, { query })`              | the subjects, searched                                                                                                                                                                                                                                                                                                                                                                          |
+| Composable                                          | What it gives                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `useRuleEditor({ definition, catalogue, invalid })` | the draft; each step's pickers (`subjects`, `facts`, `events`, `operations`, `inputOf`, `templates`…); every change a field asks for, made from what was typed (`setTrigger`, `setDailyTimes`, `setEvery`, `condition.setValue`, `setAskFields`, `setTemplate`, `setInputField`, `recheck(path)`, `setMost`, `add`, `move`…); `problems`, `problemAt`, `problemsIn`, `problemsLeft`; `fill` and `gaps`, an AI's draft and what it left missing; `sentence` |
+| `useCondition`                                      | a condition as clauses — fact, operator, value — and the CEL written from them                                                                                                                                                                                                                                                                                                                                                                             |
+| `useRuleList(rules, { query })`                     | the rows, searched                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `useBacktest({ run, backtest, definition })`        | the result, its summary, `start`: `run(days)` through the host                                                                                                                                                                                                                                                                                                                                                                                             |
+| `useRunLog(entries)`                                | the run, and a sentence for each thing in it                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `useFactCatalogue(listing, { query })`              | the subjects, searched                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `useDescribe({ describe, fill })`                   | `text`, `busy`, `error`, the last `drafted`, `submit`: `describe(text)` through the host, the draft handed to `fill` (an editor's)                                                                                                                                                                                                                                                                                                                         |
 
 Under them, `magic_automations_vue/core` is framework-free: the crate's
 types, generated from its own (`Rule`, `Definition`, `Action`, `LogEntry`,
 `Backtest`, `Listing`…); a condition read into clauses and written back
 (`readCondition`, `writeCondition`, `operatorsOf`); the facts a path
 reaches (`factsOf`, `factAt`); the action tree (`addAction`, `moveAction`,
-`placeholdersAt`, `partOf`, `stepOf`); the checks (`problemsOf`); the
+`placeholdersAt`, `partOf`, `stepOf`); the checks (`problemsOf`); a draft's gaps (`gapsLeft`, `valueAt`); the
 sentence (`sentenceOf`); and the summaries (`backtestSummary`, `runsOf`,
 `versionRows`).
 

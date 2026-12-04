@@ -48,6 +48,7 @@
 mod backtest;
 mod check;
 mod definition;
+mod describe;
 mod hooks;
 mod interval;
 #[cfg(feature = "jetstream")]
@@ -70,9 +71,13 @@ pub use definition::{
     Action, AiCondition, Channel, Content, Definition, EventKey, Guards, QuietHours, Schedule,
     ScheduleError, TimeOfDay, TimeOfDayError, Trigger, Variable,
 };
+pub use describe::{
+    Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation, Vocabulary,
+};
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
-    Execution, Failure, History, Notice, Notifier, Origin, Question, Reply, Session,
+    DraftReply, DraftRequest, Execution, Failure, History, Notice, Notifier, Origin, Question,
+    Reply, Session,
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState};
@@ -272,6 +277,9 @@ pub enum Error {
     /// The message broker refused, or could not be reached.
     #[error("broker: {0}")]
     Broker(String),
+    /// A description cannot be drafted from: empty, or too long.
+    #[error("{0}")]
+    Description(String),
 }
 
 /// The engine. Cheap to clone: every clone is the same engine.
@@ -507,7 +515,8 @@ impl Builder {
         self
     }
 
-    /// The AI, for AI conditions and [`Action::Ask`].
+    /// The AI, for AI conditions, [`Action::Ask`] and
+    /// [`Engine::describe`].
     #[must_use]
     pub fn ai(mut self, ai: impl Ai + 'static) -> Self {
         self.ai = Some(Arc::new(ai));

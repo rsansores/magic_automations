@@ -141,7 +141,8 @@ to: TimeOfDay, };
  */
 export type AiCondition = { 
 /**
- * The question, in plain words; `{{path}}` puts a fact in it.
+ * The question, in plain words; `{{path}}` puts in it a fact of
+ * `facts`, and no other.
  */
 question: string, 
 /**
@@ -208,7 +209,7 @@ kind: string,
  */
 then: Array<Action>, } | { "do": "ask", 
 /**
- * The question.
+ * The question; a `{{path}}` in it is one of `facts`.
  */
 question: string, 
 /**
@@ -634,6 +635,50 @@ output_tokens: number,
  * What they cost.
  */
 amount: number, };
+
+/**
+ * A rule drafted from a description (`Engine::describe`): never saved,
+ * never active. Serialized for a front end.
+ */
+export type Drafted = { 
+/**
+ * The draft. Every fact, event, operation and name in it is one the
+ * catalogue and the vocabulary have; what is missing is empty.
+ */
+definition: Definition, 
+/**
+ * What the person still has to say, and what was taken out, in the
+ * order of the steps.
+ */
+missing: Array<Missing>, 
+/**
+ * What asking the AI cost.
+ */
+cost: Cost, };
+
+/**
+ * Something a draft lacks, at a part of it.
+ */
+export type Missing = { 
+/**
+ * Where, as a path into the rule's JSON, as an `Invalid` names it:
+ * `trigger.types`, `actions[1].audience`.
+ */
+part: string, 
+/**
+ * Whether the description left it out, or the AI wrote what the rule
+ * cannot hold.
+ */
+kind: MissingKind, 
+/**
+ * The AI's question to the person, or why what it wrote was taken out.
+ */
+detail: string, };
+
+/**
+ * Why a part of a draft is missing.
+ */
+export type MissingKind = "unresolved" | "refused";
 
 /**
  * What a rule would have done over a period. Serialized for a front end,
