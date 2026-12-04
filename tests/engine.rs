@@ -3314,11 +3314,24 @@ async fn a_sweep_its_caller_stops_waiting_for_ends_all_the_same(pool: PgPool) {
     .await;
     shop.owes("Ann", 1).await;
     *shop.oracle.delay.lock().unwrap() = Duration::from_millis(500);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), shop.engine.sweep(rule.id))
+    // The caller stops waiting once the run has started, while the AI
+    // answers: however long the run took to start.
+    let sweep = shop.engine.sweep(rule.id);
+    let started = async {
+        while shop
+            .engine
+            .rule_log(rule.id, None, 1)
             .await
-            .is_err()
-    );
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = sweep => panic!("the sweep ended before the AI answered"),
+        () = started => {}
+    }
     let mut log = Vec::new();
     for _ in 0..500 {
         log = shop.engine.rule_log(rule.id, None, 20).await.unwrap();
