@@ -8,9 +8,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as Days, TimeZone, Utc};
 use magic_automations::engine::{
     self, Action, ActionExecutor, Ai, AiCondition, Cause, Channel, Channels, Content, Cost,
-    Decision, Definition, Document, DocumentRequest, Documents, Engine, Entry, Error, Event,
-    EventKey, Execution, Failure, Guard, Guards, History, Interval, JobState, Notice, Notifier,
-    Outcome, Question, QuietHours, Reply, RunOutcome, Trigger, Variable,
+    Decision, Definition, Document, DocumentRequest, Documents, DraftReply, DraftRequest, Engine,
+    Entry, Error, Event, EventKey, EventType, Execution, Failure, Guard, Guards, History, Interval,
+    JobState, MissingKind, Named, Notice, Notifier, Outcome, Question, QuietHours, Reply,
+    RunOutcome, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{Catalog, Facts, RlsBypass, Subject, Value};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
@@ -153,6 +154,9 @@ struct Oracle {
     delay: Arc<Mutex<Duration>>,
     /// A statement it runs as it is asked: the world changing meanwhile.
     meanwhile: Arc<Mutex<Option<(PgPool, String)>>>,
+    /// What it drafts, and what it was asked to draft from.
+    draft: Arc<Mutex<serde_json::Value>>,
+    drafts: Arc<Mutex<Vec<DraftRequest>>>,
 }
 
 impl Default for Oracle {
@@ -162,6 +166,8 @@ impl Default for Oracle {
             asked: Arc::default(),
             delay: Arc::default(),
             meanwhile: Arc::default(),
+            draft: Arc::default(),
+            drafts: Arc::default(),
         }
     }
 }
@@ -194,6 +200,14 @@ impl Ai for Oracle {
         Ok(Reply::new(
             format!("A kind word for {}", question.question),
             Cost::new(100, 20, 0.0003),
+        ))
+    }
+
+    async fn draft(&self, request: &DraftRequest) -> Result<DraftReply, Failure> {
+        self.drafts.lock().unwrap().push(request.clone());
+        Ok(DraftReply::new(
+            self.draft.lock().unwrap().clone(),
+            Cost::new(2400, 380, 0.012),
         ))
     }
 }
@@ -1462,7 +1476,7 @@ async fn what_an_action_says_is_what_the_actions_after_it_use(pool: PgPool) {
             kind: "statement".into(),
             then: vec![Action::Ask {
                 question: "{{name}}".into(),
-                facts: vec!["overdue_days".into()],
+                facts: vec!["name".into(), "overdue_days".into()],
                 then: vec![Action::Send {
                     channel: Channel::WhatsApp,
                     to: "{{phone}}".into(),
@@ -1496,6 +1510,111 @@ async fn what_an_action_says_is_what_the_actions_after_it_use(pool: PgPool) {
         Entry::Action { action, outcome: Outcome::Done { cost: Some(cost), .. }, .. }
             if action == "ask" && cost.output_tokens == 20
     )));
+}
+
+#[sqlx::test]
+async fn a_question_to_the_ai_quotes_only_the_facts_it_tells(pool: PgPool) {
+    let shop = shop(pool).await;
+    let refused = |definition: Definition| {
+        let engine = shop.engine.clone();
+        async move {
+            match engine.create("acme", "Quotes", definition, None).await {
+                Err(Error::Invalid(invalid)) => (invalid.part().to_owned(), invalid.to_string()),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let (part, reason) = refused(
+        overdue()
+            .ask(AiCondition::new(
+                "Will {{name}} at {{phone}} pay?",
+                ["name"],
+                0.5,
+            ))
+            .action(notify("x")),
+    )
+    .await;
+    assert_eq!(part, "ask.question");
+    assert!(reason.contains("`phone`"), "{reason}");
+    let (part, _) = refused(overdue().action(Action::Ask {
+        question: "Write to {{name}}".into(),
+        facts: vec!["phone".into()],
+        then: vec![notify("{{ai.answer}}")],
+    }))
+    .await;
+    assert_eq!(part, "actions[1].question");
+}
+
+#[sqlx::test]
+async fn a_description_is_drafted_from_the_schema_and_checked(pool: PgPool) {
+    let shop = shop(pool).await;
+    *shop.oracle.draft.lock().unwrap() = json!({
+        "definition": {
+            "subject": "customers",
+            "trigger": {"on": "sweep", "schedule": "daily 09:00"},
+            "condition": "overdue_days >= 3",
+            "ask": {
+                "question": "Has {{name}} promised to pay? {{secret}}",
+                "facts": ["name"], "fields": [], "threshold": 0.8,
+            },
+            "actions": [
+                {"do": "send", "channel": "whatsapp", "to": "{{phone}}",
+                 "content": {"text": {"text": "{{name}}, you owe {{overdue_days}} days"}}},
+                {"do": "notify", "audience": "", "title": "{{name}} owes", "body": "-"},
+            ],
+        },
+        "unresolved": [{"part": "actions[1].audience", "question": "Who should be told?"}],
+    });
+    let vocabulary = Vocabulary::default()
+        .event(EventType::new("customer.paid.v1", Some("customers")))
+        .audience(Named::new("collections"));
+    let words = "Remind customers 3 days overdue on WhatsApp, then tell someone";
+    let drafted = shop
+        .engine
+        .describe("acme", words, &vocabulary)
+        .await
+        .unwrap();
+
+    let request = shop.oracle.drafts.lock().unwrap()[0].clone();
+    assert_eq!(request.description, words);
+    for told in [
+        "Someone who buys.",
+        "overdue_days",
+        "customer.paid.v1",
+        "collections",
+    ] {
+        assert!(request.instruction.contains(told), "{told}");
+    }
+    for row in ["Ann", "+525550001", "ann@example.com"] {
+        assert!(!request.instruction.contains(row), "a row's {row} is told");
+    }
+    assert_eq!(request.schema["properties"]["definition"]["type"], "object");
+
+    let missing: Vec<_> = drafted
+        .missing
+        .iter()
+        .map(|m| (m.part.as_str(), m.kind))
+        .collect();
+    assert_eq!(
+        missing,
+        [
+            ("ask.question", MissingKind::Refused),
+            ("actions[1].audience", MissingKind::Unresolved),
+        ]
+    );
+    let definition = &drafted.definition;
+    assert_eq!(definition.condition.as_deref(), Some("overdue_days >= 3"));
+    assert_eq!(definition.ask.as_ref().unwrap().question, "");
+    assert_eq!(definition.actions.len(), 2);
+    assert_eq!(drafted.cost, Cost::new(2400, 380, 0.012));
+    let json = serde_json::to_value(&drafted).unwrap();
+    assert_eq!(json["missing"][1]["kind"], "unresolved");
+    assert_eq!(json["missing"][1]["detail"], "Who should be told?");
+    assert!(shop.engine.rules("acme").await.unwrap().is_empty());
+
+    *shop.oracle.draft.lock().unwrap() = json!("I would rather not");
+    let answered = shop.engine.describe("acme", words, &vocabulary).await;
+    assert!(matches!(answered, Err(Error::Failure(f)) if !f.is_transient()));
 }
 
 // The log.

@@ -6,9 +6,13 @@ import backtest from '../core/contract/fixtures/backtest.js'
 import listing from '../core/contract/fixtures/listing.js'
 import log from '../core/contract/fixtures/log.js'
 import rules from '../core/contract/fixtures/rules.js'
+import drafted from '../core/contract/fixtures/drafted.js'
+import type { Drafted } from '../core/contract/types.js'
+import type { RuleEditor as Editor } from './useRuleEditor.js'
 import versions from '../core/contract/fixtures/versions.js'
 import type { Catalogue } from '../core/catalogue.js'
 import BacktestPanel from './BacktestPanel.vue'
+import DescribeBox from './DescribeBox.vue'
 import FactCatalogue from './FactCatalogue.vue'
 import RuleEditor from './RuleEditor.vue'
 import RuleList from './RuleList.vue'
@@ -51,6 +55,26 @@ describe('the rule editor', () => {
     // The follow-up holds the notice, inside the step's list.
     expect(html).toMatch(/data-action="follow_up".*class="ma-then".*data-action="notify"/s)
     expect(html).not.toMatch(/svg|flow|diagram/i)
+  })
+
+  it('has a box that asks the AI to write its steps, before them', async () => {
+    const html = await render(
+      RuleEditor,
+      { definition: rules[0]!.definition, catalogue },
+      {
+        describe: ((props: { editor: Editor }) =>
+          h(DescribeBox, {
+            editor: props.editor,
+            describe: async () => drafted as Drafted,
+          })) as unknown as () => unknown,
+      },
+    )
+    expect(html.indexOf('ma-describe')).toBeLessThan(html.indexOf('data-step="when"'))
+    const words = text(html)
+    expect(words).toContain('Describe it')
+    expect(words).toContain('What should it do?')
+    expect(words).toContain('Draft the steps')
+    expect(html).toMatch(/<textarea[^>]*>/)
   })
 
   it('fills its pickers from the catalogue', async () => {

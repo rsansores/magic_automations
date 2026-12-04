@@ -295,6 +295,90 @@ input[type='checkbox'] {
   display: grid;
   gap: 14px;
 }
+/* A new rule: the box that asks the AI above the steps. */
+.demo-describe {
+  grid-column: 1;
+  grid-row: 1;
+  display: grid;
+  gap: 8px;
+}
+.ma-editor:has(> .demo-describe) > .ma-steps {
+  grid-row: 2;
+}
+.ma-editor:has(> .demo-describe) > .demo-aside {
+  grid-row: 1 / span 2;
+}
+.ma-describe {
+  background: var(--ai-soft);
+  border: 1px solid #e2d4fb;
+  border-radius: var(--radius);
+  padding: 14px 18px 16px;
+  display: grid;
+  gap: 10px;
+}
+.ma-describe form {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.ma-describe .ma-field {
+  justify-items: stretch;
+  width: 100%;
+}
+.ma-describe textarea {
+  width: 100%;
+}
+.ma-describe-title {
+  margin: 0;
+  font-size: 15px;
+  color: var(--ai);
+}
+.ma-describe button[type='submit'] {
+  background: var(--ai);
+  border-color: var(--ai);
+  color: #fff;
+  font-weight: 600;
+}
+.ma-drafted p {
+  margin: 0;
+}
+.ma-cost {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ma-gaps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--warn);
+}
+.ma-gaps .ma-label {
+  margin-right: 6px;
+}
+.demo-try {
+  margin: 0 0 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.demo-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  text-align: left;
+  text-decoration: underline;
+}
+.demo-head > .demo-search:not(:last-child) {
+  margin-left: auto;
+}
+.demo-new {
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
 .ma-steps > li {
   counter-increment: step;
   position: relative;

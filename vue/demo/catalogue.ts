@@ -122,7 +122,7 @@ export const catalogue: Catalogue = {
   ],
   documents: [{ name: 'statement', label: 'account statement' }],
   audiences: [
-    { name: 'account_managers', label: 'the account manager' },
+    { name: 'account_managers', label: 'the account managers' },
     { name: 'finance', label: 'the finance team' },
   ],
   templates: [

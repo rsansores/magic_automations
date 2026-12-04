@@ -207,6 +207,7 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Entry
 #[non_exhaustive] pub enum magic_automations::engine::Error
 pub magic_automations::engine::Error::Broker(alloc::string::String)
 pub magic_automations::engine::Error::Database(sqlx_core::error::Error)
+pub magic_automations::engine::Error::Description(alloc::string::String)
 pub magic_automations::engine::Error::Facts(magic_automations::Error)
 pub magic_automations::engine::Error::Failure(magic_automations::engine::Failure)
 pub magic_automations::engine::Error::Inactive(magic_automations::engine::RuleId)
@@ -312,6 +313,27 @@ impl core::marker::Unpin for magic_automations::engine::JobState
 impl core::marker::UnsafeUnpin for magic_automations::engine::JobState
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::JobState
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::JobState
+#[non_exhaustive] pub enum magic_automations::engine::MissingKind
+pub magic_automations::engine::MissingKind::Refused
+pub magic_automations::engine::MissingKind::Unresolved
+impl core::clone::Clone for magic_automations::engine::MissingKind
+pub fn magic_automations::engine::MissingKind::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::MissingKind
+impl core::cmp::PartialEq for magic_automations::engine::MissingKind
+pub fn magic_automations::engine::MissingKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::MissingKind
+pub fn magic_automations::engine::MissingKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::engine::MissingKind
+impl core::marker::StructuralPartialEq for magic_automations::engine::MissingKind
+impl serde_core::ser::Serialize for magic_automations::engine::MissingKind
+pub fn magic_automations::engine::MissingKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for magic_automations::engine::MissingKind
+impl core::marker::Send for magic_automations::engine::MissingKind
+impl core::marker::Sync for magic_automations::engine::MissingKind
+impl core::marker::Unpin for magic_automations::engine::MissingKind
+impl core::marker::UnsafeUnpin for magic_automations::engine::MissingKind
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::MissingKind
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::MissingKind
 #[non_exhaustive] pub enum magic_automations::engine::Outcome
 pub magic_automations::engine::Outcome::Approved
 pub magic_automations::engine::Outcome::Approved::by: alloc::string::String
@@ -638,6 +660,64 @@ impl core::marker::Unpin for magic_automations::engine::DocumentRequest
 impl core::marker::UnsafeUnpin for magic_automations::engine::DocumentRequest
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::DocumentRequest
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::DocumentRequest
+#[non_exhaustive] pub struct magic_automations::engine::DraftReply
+pub magic_automations::engine::DraftReply::answer: serde_json::value::Value
+pub magic_automations::engine::DraftReply::cost: magic_automations::engine::Cost
+impl magic_automations::engine::DraftReply
+pub fn magic_automations::engine::DraftReply::new(serde_json::value::Value, magic_automations::engine::Cost) -> Self
+impl core::clone::Clone for magic_automations::engine::DraftReply
+pub fn magic_automations::engine::DraftReply::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::DraftReply
+pub fn magic_automations::engine::DraftReply::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::DraftReply
+pub fn magic_automations::engine::DraftReply::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::DraftReply
+impl core::marker::Freeze for magic_automations::engine::DraftReply
+impl core::marker::Send for magic_automations::engine::DraftReply
+impl core::marker::Sync for magic_automations::engine::DraftReply
+impl core::marker::Unpin for magic_automations::engine::DraftReply
+impl core::marker::UnsafeUnpin for magic_automations::engine::DraftReply
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::DraftReply
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::DraftReply
+#[non_exhaustive] pub struct magic_automations::engine::DraftRequest
+pub magic_automations::engine::DraftRequest::description: alloc::string::String
+pub magic_automations::engine::DraftRequest::instruction: alloc::string::String
+pub magic_automations::engine::DraftRequest::owner: alloc::string::String
+pub magic_automations::engine::DraftRequest::schema: serde_json::value::Value
+impl core::clone::Clone for magic_automations::engine::DraftRequest
+pub fn magic_automations::engine::DraftRequest::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::DraftRequest
+pub fn magic_automations::engine::DraftRequest::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::DraftRequest
+pub fn magic_automations::engine::DraftRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::DraftRequest
+impl core::marker::Freeze for magic_automations::engine::DraftRequest
+impl core::marker::Send for magic_automations::engine::DraftRequest
+impl core::marker::Sync for magic_automations::engine::DraftRequest
+impl core::marker::Unpin for magic_automations::engine::DraftRequest
+impl core::marker::UnsafeUnpin for magic_automations::engine::DraftRequest
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::DraftRequest
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::DraftRequest
+#[non_exhaustive] pub struct magic_automations::engine::Drafted
+pub magic_automations::engine::Drafted::cost: magic_automations::engine::Cost
+pub magic_automations::engine::Drafted::definition: magic_automations::engine::Definition
+pub magic_automations::engine::Drafted::missing: alloc::vec::Vec<magic_automations::engine::Missing>
+impl core::clone::Clone for magic_automations::engine::Drafted
+pub fn magic_automations::engine::Drafted::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::Drafted
+pub fn magic_automations::engine::Drafted::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Drafted
+pub fn magic_automations::engine::Drafted::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Drafted
+impl serde_core::ser::Serialize for magic_automations::engine::Drafted
+pub fn magic_automations::engine::Drafted::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for magic_automations::engine::Drafted
+impl core::marker::Send for magic_automations::engine::Drafted
+impl core::marker::Sync for magic_automations::engine::Drafted
+impl core::marker::Unpin for magic_automations::engine::Drafted
+impl core::marker::UnsafeUnpin for magic_automations::engine::Drafted
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Drafted
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Drafted
 pub struct magic_automations::engine::Engine(_)
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::activate(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
@@ -666,6 +746,8 @@ pub fn magic_automations::engine::Engine::check(&self, &magic_automations::engin
 pub fn magic_automations::engine::Engine::facts(&self) -> alloc::rcs::arc::Arc<magic_automations::Facts>
 pub fn magic_automations::engine::Engine::set_facts(&self, magic_automations::Facts)
 pub async fn magic_automations::engine::Engine::start(&self) -> core::result::Result<magic_automations::engine::Running, magic_automations::engine::Error>
+impl magic_automations::engine::Engine
+pub async fn magic_automations::engine::Engine::describe(&self, &str, &str, &magic_automations::engine::Vocabulary) -> core::result::Result<magic_automations::engine::Drafted, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::handle(&self, &magic_automations::engine::Event) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RunId>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::run(&self, magic_automations::engine::RuleId, alloc::vec::Vec<alloc::vec::Vec<magic_automations::Value>>, &str, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::RunId, magic_automations::engine::Error>
@@ -709,6 +791,33 @@ impl core::marker::Unpin for magic_automations::engine::Event
 impl core::marker::UnsafeUnpin for magic_automations::engine::Event
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Event
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Event
+#[non_exhaustive] pub struct magic_automations::engine::EventType
+pub magic_automations::engine::EventType::description: core::option::Option<alloc::string::String>
+pub magic_automations::engine::EventType::label: core::option::Option<alloc::string::String>
+pub magic_automations::engine::EventType::subject: core::option::Option<alloc::string::String>
+pub magic_automations::engine::EventType::ty: alloc::string::String
+impl magic_automations::engine::EventType
+pub fn magic_automations::engine::EventType::description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::EventType::label(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::EventType::new(impl core::convert::Into<alloc::string::String>, core::option::Option<&str>) -> Self
+impl core::clone::Clone for magic_automations::engine::EventType
+pub fn magic_automations::engine::EventType::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::EventType
+pub fn magic_automations::engine::EventType::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::EventType
+pub fn magic_automations::engine::EventType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::EventType
+impl serde_core::ser::Serialize for magic_automations::engine::EventType
+pub fn magic_automations::engine::EventType::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::EventType
+pub fn magic_automations::engine::EventType::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::EventType
+impl core::marker::Send for magic_automations::engine::EventType
+impl core::marker::Sync for magic_automations::engine::EventType
+impl core::marker::Unpin for magic_automations::engine::EventType
+impl core::marker::UnsafeUnpin for magic_automations::engine::EventType
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::EventType
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::EventType
 #[non_exhaustive] pub struct magic_automations::engine::Execution
 pub magic_automations::engine::Execution::input: serde_json::value::Value
 pub magic_automations::engine::Execution::operation: alloc::string::String
@@ -1012,6 +1121,84 @@ impl core::marker::Unpin for magic_automations::engine::LogEntry
 impl core::marker::UnsafeUnpin for magic_automations::engine::LogEntry
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::LogEntry
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::LogEntry
+#[non_exhaustive] pub struct magic_automations::engine::MessageTemplate
+pub magic_automations::engine::MessageTemplate::channel: core::option::Option<magic_automations::engine::Channel>
+pub magic_automations::engine::MessageTemplate::description: core::option::Option<alloc::string::String>
+pub magic_automations::engine::MessageTemplate::label: core::option::Option<alloc::string::String>
+pub magic_automations::engine::MessageTemplate::language: core::option::Option<alloc::string::String>
+pub magic_automations::engine::MessageTemplate::name: alloc::string::String
+pub magic_automations::engine::MessageTemplate::variables: alloc::vec::Vec<alloc::string::String>
+impl magic_automations::engine::MessageTemplate
+pub fn magic_automations::engine::MessageTemplate::description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::MessageTemplate::label(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::MessageTemplate::new<I, S>(impl core::convert::Into<alloc::string::String>, core::option::Option<magic_automations::engine::Channel>, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = S>, S: core::convert::Into<alloc::string::String>
+impl core::clone::Clone for magic_automations::engine::MessageTemplate
+pub fn magic_automations::engine::MessageTemplate::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::MessageTemplate
+impl core::cmp::PartialEq for magic_automations::engine::MessageTemplate
+pub fn magic_automations::engine::MessageTemplate::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::MessageTemplate
+pub fn magic_automations::engine::MessageTemplate::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::MessageTemplate
+impl serde_core::ser::Serialize for magic_automations::engine::MessageTemplate
+pub fn magic_automations::engine::MessageTemplate::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::MessageTemplate
+pub fn magic_automations::engine::MessageTemplate::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::MessageTemplate
+impl core::marker::Send for magic_automations::engine::MessageTemplate
+impl core::marker::Sync for magic_automations::engine::MessageTemplate
+impl core::marker::Unpin for magic_automations::engine::MessageTemplate
+impl core::marker::UnsafeUnpin for magic_automations::engine::MessageTemplate
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::MessageTemplate
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::MessageTemplate
+#[non_exhaustive] pub struct magic_automations::engine::Missing
+pub magic_automations::engine::Missing::detail: alloc::string::String
+pub magic_automations::engine::Missing::kind: magic_automations::engine::MissingKind
+pub magic_automations::engine::Missing::part: alloc::string::String
+impl core::clone::Clone for magic_automations::engine::Missing
+pub fn magic_automations::engine::Missing::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Missing
+impl core::cmp::PartialEq for magic_automations::engine::Missing
+pub fn magic_automations::engine::Missing::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Missing
+pub fn magic_automations::engine::Missing::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Missing
+impl serde_core::ser::Serialize for magic_automations::engine::Missing
+pub fn magic_automations::engine::Missing::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for magic_automations::engine::Missing
+impl core::marker::Send for magic_automations::engine::Missing
+impl core::marker::Sync for magic_automations::engine::Missing
+impl core::marker::Unpin for magic_automations::engine::Missing
+impl core::marker::UnsafeUnpin for magic_automations::engine::Missing
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Missing
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Missing
+#[non_exhaustive] pub struct magic_automations::engine::Named
+pub magic_automations::engine::Named::description: core::option::Option<alloc::string::String>
+pub magic_automations::engine::Named::label: core::option::Option<alloc::string::String>
+pub magic_automations::engine::Named::name: alloc::string::String
+impl magic_automations::engine::Named
+pub fn magic_automations::engine::Named::description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::Named::label(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::Named::new(impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for magic_automations::engine::Named
+pub fn magic_automations::engine::Named::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Named
+impl core::cmp::PartialEq for magic_automations::engine::Named
+pub fn magic_automations::engine::Named::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Named
+pub fn magic_automations::engine::Named::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Named
+impl serde_core::ser::Serialize for magic_automations::engine::Named
+pub fn magic_automations::engine::Named::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Named
+pub fn magic_automations::engine::Named::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::Named
+impl core::marker::Send for magic_automations::engine::Named
+impl core::marker::Sync for magic_automations::engine::Named
+impl core::marker::Unpin for magic_automations::engine::Named
+impl core::marker::UnsafeUnpin for magic_automations::engine::Named
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Named
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Named
 #[non_exhaustive] pub struct magic_automations::engine::Notice
 pub magic_automations::engine::Notice::approval: core::option::Option<magic_automations::engine::JobId>
 pub magic_automations::engine::Notice::audience: alloc::string::String
@@ -1032,6 +1219,34 @@ impl core::marker::Unpin for magic_automations::engine::Notice
 impl core::marker::UnsafeUnpin for magic_automations::engine::Notice
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Notice
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Notice
+#[non_exhaustive] pub struct magic_automations::engine::Operation
+pub magic_automations::engine::Operation::description: core::option::Option<alloc::string::String>
+pub magic_automations::engine::Operation::input: core::option::Option<serde_json::value::Value>
+pub magic_automations::engine::Operation::label: core::option::Option<alloc::string::String>
+pub magic_automations::engine::Operation::name: alloc::string::String
+pub magic_automations::engine::Operation::subject: core::option::Option<alloc::string::String>
+impl magic_automations::engine::Operation
+pub fn magic_automations::engine::Operation::description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::Operation::label(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::Operation::new(impl core::convert::Into<alloc::string::String>, core::option::Option<&str>, core::option::Option<serde_json::value::Value>) -> Self
+impl core::clone::Clone for magic_automations::engine::Operation
+pub fn magic_automations::engine::Operation::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::Operation
+pub fn magic_automations::engine::Operation::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Operation
+pub fn magic_automations::engine::Operation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Operation
+impl serde_core::ser::Serialize for magic_automations::engine::Operation
+pub fn magic_automations::engine::Operation::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Operation
+pub fn magic_automations::engine::Operation::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::Operation
+impl core::marker::Send for magic_automations::engine::Operation
+impl core::marker::Sync for magic_automations::engine::Operation
+impl core::marker::Unpin for magic_automations::engine::Operation
+impl core::marker::UnsafeUnpin for magic_automations::engine::Operation
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Operation
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Operation
 #[non_exhaustive] pub struct magic_automations::engine::Origin
 pub magic_automations::engine::Origin::idempotency_key: alloc::string::String
 pub magic_automations::engine::Origin::key: alloc::vec::Vec<magic_automations::Value>
@@ -1332,6 +1547,40 @@ impl core::marker::Unpin for magic_automations::engine::Version
 impl core::marker::UnsafeUnpin for magic_automations::engine::Version
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Version
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Version
+#[non_exhaustive] pub struct magic_automations::engine::Vocabulary
+pub magic_automations::engine::Vocabulary::audiences: alloc::vec::Vec<magic_automations::engine::Named>
+pub magic_automations::engine::Vocabulary::channels: core::option::Option<alloc::vec::Vec<magic_automations::engine::Channel>>
+pub magic_automations::engine::Vocabulary::documents: alloc::vec::Vec<magic_automations::engine::Named>
+pub magic_automations::engine::Vocabulary::events: alloc::vec::Vec<magic_automations::engine::EventType>
+pub magic_automations::engine::Vocabulary::operations: alloc::vec::Vec<magic_automations::engine::Operation>
+pub magic_automations::engine::Vocabulary::templates: alloc::vec::Vec<magic_automations::engine::MessageTemplate>
+impl magic_automations::engine::Vocabulary
+pub fn magic_automations::engine::Vocabulary::audience(self, magic_automations::engine::Named) -> Self
+pub fn magic_automations::engine::Vocabulary::channels(self, impl core::iter::traits::collect::IntoIterator<Item = magic_automations::engine::Channel>) -> Self
+pub fn magic_automations::engine::Vocabulary::document(self, magic_automations::engine::Named) -> Self
+pub fn magic_automations::engine::Vocabulary::event(self, magic_automations::engine::EventType) -> Self
+pub fn magic_automations::engine::Vocabulary::operation(self, magic_automations::engine::Operation) -> Self
+pub fn magic_automations::engine::Vocabulary::template(self, magic_automations::engine::MessageTemplate) -> Self
+impl core::clone::Clone for magic_automations::engine::Vocabulary
+pub fn magic_automations::engine::Vocabulary::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::Vocabulary
+pub fn magic_automations::engine::Vocabulary::eq(&self, &Self) -> bool
+impl core::default::Default for magic_automations::engine::Vocabulary
+pub fn magic_automations::engine::Vocabulary::default() -> Self
+impl core::fmt::Debug for magic_automations::engine::Vocabulary
+pub fn magic_automations::engine::Vocabulary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Vocabulary
+impl serde_core::ser::Serialize for magic_automations::engine::Vocabulary
+pub fn magic_automations::engine::Vocabulary::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Vocabulary
+pub fn magic_automations::engine::Vocabulary::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::Vocabulary
+impl core::marker::Send for magic_automations::engine::Vocabulary
+impl core::marker::Sync for magic_automations::engine::Vocabulary
+impl core::marker::Unpin for magic_automations::engine::Vocabulary
+impl core::marker::UnsafeUnpin for magic_automations::engine::Vocabulary
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Vocabulary
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Vocabulary
 pub const magic_automations::engine::SCHEMA_VERSION: i32
 pub trait magic_automations::engine::ActionExecutor: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::ActionExecutor::check(&self, &str, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>
@@ -1339,6 +1588,7 @@ pub fn magic_automations::engine::ActionExecutor::execute<'life0, 'life1, 'async
 pub trait magic_automations::engine::Ai: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Ai::answer<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Question) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<magic_automations::engine::Reply, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn magic_automations::engine::Ai::decide<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Question) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<magic_automations::engine::Decision, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn magic_automations::engine::Ai::draft<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::DraftRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<magic_automations::engine::DraftReply, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::Channels: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Channels::chat<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::rcs::arc::Arc<dyn magic_channels::Chat>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn magic_automations::engine::Channels::mailer<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::rcs::arc::Arc<dyn magic_channels::Mailer>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait

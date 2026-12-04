@@ -108,6 +108,10 @@ describe('useRuleEditor', () => {
     e.startAsk()
     expect(e.problemsByStep.value.ask).toBe(1)
     e.updateAsk({ question: 'Is {{name}} upset?' })
+    expect(e.problemAt('ask.question')).toBe(
+      '{{name}} is not among the facts the AI is told: tick it, or take it out.',
+    )
+    e.toggleAskFact('name', true)
     e.setAskFields('why, answer 2x')
     expect(e.problemsLeft('ask').map((p) => p.part)).toEqual(['ask.fields[2]'])
     e.setAskFields('why answer')

@@ -33,6 +33,21 @@ impl Bindings {
         self
     }
 
+    /// Only the facts of `paths`, and what was said: what a question to
+    /// the AI is filled with, so that it quotes no fact the rule does not
+    /// tell it.
+    pub(crate) fn told(&self, paths: &[String]) -> Self {
+        Bindings {
+            facts: self
+                .facts
+                .iter()
+                .filter(|(k, _)| paths.contains(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            context: self.context.clone(),
+        }
+    }
+
     /// Every value, as text.
     pub(crate) fn variables(&self) -> Variables {
         self.facts
@@ -214,5 +229,7 @@ mod tests {
         assert_eq!(values["total"], Value::Double(500.01));
         assert_eq!(values["count"], Value::Int(-3));
         assert_eq!(values["missing"], Value::Null);
+        let told = bindings.told(&["count".to_owned()]).variables();
+        assert_eq!(told.keys().collect::<Vec<_>>(), ["ai.answer", "count"]);
     }
 }

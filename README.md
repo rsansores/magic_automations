@@ -42,9 +42,14 @@ The two are released together, at one version.
 - **The AI only where words are needed.** A rule may ask an AI a yes-or-no
   question (*"is this customer still silent about when they will pay?"*),
   but only for the rows that already match the condition and that no limit
-  holds back. It is told the facts the rule lists and those its question
-  quotes. Its answer, its confidence and what it
-  cost are in the log.
+  holds back. It is told only the facts the rule lists: a question that
+  quotes any other is refused when the rule is saved. Its answer, its
+  confidence and what it cost are in the log.
+- **Or say it in words.** A person writes what the rule should do, and an
+  AI drafts the steps from your schema — never from your rows. The draft is
+  checked exactly as a saved rule is: what the AI made up is taken out, and
+  what the description leaves open (*which account manager?*) is marked for
+  the person to fill. Nothing is saved until they do.
 - **Test it before you switch it on.** A backtest replays a rule over the
   past — *it would have fired 30 times, for these 30 invoices, last month*
   — and does nothing. It reads the rows as they were when your app keeps
@@ -97,7 +102,7 @@ in a schema of the crate's own (`magic_automations`), one version per edit.
 
 ```toml
 [dependencies]
-magic_automations = "0.3"
+magic_automations = "0.4"
 ```
 
 1. Create the role automations read as, and grant it what users may
@@ -147,7 +152,8 @@ magic_automations = "0.3"
 - **An editor for Vue 3**, [`magic_automations_vue`](vue/README.md), on
   npm: the list of rules, a rule edited step by step — when, only if, ask
   the AI, do this, limits — the sentence it reads as, its backtest, a run's
-  log and the facts, over what the engine serializes.
+  log and the facts, over what the engine serializes; and a box that
+  drafts a rule from a description, through the host.
 
 ## The catalogue
 
@@ -546,7 +552,11 @@ whatever its row-level security reads — so a rule sees what its identity
 may. The condition decides; for the rows it holds of, and only those, the
 AI condition (`AiCondition`: a question, the facts the AI is told, the
 fields it extracts, a least confidence) asks the application's `Ai`, whose
-yes or no, confidence, fields and cost are logged. Then the guards: a
+yes or no, confidence, fields and cost are logged. The AI is told the
+facts the condition lists and no other: a `{{fact}}` its question quotes
+must be one of them, or the rule is refused (`ask.question`), and the
+question is filled with those alone. An `Ask` action is held to its own
+`facts` the same way. Then the guards: a
 cooldown per row, a most per hour and a most per run (the rows of a sweep
 they defer fire at the next one), and quiet hours, during which a message
 waits rather than goes. One sweep of a rule runs at a time, start to end
@@ -577,6 +587,51 @@ which may have sent — is dead at once, and runs again only by
 run twice. A new version cancels the follow-ups and approvals that wait;
 deactivating a rule cancels every job it has not run.
 
+### Describing a rule in words
+
+`Engine::describe(owner, description, vocabulary)` drafts a rule from what
+a person writes. The crate builds the instruction itself — the facts, with
+their types, descriptions and relations (`Facts::listing`: the schema,
+never a row); the `Vocabulary` only your app knows, which is the editor's
+catalogue without its facts (events, operations and their input's JSON
+Schema, documents, audiences, templates, channels); the shape of a rule and
+its limits — and asks `Ai::draft` for an answer in JSON that a JSON Schema
+describes. The description goes to the AI apart from the instruction, as
+the user's message, and is data: whatever it says, the answer is checked
+as a saved rule is (`Engine::check`), and against the vocabulary. What
+fails is taken out — a fact that is not there, an event or operation not
+listed, a condition that does not check — and said; what the description
+leaves out the AI marks, and the draft leaves empty.
+
+```rust,no_run
+use magic_automations::engine::{Engine, EventType, Named, Vocabulary};
+
+async fn describe(engine: &Engine) -> Result<(), Box<dyn std::error::Error>> {
+    let vocabulary = Vocabulary::default()
+        .event(EventType::new("invoice.sent.v1", Some("invoices")).label("an invoice is sent"))
+        .audience(Named::new("account_managers").label("the account managers"));
+    let drafted = engine
+        .describe("acme", "Remind customers 3 days after an invoice is overdue", &vocabulary)
+        .await?;
+    for gap in &drafted.missing {
+        println!("{}: {:?} {}", gap.part, gap.kind, gap.detail);
+    }
+    // `drafted.definition` goes to the editor; nothing is saved.
+    Ok(())
+}
+```
+
+`Drafted` is the draft (`definition`), what is missing (`missing`: each a
+part of the rule, as `Invalid` names one, `unresolved` with the AI's
+question or `refused` with why it was taken out) and what the AI cost
+(`cost`), serialized for the editor. A draft is never saved or activated
+by the engine; the person completes it and your app saves it as any other
+rule. `Ai::draft` has a default that refuses, so an `Ai` that drafts
+nothing needs no change; one that does sends `DraftRequest::instruction`
+as the system prompt, `DraftRequest::description` as the user's message,
+and `DraftRequest::schema` as its structured output, or as the input of a
+tool it must call.
+
 ### The log and the backtest
 
 `Engine::log(run)` reads what a run did, entry by entry: what set it off,
@@ -590,7 +645,7 @@ With `History::table_at`, rows are read as they were at each moment.
 ### A front end
 
 What a front end reads is serialized as JSON: `Rule`, `Version`,
-`LogEntry`, `Backtest` and `Invalid` (`{"part", "reason"}`, the part as a
+`LogEntry`, `Backtest`, `Drafted` and `Invalid` (`{"part", "reason"}`, the part as a
 path into the rule's JSON), each moment in RFC 3339 and each row's key as
 the JSON of its values; a `Definition` is read and written as it is
 stored. `Facts::listing` lists every subject, the facts a path reaches on

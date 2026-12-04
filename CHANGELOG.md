@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.4.0 — unreleased
+
+A rule drafted by the AI from a person's words, in the crate and in the
+editor; and the AI told only the facts a rule lists.
+
+- **Breaking: a question to the AI quotes only the facts it is told.** A
+  `{{fact}}` in an `AiCondition`'s question that is not among its `facts`
+  is refused when the rule is checked (`Invalid` at `ask.question`, naming
+  the fact), and so is one in an `Action::Ask`'s question that is not among
+  that action's `facts` (`actions[…].question`). Until 0.3 such a fact was
+  read and sent in the question though the rule did not list it. A question
+  is now filled from its listed facts alone, so a rule saved before that
+  quotes another fails its runs, saying why, and such an `Ask` job is dead
+  rather than sent; list the fact, or take it out of the question. The Vue
+  package's checks say the same (`problem.untold_fact`).
+- **`Engine::describe`** drafts a rule from a description: the instruction
+  is built from the facts (`Facts::listing`, the schema and never a row),
+  a `Vocabulary` of what only the application knows (`EventType`,
+  `Operation` and its input's JSON Schema, `Named` documents and audiences,
+  `MessageTemplate`, channels; it reads the JSON of the Vue package's
+  `Catalogue`) and the shape and limits of a rule; the answer is checked as
+  a saved rule is and against the vocabulary. It answers `Drafted`: the
+  draft, never saved; what is missing (`Missing`: a part, `MissingKind`
+  `unresolved` with the AI's question or `refused` with why it was taken
+  out); and the AI's `Cost`. A draft has no problem left but an empty part
+  the person fills, each of them in `missing`: what cannot be emptied takes
+  its action, or its step, with it. A description that is empty or longer
+  than 4 000 characters is `Error::Description`, a new variant; an answer
+  that is not a JSON object is `Error::Failure`.
+- **`Ai::draft`**, a new method with a default that refuses: answers a
+  `DraftRequest` (owner, instruction, the description apart from it, the
+  JSON Schema of the answer) with a `DraftReply`. An `Ai` that drafts
+  nothing needs no change. The crate still knows no provider.
+- **`magic_automations_vue`**: `DescribeBox` and `useDescribe` send a
+  description through a function the host gives and fill the editor with
+  the draft; `useRuleEditor` has `fill` and `gaps`, each gap shown beside
+  its part until the person changes it, and a draft that comes after the
+  rule changed waits to be asked for; `valueAt`, `gapsLeft`,
+  `LONGEST_DESCRIPTION` and `amount` (what the AI cost, as the run log
+  says it) in the core; the types `Drafted`, `Missing` and `MissingKind`;
+  messages `describe.*`. A `Catalogue` without its facts is the crate's
+  `Vocabulary`, held so by a contract fixture. The demo has a new automation drafted from words by a
+  stand-in for the AI that runs in the browser.
+
 ## 0.3.1 — 2026-12-04
 
 The Vue package, `magic_automations_vue`, released with the crate at its

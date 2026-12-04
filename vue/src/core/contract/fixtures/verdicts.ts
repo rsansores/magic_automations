@@ -152,6 +152,63 @@ export default [
     "refused": null
   },
   {
+    "case": "a fact the AI condition quotes and is not told",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "ask": {
+        "facts": [
+          "vip"
+        ],
+        "fields": [],
+        "question": "Is {{name}} late?",
+        "threshold": 0.5
+      },
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "ask.question"
+  },
+  {
+    "case": "a fact an ask quotes and is not told",
+    "definition": {
+      "actions": [
+        {
+          "do": "ask",
+          "facts": [
+            "vip"
+          ],
+          "question": "Write to {{name}}",
+          "then": [
+            {
+              "audience": "sales",
+              "body": "{{ai.answer}}",
+              "do": "notify",
+              "title": "t"
+            }
+          ]
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].question"
+  },
+  {
     "case": "an empty recheck",
     "definition": {
       "actions": [

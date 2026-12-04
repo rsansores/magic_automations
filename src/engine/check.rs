@@ -8,13 +8,13 @@ use crate::Facts;
 use std::fmt;
 
 /// The most actions a rule has, those that run after another included.
-const MOST_ACTIONS: usize = 64;
+pub(crate) const MOST_ACTIONS: usize = 64;
 
 /// The most actions deep a rule nests what runs after another.
-const DEEPEST: usize = 4;
+pub(crate) const DEEPEST: usize = 4;
 
 /// The longest text a rule holds, in characters.
-const LONGEST_TEXT: usize = 10_000;
+pub(crate) const LONGEST_TEXT: usize = 10_000;
 
 /// Why a rule cannot be saved: the part of it, and what is wrong there.
 /// Serialized for a front end as `{"part": …, "reason": …}`, which an
@@ -92,70 +92,99 @@ pub(crate) fn check(
     facts: &Facts,
     executor: Option<&dyn ActionExecutor>,
 ) -> Result<Reads, Invalid> {
-    let subject = facts
-        .catalog()
-        .subject(&definition.subject)
-        .ok_or_else(|| {
-            Invalid::new(
-                "subject",
-                format!("no subject is named `{}`", definition.subject),
-            )
-        })?;
-    let key = subject.primary_key().ok_or_else(|| {
-        Invalid::new(
-            "subject",
-            format!(
-                "`{}` has no primary key the role can read",
-                definition.subject
-            ),
-        )
-    })?;
-    crate::query::time_zone(&definition.time_zone)
-        .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
-    trigger(&definition.trigger, key.len())?;
-    if let Some(condition) = &definition.condition {
-        facts
-            .check(&definition.subject, condition)
-            .map_err(|e| Invalid::new("condition", e.to_string()))?;
+    let (reads, mut problems) = problems(definition, facts, executor);
+    if problems.is_empty() {
+        Ok(reads)
+    } else {
+        Err(problems.remove(0))
     }
-    guards(&definition.guards)?;
+}
 
+/// Everything wrong with `definition`, in the order [`check`] meets it —
+/// a part may have more than one — and what it reads. A subject that
+/// is not there is the only problem said, as nothing else can be checked.
+pub(crate) fn problems(
+    definition: &Definition,
+    facts: &Facts,
+    executor: Option<&dyn ActionExecutor>,
+) -> (Reads, Vec<Invalid>) {
+    let subject = match facts.catalog().subject(&definition.subject) {
+        Some(subject) => subject,
+        None => {
+            let unknown = format!("no subject is named `{}`", definition.subject);
+            return (Reads::default(), vec![Invalid::new("subject", unknown)]);
+        }
+    };
+    let Some(key) = subject.primary_key() else {
+        let unkeyed = format!(
+            "`{}` has no primary key the role can read",
+            definition.subject
+        );
+        return (Reads::default(), vec![Invalid::new("subject", unkeyed)]);
+    };
     let mut checker = Checker {
         facts,
         definition,
         executor,
         count: 0,
         reads: Reads::default(),
+        problems: Vec::new(),
     };
+    checker.report(
+        crate::query::time_zone(&definition.time_zone)
+            .map(drop)
+            .map_err(|e| Invalid::new("time_zone", e.to_string())),
+    );
+    checker.report(trigger(&definition.trigger, key.len()));
+    if let Some(condition) = &definition.condition {
+        checker.report(
+            facts
+                .check(&definition.subject, condition)
+                .map(drop)
+                .map_err(|e| Invalid::new("condition", e.to_string())),
+        );
+    }
+    checker.report(guards(&definition.guards));
+
     let mut scope = Scope::default();
     if let Some(ask) = &definition.ask {
-        text("ask.question", &ask.question)?;
+        checker.report(text("ask.question", &ask.question));
         if !(0.0..=1.0).contains(&ask.threshold) {
-            return Err(Invalid::new("ask.threshold", "a confidence is from 0 to 1"));
+            checker.report(Err(Invalid::new(
+                "ask.threshold",
+                "a confidence is from 0 to 1",
+            )));
         }
         for (i, path) in ask.facts.iter().enumerate() {
-            checker.fact(&format!("ask.facts[{i}]"), path)?;
+            let fact = checker.fact(&format!("ask.facts[{i}]"), path);
+            checker.report(fact);
         }
         for (i, name) in ask.fields.iter().enumerate() {
             if !is_name(name) || ask.fields[..i].contains(name) {
-                return Err(Invalid::new(
+                checker.report(Err(Invalid::new(
                     format!("ask.fields[{i}]"),
                     format!("`{name}` is no field name, or one named twice"),
-                ));
+                )));
             }
         }
-        checker.uses("ask.question", &ask.question, &Scope::default())?;
+        let uses = checker.uses(
+            "ask.question",
+            &ask.question,
+            &Scope::default(),
+            Some(&ask.facts),
+        );
+        checker.report(uses);
         scope.ai_fields.clone_from(&ask.fields);
     }
 
     if definition.actions.is_empty() {
-        return Err(Invalid::new(
+        checker.report(Err(Invalid::new(
             "actions",
             "a rule does something: it has an action",
-        ));
+        )));
     }
-    checker.actions("actions", &definition.actions, &scope, 1)?;
-    Ok(checker.reads)
+    checker.actions("actions", &definition.actions, &scope, 1);
+    (checker.reads, checker.problems)
 }
 
 fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
@@ -262,9 +291,17 @@ struct Checker<'a> {
     executor: Option<&'a dyn ActionExecutor>,
     count: usize,
     reads: Reads,
+    problems: Vec<Invalid>,
 }
 
 impl Checker<'_> {
+    /// Keeps what `checked` found wrong, if anything.
+    fn report(&mut self, checked: Result<(), Invalid>) {
+        if let Err(problem) = checked {
+            self.problems.push(problem);
+        }
+    }
+
     /// Checks `path` as a fact of the rule's subject, and reads it.
     fn fact(&mut self, part: &str, path: &str) -> Result<(), Invalid> {
         self.facts
@@ -276,8 +313,16 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks every `{{…}}` of `text`: a fact, or what `scope` has.
-    fn uses(&mut self, part: &str, text: &str, scope: &Scope) -> Result<(), Invalid> {
+    /// Checks every `{{…}}` of `text`: a fact, or what `scope` has. In a
+    /// question to the AI (`told`), a fact is one of those it is told: no
+    /// other leaves the database.
+    fn uses(
+        &mut self,
+        part: &str,
+        text: &str,
+        scope: &Scope,
+        told: Option<&[String]>,
+    ) -> Result<(), Invalid> {
         for name in template::names(text) {
             if is_context(&name) {
                 if !scope.allows(&name) {
@@ -292,49 +337,63 @@ impl Checker<'_> {
                 }
             } else {
                 self.fact(part, &name)?;
+                if told.is_some_and(|told| !told.contains(&name)) {
+                    return Err(Invalid::new(
+                        part,
+                        format!(
+                            "`{name}` is quoted, and is not among the facts the AI is told: \
+                             list it, or take it out of the question"
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
     }
 
-    fn actions(
-        &mut self,
-        part: &str,
-        actions: &[Action],
-        scope: &Scope,
-        depth: usize,
-    ) -> Result<(), Invalid> {
+    fn actions(&mut self, part: &str, actions: &[Action], scope: &Scope, depth: usize) {
         if depth > DEEPEST && !actions.is_empty() {
-            return Err(Invalid::new(
+            self.report(Err(Invalid::new(
                 part,
                 format!("actions nest {DEEPEST} deep at most"),
-            ));
+            )));
+            return;
         }
         for (i, action) in actions.iter().enumerate() {
             let part = format!("{part}[{i}]");
             self.count += 1;
             if self.count > MOST_ACTIONS {
-                return Err(Invalid::new(
+                self.report(Err(Invalid::new(
                     part,
                     format!("a rule has {MOST_ACTIONS} actions at most"),
-                ));
+                )));
+                return;
             }
+            let told = match action {
+                Action::Ask { facts, .. } => Some(facts.as_slice()),
+                _ => None,
+            };
             for (field, value) in template::texts(action) {
                 let at = format!("{part}.{field}");
-                if field != "input" {
-                    text(&at, &value)?;
+                if self.problems.iter().any(|p| p.part == at) {
+                    continue;
                 }
-                self.uses(&at, &value, scope)?;
+                let checked = if field == "input" {
+                    Ok(())
+                } else {
+                    text(&at, &value)
+                }
+                .and_then(|()| self.uses(&at, &value, scope, told));
+                self.report(checked);
             }
-            let inner = self.action(&part, action, scope)?;
-            self.actions(&format!("{part}.then"), action.then(), &inner, depth + 1)?;
+            let inner = self.action(&part, action, scope);
+            self.actions(&format!("{part}.then"), action.then(), &inner, depth + 1);
         }
-        Ok(())
     }
 
     /// Checks what is particular to `action`, and says what what runs after
     /// it may use.
-    fn action(&mut self, part: &str, action: &Action, scope: &Scope) -> Result<Scope, Invalid> {
+    fn action(&mut self, part: &str, action: &Action, scope: &Scope) -> Scope {
         let mut inner = scope.clone();
         match action {
             Action::Send {
@@ -344,31 +403,34 @@ impl Checker<'_> {
                     },
                 ..
             } => {
-                text(&format!("{part}.content.name"), name)?;
+                self.report(text(&format!("{part}.content.name"), name));
                 for (j, v) in variables.iter().enumerate() {
                     if v.name.trim().is_empty() || variables[..j].iter().any(|w| w.name == v.name) {
-                        return Err(Invalid::new(
+                        self.report(Err(Invalid::new(
                             format!("{part}.content.variables[{j}]"),
                             "a variable has a name, and no other has it",
-                        ));
+                        )));
                     }
                 }
             }
             Action::Execute { operation, input } => {
-                text(&format!("{part}.operation"), operation)?;
-                if let Some(executor) = self.executor {
-                    executor
+                let at = format!("{part}.operation");
+                let checked = text(&at, operation).and_then(|()| match self.executor {
+                    Some(executor) => executor
                         .check(operation, input)
-                        .map_err(|why| Invalid::new(format!("{part}.operation"), why))?;
-                }
+                        .map_err(|why| Invalid::new(&at, why)),
+                    None => Ok(()),
+                });
+                self.report(checked);
             }
             Action::Document { kind, .. } => {
-                text(&format!("{part}.kind"), kind)?;
+                self.report(text(&format!("{part}.kind"), kind));
                 inner.document = true;
             }
             Action::Ask { facts: told, .. } => {
                 for (j, path) in told.iter().enumerate() {
-                    self.fact(&format!("{part}.facts[{j}]"), path)?;
+                    let fact = self.fact(&format!("{part}.facts[{j}]"), path);
+                    self.report(fact);
                 }
                 inner.answer = true;
             }
@@ -377,31 +439,34 @@ impl Checker<'_> {
                 recheck,
                 then,
             } => {
-                interval(&format!("{part}.after"), *after)?;
+                self.report(interval(&format!("{part}.after"), *after));
                 if let Some(recheck) = recheck {
-                    self.facts
-                        .check(&self.definition.subject, recheck)
-                        .map_err(|e| Invalid::new(format!("{part}.recheck"), e.to_string()))?;
+                    self.report(
+                        self.facts
+                            .check(&self.definition.subject, recheck)
+                            .map(drop)
+                            .map_err(|e| Invalid::new(format!("{part}.recheck"), e.to_string())),
+                    );
                 }
                 if then.is_empty() {
-                    return Err(Invalid::new(
+                    self.report(Err(Invalid::new(
                         format!("{part}.then"),
                         "a follow-up does something",
-                    ));
+                    )));
                 }
             }
             Action::Approval { expires, then, .. } => {
-                interval(&format!("{part}.expires"), *expires)?;
+                self.report(interval(&format!("{part}.expires"), *expires));
                 if then.is_empty() {
-                    return Err(Invalid::new(
+                    self.report(Err(Invalid::new(
                         format!("{part}.then"),
                         "an approval approves something",
-                    ));
+                    )));
                 }
             }
             Action::Send { .. } | Action::Notify { .. } => {}
         }
-        Ok(inner)
+        inner
     }
 }
 
@@ -446,8 +511,12 @@ mod tests {
     fn a_rule_reads_the_facts_its_text_and_questions_use() {
         let definition = rule()
             .ask(
-                AiCondition::new("Is {{customer.name}} new?", ["customer.vip"], 0.7)
-                    .extract(["why"]),
+                AiCondition::new(
+                    "Is {{customer.name}} new?",
+                    ["customer.vip", "customer.name"],
+                    0.7,
+                )
+                .extract(["why"]),
             )
             .action(notify(
                 "{{status}} order of {{customer.name}}, because {{ai.why}}",
