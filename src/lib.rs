@@ -88,6 +88,12 @@
 //!   backtests — is serialized whatever the features too.
 //! - `jetstream`: [`engine::jetstream`], the engine's trigger on events in
 //!   NATS JetStream.
+//! - `utoipa`: `utoipa::ToSchema` for what an application's HTTP API
+//!   takes and answers of the engine — [`engine::Definition`],
+//!   [`engine::Saving`], [`engine::Rule`], [`engine::Version`],
+//!   [`engine::Invalid`] and every type they hold — each schema named
+//!   `Automation…`, every text, number and list bounded as the engine
+//!   checks it, and every union a `oneOf` with a discriminator.
 //!
 //! # Public dependencies
 //!
@@ -118,6 +124,8 @@ mod keyed;
 mod lint;
 mod listing;
 mod model;
+#[cfg(feature = "utoipa")]
+mod openapi;
 mod options;
 mod path;
 mod query;

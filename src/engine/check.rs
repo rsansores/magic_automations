@@ -166,6 +166,67 @@ pub enum InvalidCode {
     NotListed,
 }
 
+impl InvalidCode {
+    /// Every code.
+    #[cfg(any(test, feature = "utoipa"))]
+    pub(crate) const ALL: [InvalidCode; 54] = [
+        InvalidCode::UnknownKey,
+        InvalidCode::MissingKey,
+        InvalidCode::UnknownVariant,
+        InvalidCode::TwoVariants,
+        InvalidCode::Malformed,
+        InvalidCode::UnknownSubject,
+        InvalidCode::UnkeyedSubject,
+        InvalidCode::NoEvent,
+        InvalidCode::EventType,
+        InvalidCode::CompositeKey,
+        InvalidCode::Pointer,
+        InvalidCode::Schedule,
+        InvalidCode::TimeZone,
+        InvalidCode::Condition,
+        InvalidCode::UnknownFact,
+        InvalidCode::Placeholder,
+        InvalidCode::UntoldFact,
+        InvalidCode::Empty,
+        InvalidCode::TooLong,
+        InvalidCode::Threshold,
+        InvalidCode::FieldName,
+        InvalidCode::NoAction,
+        InvalidCode::NoFollowUpAction,
+        InvalidCode::NoApprovedAction,
+        InvalidCode::TooDeep,
+        InvalidCode::TooMany,
+        InvalidCode::VariableName,
+        InvalidCode::Interval,
+        InvalidCode::Most,
+        InvalidCode::QuietHours,
+        InvalidCode::Operation,
+        InvalidCode::TooManyFacts,
+        InvalidCode::TooManyTerms,
+        InvalidCode::FactName,
+        InvalidCode::FactNameTaken,
+        InvalidCode::SharedNameTaken,
+        InvalidCode::UnknownSharedFact,
+        InvalidCode::SubjectChanged,
+        InvalidCode::UnknownList,
+        InvalidCode::NotAList,
+        InvalidCode::NotOwnList,
+        InvalidCode::NotAColumn,
+        InvalidCode::KeyType,
+        InvalidCode::CountField,
+        InvalidCode::MissingField,
+        InvalidCode::UnknownField,
+        InvalidCode::FieldType,
+        InvalidCode::Window,
+        InvalidCode::MissingTime,
+        InvalidCode::TimeType,
+        InvalidCode::NotANumber,
+        InvalidCode::Number,
+        InvalidCode::NotASweep,
+        InvalidCode::NotListed,
+    ];
+}
+
 impl Invalid {
     pub(crate) fn new(
         code: InvalidCode,
@@ -1341,6 +1402,24 @@ mod tests {
             key: EventKey::Subject,
         };
         said(&many, "trigger.types", InvalidCode::NoEvent);
+    }
+
+    #[test]
+    fn every_code_is_listed_once() {
+        use ts_rs::TS;
+        let decl = InvalidCode::decl(&ts_rs::Config::new());
+        let declared: Vec<&str> = decl.split('"').skip(1).step_by(2).collect();
+        let listed: Vec<String> = InvalidCode::ALL
+            .iter()
+            .map(|c| {
+                serde_json::to_value(c)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(listed, declared);
     }
 
     #[test]

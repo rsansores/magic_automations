@@ -408,7 +408,11 @@ describe('useRuleEditor', () => {
       ...(rules[2]!.definition as Definition),
       facts: [{ name: 'n', formula: { aggregate: { function: 'count', list: 'orders_by_customer' } } }],
     }
-    const invalid = ref<Invalid | null>({ part: 'facts[0].formula.aggregate.list', code: 'condition', reason: 'refused' })
+    const invalid = ref<Invalid | null>({
+      part: 'facts[0].formula.aggregate.list',
+      code: 'condition',
+      reason: 'refused',
+    })
     const { e, scope } = editor(ref(rule), invalid)
     expect(e.problemAt('facts[0].formula.aggregate.list')).toBe('refused')
     expect(e.problemsInFact(0)).toEqual([])

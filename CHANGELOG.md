@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.11.0 — unreleased
+
+The schemas of an application's OpenAPI document, a code on every refusal,
+and a rule renamed.
+
+- **The `utoipa` feature**: `utoipa::ToSchema` for `Definition`, `Saving`,
+  `Rule`, `Version`, `Invalid`, `InvalidCode`, `RuleId`, `RuleStatus` and
+  every type a rule holds — triggers, event keys, schedules, intervals,
+  times of day, guards and quiet hours, the question to the AI, every
+  action, channels and contents, calculated and shared facts, formulas,
+  aggregations, functions and windows. Each schema is named
+  `Automation…`; every type and property is described; every text, number
+  and list is bounded as the engine checks it, the bounds its own
+  constants; an interval, a window, a schedule and a time of day are
+  patterned text; a trigger (`on`) and an action (`do`) are a `oneOf` of
+  named alternatives with a discriminator mapping, what runs after an
+  action a `$ref` back to `AutomationAction`; a formula and a content are
+  objects of exactly one property. An operation's input is any JSON within
+  the bounds (`AutomationOperationInput`), for an application to replace
+  with its operations' own.
+- **`Invalid::code`** — **`InvalidCode`**, a snake_case code beside `part`
+  and `reason` for every refusal the crate makes (`unknown_key`,
+  `missing_key`, `unknown_variant`, `two_variants` and `malformed` for JSON
+  that does not read; `unknown_fact`, `condition`, `too_long`,
+  `no_action`… for a rule that does not check; `not_listed` for what a
+  drafted rule names that the application does not list), so that a front
+  end words it in its language. `Invalid` serializes as `{"part", "code",
+  "reason"}`.
+- **`Engine::rename_in(conn, rule, name)`**, in the application's
+  transaction: the name is checked as a create checks it; refused with
+  `Error::NameTaken` when another live rule of the owner has it — by the
+  unique index too, when the transaction's snapshot predates that rule —
+  and with `Error::Archived` for an archived rule. It holds the owner,
+  saves no version and cancels nothing; it answers the rule renamed.
+- A rule saved holds no text longer than 10 000 characters and no list or
+  object of more than 64 items, an operation's input included: a refusal
+  says `too_long` or `too_many` at the part. A rule saved before is read
+  and run as it was.
+- **`Cause::Empty`**: an empty condition, recheck or filter is refused as
+  empty (`empty`), rather than with the parser's message.
+- **`magic_automations_vue`**: `Invalid` carries `code`, and the type
+  `InvalidCode` is generated from the crate's; a `Problem`'s `code` is a
+  **`ProblemCode`** — the crate's, or one that says more of it
+  (**`REFINED`**, **`crateCode`**), the package's checks held to say the
+  crate's code where the crate refuses (`fixtures/verdicts.ts`). The
+  editor says the server's refusal by `refusal.<code>` when the host gives
+  that message, its reason otherwise.
+
 ## 0.10.0 — 2026-12-04
 
 Rules archived and restored, the causes of a cancellation typed, and the

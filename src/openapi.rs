@@ -1,0 +1,1361 @@
+//! The schemas of what an application's HTTP API takes and answers of the
+//! engine, for its OpenAPI document (the `utoipa` feature): a rule, what an
+//! editor saves, a rule as it is now and each version of it, and why one
+//! is refused. Every text, number and list is bounded as the engine checks
+//! it; every union is a `oneOf` of named alternatives a property tells
+//! apart; every type and property is described for a reader who knows
+//! nothing of the crate.
+//!
+//! Each schema is named `Automation…`, so that it does not take the place
+//! of one of the application's.
+
+use crate::engine::check::{
+    DEEPEST, LONGEST_TEXT, MOST_ACTIONS, MOST_FACTS, MOST_LISTED, MOST_TERMS,
+};
+use crate::engine::{
+    Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, Interval,
+    Invalid, InvalidCode, QuietHours, Rule, RuleId, RuleStatus, Saving, Schedule, SharedFact,
+    TimeOfDay, Trigger, Variable, Version,
+};
+use crate::{Aggregation, Formula, Function, Window};
+use std::borrow::Cow;
+use utoipa::openapi::schema::{
+    AdditionalProperties, AnyOfBuilder, ArrayBuilder, Discriminator, KnownFormat, Object,
+    ObjectBuilder, OneOfBuilder, Schema, SchemaFormat, SchemaType, Type,
+};
+use utoipa::openapi::{Ref, RefOr};
+use utoipa::{PartialSchema, ToSchema};
+
+/// The schemas a document holds, by name.
+type Schemas = Vec<(String, RefOr<Schema>)>;
+
+const TRIGGER_EVENT: &str = "AutomationEventTrigger";
+const TRIGGER_SWEEP: &str = "AutomationSweepTrigger";
+const TRIGGER_MANUAL: &str = "AutomationManualTrigger";
+const ACTION_NOTIFY: &str = "AutomationNotifyAction";
+const ACTION_SEND: &str = "AutomationSendAction";
+const ACTION_EXECUTE: &str = "AutomationExecuteAction";
+const ACTION_DOCUMENT: &str = "AutomationDocumentAction";
+const ACTION_ASK: &str = "AutomationAskAction";
+const ACTION_FOLLOW_UP: &str = "AutomationFollowUpAction";
+const ACTION_APPROVAL: &str = "AutomationApprovalAction";
+const TEMPLATE_CONTENT: &str = "AutomationTemplateContent";
+const TEXT_CONTENT: &str = "AutomationTextContent";
+const OPERATION_INPUT: &str = "AutomationOperationInput";
+
+/// A name a fact or a field the AI extracts has.
+const NAME: &str = "^[A-Za-z_][A-Za-z0-9_]*$";
+/// A fact path: names joined by dots.
+const PATH: &str = r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$";
+/// An interval: a whole number and a unit.
+const INTERVAL: &str = "^0*[1-9][0-9]*[smhd]$";
+/// A time of day, to the minute.
+const TIME_OF_DAY: &str = "^([01][0-9]|2[0-3]):[0-5][0-9]$";
+/// A window: hours, days (0 for today) or the same weekday of weeks.
+const WINDOW: &str = "^(0d|[1-9][0-9]{0,5}h|[1-9][0-9]{0,4}d|[1-9][0-9]{0,3}sw)$";
+/// An event type: printable ASCII without spaces.
+const EVENT_TYPE: &str = "^[!-~]{1,255}$";
+/// A JSON pointer: empty, or from `/`.
+const POINTER: &str = "^$|^/";
+
+/// `#/components/schemas/<name>`.
+fn location(name: &str) -> String {
+    format!("#/components/schemas/{name}")
+}
+
+/// A reference to the schema `name`, described where it is used.
+fn to(name: &str, description: &str) -> RefOr<Schema> {
+    let mut reference = Ref::from_schema_name(name);
+    reference.description = description.to_owned();
+    RefOr::Ref(reference)
+}
+
+/// [`to`] `T`'s schema.
+fn of<T: ToSchema>(description: &str) -> RefOr<Schema> {
+    to(&T::name(), description)
+}
+
+/// [`of`], or null.
+fn or_null<T: ToSchema>(description: &str) -> RefOr<Schema> {
+    OneOfBuilder::new()
+        .item(Object::with_type(Type::Null))
+        .item(Ref::from_schema_name(T::name()))
+        .description(Some(description))
+        .into()
+}
+
+/// Text of at least `least` characters and at most the longest.
+fn text(least: usize, description: &str) -> ObjectBuilder {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .min_length((least > 0).then_some(least))
+        .max_length(Some(LONGEST_TEXT))
+        .description(Some(description))
+}
+
+/// `ty`, or null.
+fn nullable(ty: Type) -> SchemaType {
+    SchemaType::Array(vec![ty, Type::Null])
+}
+
+/// [`text`], or null.
+fn text_or_null(least: usize, description: &str) -> ObjectBuilder {
+    text(least, description).schema_type(nullable(Type::String))
+}
+
+/// Text of the form `pattern`.
+fn patterned(pattern: &str, description: &str) -> ObjectBuilder {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .pattern(Some(pattern))
+        .description(Some(description))
+}
+
+/// A list of `items`, from `least` to `most` of them.
+fn list(
+    items: impl Into<RefOr<Schema>>,
+    least: usize,
+    most: usize,
+    description: &str,
+) -> RefOr<Schema> {
+    ArrayBuilder::new()
+        .items(items.into())
+        .min_items((least > 0).then_some(least))
+        .max_items(Some(most))
+        .description(Some(description))
+        .into()
+}
+
+/// A whole number of 1 or more that fits 32 bits unsigned, or null.
+fn most(description: &str) -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(nullable(Type::Integer))
+        .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+        .minimum(Some(1))
+        .maximum(Some(u32::MAX))
+        .description(Some(description))
+        .into()
+}
+
+/// An object of no other properties than those given it.
+fn object(description: &str) -> ObjectBuilder {
+    ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)))
+        .description(Some(description))
+}
+
+/// The property `tag` of an alternative of a union: `value`, and nothing
+/// else.
+fn tag(object: ObjectBuilder, tag: &str, value: &str, description: &str) -> ObjectBuilder {
+    object
+        .property(
+            tag,
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .enum_values(Some([value]))
+                .description(Some(description)),
+        )
+        .required(tag)
+}
+
+/// A union of `alternatives`, each named and told apart by its `property`.
+fn union(property: &str, alternatives: &[(&str, &str)], description: &str) -> RefOr<Schema> {
+    let mut one_of = OneOfBuilder::new().description(Some(description));
+    for (_, name) in alternatives {
+        one_of = one_of.item(Ref::from_schema_name(*name));
+    }
+    one_of
+        .discriminator(Some(Discriminator::with_mapping(
+            property,
+            alternatives
+                .iter()
+                .map(|(value, name)| (*value, location(name))),
+        )))
+        .into()
+}
+
+/// Adds the schema `name` to `schemas`, and then those it names, once.
+fn add(schemas: &mut Schemas, name: &str, schema: fn() -> RefOr<Schema>, names: fn(&mut Schemas)) {
+    if schemas.iter().any(|(n, _)| n == name) {
+        return;
+    }
+    schemas.push((name.to_owned(), schema()));
+    names(schemas);
+}
+
+/// [`add`] `T`'s schema.
+fn add_type<T: ToSchema>(schemas: &mut Schemas) {
+    add(schemas, &T::name(), T::schema, T::schemas);
+}
+
+/// `ToSchema` of `$ty` as the schema `$name`, made by `$schema`, naming
+/// what `$names` adds.
+macro_rules! component {
+    ($ty:ty, $name:literal, $schema:expr, $names:expr) => {
+        impl PartialSchema for $ty {
+            fn schema() -> RefOr<Schema> {
+                $schema()
+            }
+        }
+
+        impl ToSchema for $ty {
+            fn name() -> Cow<'static, str> {
+                Cow::Borrowed($name)
+            }
+
+            fn schemas(schemas: &mut Schemas) {
+                $names(schemas)
+            }
+        }
+    };
+}
+
+fn none(_: &mut Schemas) {}
+
+component!(
+    Definition,
+    "AutomationDefinition",
+    definition,
+    |s: &mut Schemas| {
+        add_type::<Trigger>(s);
+        add_type::<CalculatedFact>(s);
+        add_type::<AiCondition>(s);
+        add_type::<Guards>(s);
+        add_type::<Action>(s);
+    }
+);
+
+fn definition() -> RefOr<Schema> {
+    object(
+        "A rule, as data: the subject it is about, what sets it off, the condition a row of the \
+         subject must meet, a question to the AI, the limits on how often it acts, and what it \
+         does for each row it fires for. Each save of a rule is a version of it.",
+    )
+    .property(
+        "subject",
+        text(
+            1,
+            "The subject the rule is about: a table or view of the application's catalogue, by \
+             its name, that has a primary key. Each run is about rows of it.",
+        ),
+    )
+    .required("subject")
+    .property("trigger", of::<Trigger>("What sets the rule off."))
+    .required("trigger")
+    .property(
+        "facts",
+        list(
+            Ref::from_schema_name(CalculatedFact::name()),
+            0,
+            MOST_FACTS,
+            &format!(
+                "The rule's own calculated facts, at most {MOST_FACTS}: each a fact of the \
+                 subject, by its name, for this rule alone. Its condition, its question to the AI \
+                 and its texts name them as any other fact. None when absent."
+            ),
+        ),
+    )
+    .property(
+        "condition",
+        text_or_null(
+            1,
+            "The condition a row must meet for the rule to fire: a CEL expression about a row \
+             of the subject, its fields and facts by their paths (`days_overdue > 0 && \
+             customer.vip`). Every row meets an absent one.",
+        ),
+    )
+    .property(
+        "ask",
+        or_null::<AiCondition>(
+            "A yes-or-no question to the AI, asked only of the rows that meet the condition. \
+             None when absent.",
+        ),
+    )
+    .property(
+        "guards",
+        of::<Guards>("How often the rule may act. Nothing limits it when absent."),
+    )
+    .property(
+        "actions",
+        list(
+            Ref::from_schema_name(Action::name()),
+            1,
+            MOST_ACTIONS,
+            &format!(
+                "What the rule does for each row it fires for, in order, each action a job of \
+                 its own. At least one; at most {MOST_ACTIONS} in the whole rule, those that run \
+                 after another included, nested at most {DEEPEST} deep."
+            ),
+        ),
+    )
+    .required("actions")
+    .property(
+        "time_zone",
+        text(
+            1,
+            "The time zone of the rule's schedule, its quiet hours and the days its facts' \
+             windows count: a zone name the database knows (`America/Mexico_City`) or an ISO \
+             8601 offset (`-06:00`). UTC when absent.",
+        )
+        .default(Some("UTC".into())),
+    )
+    .into()
+}
+
+component!(Trigger, "AutomationTrigger", trigger, |s: &mut Schemas| {
+    add(s, TRIGGER_EVENT, event_trigger, add_type::<EventKey>);
+    add(s, TRIGGER_SWEEP, sweep_trigger, add_type::<Schedule>);
+    add(s, TRIGGER_MANUAL, manual_trigger, none);
+});
+
+fn trigger() -> RefOr<Schema> {
+    union(
+        "on",
+        &[
+            ("event", TRIGGER_EVENT),
+            ("sweep", TRIGGER_SWEEP),
+            ("manual", TRIGGER_MANUAL),
+        ],
+        "What sets a rule off, as `on` says: an event, a schedule, or nothing but a request. \
+         Any rule also runs when it is asked to.",
+    )
+}
+
+const ON: &str = "What sets the rule off.";
+
+fn event_trigger() -> RefOr<Schema> {
+    tag(
+        object(
+            "An event of one of the types listed, about the rows of the subject its key names: \
+             the rule runs for each such event once, however often it is delivered.",
+        ),
+        "on",
+        "event",
+        ON,
+    )
+    .property(
+        "types",
+        list(
+            patterned(
+                EVENT_TYPE,
+                "An event type, its CloudEvents `type` (`order.placed.v1`): printable ASCII \
+                 without spaces, of 255 bytes at most.",
+            ),
+            1,
+            MOST_LISTED,
+            &format!("The event types it listens to: at least one, at most {MOST_LISTED}."),
+        ),
+    )
+    .required("types")
+    .property(
+        "key",
+        of::<EventKey>(
+            "Where the event names the rows it is about. The event's subject when absent.",
+        ),
+    )
+    .into()
+}
+
+fn sweep_trigger() -> RefOr<Schema> {
+    tag(
+        object(
+            "A sweep of every row of the subject on a schedule, which fires for a row when the \
+             condition becomes true of it: once each time it does, not at every sweep it stays \
+             true.",
+        ),
+        "on",
+        "sweep",
+        ON,
+    )
+    .property("schedule", of::<Schedule>("When it sweeps."))
+    .required("schedule")
+    .into()
+}
+
+fn manual_trigger() -> RefOr<Schema> {
+    tag(
+        object("Nothing but a request: the rule runs only when it is asked to."),
+        "on",
+        "manual",
+        ON,
+    )
+    .into()
+}
+
+component!(EventKey, "AutomationEventKey", event_key, none);
+
+fn event_key() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(SchemaType::Array(vec![Type::String, Type::Object]))
+        .description(Some(
+            "Where an event names the rows of the subject it is about, each by a value of the \
+             subject's primary key, which has one column: the text `subject`, the event's \
+             CloudEvents `subject`; or an object whose `body` is a JSON pointer into the event's \
+             data (`/order_id`, `/ids`), at which is a string or a number, or a list of them.",
+        ))
+        .pattern(Some("^subject$"))
+        .property(
+            "body",
+            patterned(
+                POINTER,
+                "A JSON pointer into the event's data: empty for the whole of it, or from `/`.",
+            )
+            .max_length(Some(LONGEST_TEXT)),
+        )
+        .required("body")
+        .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)))
+        .into()
+}
+
+component!(Schedule, "AutomationSchedule", schedule, none);
+
+fn schedule() -> RefOr<Schema> {
+    let most = Schedule::MOST_TIMES;
+    patterned(
+        &format!("^(every [0-9]+[smhd]|daily( ([01][0-9]|2[0-3]):[0-5][0-9]){{1,{most}}})$"),
+        &format!(
+            "When a sweep runs: `every` and an interval of one minute to 10 years, counted from \
+             midnight UTC of 1 January 1970 whatever the rule's time zone (`every 15m`); or \
+             `daily` and from 1 to {most} different times of day, in the rule's time zone \
+             (`daily 09:00 18:30`)."
+        ),
+    )
+    .into()
+}
+
+component!(Interval, "AutomationInterval", interval, none);
+
+fn interval() -> RefOr<Schema> {
+    patterned(
+        INTERVAL,
+        "A length of time: a whole number and a unit, s, m, h or d (`90s`, `15m`, `24h`, `7d`), \
+         from 1 second to 10 years. A day is 24 hours.",
+    )
+    .into()
+}
+
+component!(TimeOfDay, "AutomationTimeOfDay", time_of_day, none);
+
+fn time_of_day() -> RefOr<Schema> {
+    patterned(
+        TIME_OF_DAY,
+        "A time of day, to the minute, from `00:00` to `23:59`.",
+    )
+    .into()
+}
+
+component!(Guards, "AutomationGuards", guards, |s: &mut Schemas| {
+    add_type::<Interval>(s);
+    add_type::<QuietHours>(s);
+});
+
+fn guards() -> RefOr<Schema> {
+    object("How often a rule may act. Each limit is absent when it does not apply.")
+        .property(
+            "cooldown",
+            or_null::<Interval>(
+                "How long after the rule fired for a row it does not fire for that row again, \
+                 whatever sets it off.",
+            ),
+        )
+        .property(
+            "max_per_hour",
+            most("How many times the rule fires in the last hour, at most, over every row."),
+        )
+        .property(
+            "max_per_run",
+            most(
+                "How many rows one run fires for, at most: a sweep that finds more stops there, \
+                 and the rest fire at the next one.",
+            ),
+        )
+        .property(
+            "quiet_hours",
+            or_null::<QuietHours>(
+                "When a message the rule sends waits rather than goes: it goes once they are \
+                 over.",
+            ),
+        )
+        .into()
+}
+
+component!(
+    QuietHours,
+    "AutomationQuietHours",
+    quiet_hours,
+    |s: &mut Schemas| {
+        add_type::<TimeOfDay>(s);
+    }
+);
+
+fn quiet_hours() -> RefOr<Schema> {
+    object(
+        "The hours from `from` to `to` of each day, in the rule's time zone: across midnight \
+         when `to` is earlier (`21:00` to `08:00`). They end at another time than they start.",
+    )
+    .property("from", of::<TimeOfDay>("When they start."))
+    .required("from")
+    .property("to", of::<TimeOfDay>("When they end."))
+    .required("to")
+    .into()
+}
+
+component!(AiCondition, "AutomationAiCondition", ai_condition, none);
+
+fn ai_condition() -> RefOr<Schema> {
+    object(
+        "A yes-or-no question to the AI about a row that meets the rule's condition, and the \
+         least confidence of a yes for the rule to fire.",
+    )
+    .property(
+        "question",
+        text(
+            1,
+            "The question, in plain words. `{{path}}` puts in it a fact of those the AI is told, \
+             and of no other.",
+        ),
+    )
+    .required("question")
+    .property(
+        "facts",
+        list(
+            patterned(
+                PATH,
+                "A fact of the subject, by its path (`customer.name`).",
+            ),
+            0,
+            MOST_LISTED,
+            &format!(
+                "The facts the AI is told, by their paths, at most {MOST_LISTED}: only these \
+                 leave the database. None when absent."
+            ),
+        ),
+    )
+    .property(
+        "fields",
+        list(
+            patterned(
+                NAME,
+                "A field's name: an ASCII letter or `_`, then letters, digits and `_`.",
+            ),
+            0,
+            MOST_LISTED,
+            &format!(
+                "What the AI extracts when it answers yes (`date`, `amount`), each named once, at \
+                 most {MOST_LISTED}: the actions say each as `{{{{ai.<name>}}}}`. None when \
+                 absent."
+            ),
+        ),
+    )
+    .property(
+        "threshold",
+        ObjectBuilder::new()
+            .schema_type(Type::Number)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Double)))
+            .minimum(Some(0.0))
+            .maximum(Some(1.0))
+            .description(Some(
+                "The least confidence, from 0 to 1, of a yes that fires.",
+            )),
+    )
+    .required("threshold")
+    .into()
+}
+
+component!(Action, "AutomationAction", action, |s: &mut Schemas| {
+    add(s, ACTION_NOTIFY, notify, none);
+    add(s, ACTION_SEND, send, |s| {
+        add_type::<Channel>(s);
+        add_type::<Content>(s);
+    });
+    add(s, ACTION_EXECUTE, execute, |s| {
+        add(s, OPERATION_INPUT, operation_input, none);
+    });
+    add(s, ACTION_DOCUMENT, document, none);
+    add(s, ACTION_ASK, ask, none);
+    add(s, ACTION_FOLLOW_UP, follow_up, add_type::<Interval>);
+    add(s, ACTION_APPROVAL, approval, add_type::<Interval>);
+});
+
+fn action() -> RefOr<Schema> {
+    union(
+        "do",
+        &[
+            ("notify", ACTION_NOTIFY),
+            ("send", ACTION_SEND),
+            ("execute", ACTION_EXECUTE),
+            ("document", ACTION_DOCUMENT),
+            ("ask", ACTION_ASK),
+            ("follow_up", ACTION_FOLLOW_UP),
+            ("approval", ACTION_APPROVAL),
+        ],
+        "What a rule does for a row it fires for, as `do` says. Each action is a durable job: \
+         retried when it fails for a while, set aside when it fails for good, and never run \
+         twice for one firing. A text may hold `{{path}}`, a fact of the row as it was when the \
+         rule fired; `{{ai.<field>}}`, what the AI extracted; and, in what runs after an action, \
+         what it gave.",
+    )
+}
+
+const DO: &str = "What the action does.";
+
+/// An action of `kind`, described as `description`.
+fn doing(kind: &str, description: &str) -> ObjectBuilder {
+    tag(object(description), "do", kind, DO)
+}
+
+/// What runs after an action: `least` of them at least.
+fn then(least: usize, description: &str) -> RefOr<Schema> {
+    list(
+        Ref::from_schema_name(Action::name()),
+        least,
+        MOST_ACTIONS,
+        &format!(
+            "{description} Each is an action as any other; the rule has {MOST_ACTIONS} at most \
+             in all, nested at most {DEEPEST} deep."
+        ),
+    )
+}
+
+fn notify() -> RefOr<Schema> {
+    doing(
+        "notify",
+        "A notice to people of the application, which the application delivers.",
+    )
+    .property(
+        "audience",
+        text(
+            1,
+            "Who: a name the application knows (a role, a group, a person).",
+        ),
+    )
+    .required("audience")
+    .property("title", text(1, "Its title."))
+    .required("title")
+    .property("body", text(1, "Its text."))
+    .required("body")
+    .into()
+}
+
+fn send() -> RefOr<Schema> {
+    doing(
+        "send",
+        "A message to someone outside the application, through the channel the rule's owner \
+         has set.",
+    )
+    .property("channel", of::<Channel>("The channel it goes by."))
+    .required("channel")
+    .property(
+        "to",
+        text(
+            1,
+            "The recipient: an email address, a phone number in E.164, or a chat channel.",
+        ),
+    )
+    .required("to")
+    .property("content", of::<Content>("What it says."))
+    .required("content")
+    .into()
+}
+
+fn execute() -> RefOr<Schema> {
+    doing(
+        "execute",
+        "An operation of the application: a write it makes, by its name, with an input.",
+    )
+    .property(
+        "operation",
+        text(1, "The operation, by the name the application knows it."),
+    )
+    .required("operation")
+    .property(
+        "input",
+        to(
+            OPERATION_INPUT,
+            "Its input, as the operation takes it: every text in it may hold `{{…}}`.",
+        ),
+    )
+    .required("input")
+    .into()
+}
+
+fn operation_input() -> RefOr<Schema> {
+    let input = || Ref::from_schema_name(OPERATION_INPUT);
+    AnyOfBuilder::new()
+        .description(Some(format!(
+            "The input of an operation of the application, as the operation takes it: JSON, \
+             whose texts may hold `{{{{…}}}}`, each text of at most {LONGEST_TEXT} characters \
+             and each list or object of at most {MOST_LISTED} items. The application checks it \
+             against the operation; one that publishes its operations' inputs puts their schema \
+             in place of this one."
+        )))
+        .item(
+            ObjectBuilder::new()
+                .schema_type(Type::Object)
+                .max_properties(Some(MOST_LISTED))
+                .additional_properties(Some(input()))
+                .description(Some("An object, its values inputs.")),
+        )
+        .item(
+            ArrayBuilder::new()
+                .items(input())
+                .max_items(Some(MOST_LISTED))
+                .description(Some("A list of inputs.")),
+        )
+        .item(text(0, "A text."))
+        .item(
+            ObjectBuilder::new()
+                .schema_type(Type::Number)
+                .minimum(Some(f64::MIN))
+                .maximum(Some(f64::MAX))
+                .description(Some("A number.")),
+        )
+        .item(
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .description(Some("True or false.")),
+        )
+        .item(
+            ObjectBuilder::new()
+                .schema_type(Type::Null)
+                .description(Some("Nothing.")),
+        )
+        .into()
+}
+
+fn document() -> RefOr<Schema> {
+    doing(
+        "document",
+        "A document the application generates. What runs after it may say \
+         `{{document.name}}` and `{{document.url}}`.",
+    )
+    .property(
+        "kind",
+        text(1, "Which document, by the name the application knows it."),
+    )
+    .required("kind")
+    .property(
+        "then",
+        then(0, "What runs once it is generated. None when absent."),
+    )
+    .into()
+}
+
+fn ask() -> RefOr<Schema> {
+    doing(
+        "ask",
+        "A question to the AI, telling it facts of the row. What runs after it may say its \
+         answer, `{{ai.answer}}`.",
+    )
+    .property(
+        "question",
+        text(
+            1,
+            "The question. `{{path}}` puts in it a fact of those the AI is told, and of no \
+             other.",
+        ),
+    )
+    .required("question")
+    .property(
+        "facts",
+        list(
+            patterned(
+                PATH,
+                "A fact of the subject, by its path (`customer.name`).",
+            ),
+            0,
+            MOST_LISTED,
+            &format!(
+                "The facts the AI is told, by their paths, at most {MOST_LISTED}. None when \
+                 absent."
+            ),
+        ),
+    )
+    .property(
+        "then",
+        then(0, "What runs with the answer. None when absent."),
+    )
+    .into()
+}
+
+fn follow_up() -> RefOr<Schema> {
+    doing(
+        "follow_up",
+        "A look again, a while after the rule fired: what runs after it runs if a condition \
+         still holds of the row, read anew.",
+    )
+    .property("after", of::<Interval>("How long it waits."))
+    .required("after")
+    .property(
+        "recheck",
+        text_or_null(
+            1,
+            "The condition checked again, a CEL expression about a row of the subject; the \
+             rule's own when absent.",
+        ),
+    )
+    .property(
+        "then",
+        then(1, "What runs if it holds: at least one action."),
+    )
+    .required("then")
+    .into()
+}
+
+fn approval() -> RefOr<Schema> {
+    doing(
+        "approval",
+        "A request for a person's approval, noticed to an audience: what runs after it runs \
+         once someone approves. Unanswered, it expires.",
+    )
+    .property(
+        "audience",
+        text(1, "Who may approve: a name the application knows."),
+    )
+    .required("audience")
+    .property("title", text(1, "The request's title."))
+    .required("title")
+    .property("message", text(1, "What they are asked."))
+    .required("message")
+    .property(
+        "expires",
+        of::<Interval>("How long it waits for an answer."),
+    )
+    .required("expires")
+    .property(
+        "then",
+        then(1, "What runs once approved: at least one action."),
+    )
+    .required("then")
+    .into()
+}
+
+component!(Channel, "AutomationChannel", channel, none);
+
+fn channel() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(["email", "whatsapp", "chat"]))
+        .description(Some(
+            "The channel a message goes by: email, WhatsApp or a chat.",
+        ))
+        .into()
+}
+
+component!(Content, "AutomationContent", content, |s: &mut Schemas| {
+    add(s, TEMPLATE_CONTENT, template_content, |s| {
+        add_type::<Variable>(s)
+    });
+    add(s, TEXT_CONTENT, text_content, none);
+});
+
+fn content() -> RefOr<Schema> {
+    object(
+        "What a message says: an object of exactly one of its properties, `template` or \
+         `text`.",
+    )
+    .property(
+        "template",
+        to(
+            TEMPLATE_CONTENT,
+            "A template the provider of the channel holds.",
+        ),
+    )
+    .property("text", to(TEXT_CONTENT, "Text written in the rule."))
+    .min_properties(Some(1))
+    .max_properties(Some(1))
+    .into()
+}
+
+fn template_content() -> RefOr<Schema> {
+    object("A template the provider of a channel holds, with the values of its variables.")
+        .property("name", text(1, "The template's name."))
+        .required("name")
+        .property(
+            "language",
+            text_or_null(
+                0,
+                "Its language (`es_MX`), when the provider asks for one. None when absent.",
+            ),
+        )
+        .property(
+            "variables",
+            list(
+                Ref::from_schema_name(Variable::name()),
+                0,
+                MOST_LISTED,
+                &format!(
+                    "Each variable it uses and its value, at most {MOST_LISTED}. None when absent."
+                ),
+            ),
+        )
+        .into()
+}
+
+fn text_content() -> RefOr<Schema> {
+    object("Text written in the rule.")
+        .property(
+            "subject",
+            text_or_null(1, "The subject, for an email. None when absent."),
+        )
+        .property("text", text(1, "The text."))
+        .required("text")
+        .into()
+}
+
+component!(Variable, "AutomationVariable", variable, none);
+
+fn variable() -> RefOr<Schema> {
+    object("A template's variable, and its value.")
+        .property(
+            "name",
+            text(
+                1,
+                "The variable, as the template names it (`1`, `name`): no other variable of the \
+                 template has it.",
+            ),
+        )
+        .required("name")
+        .property("value", text(1, "Its value."))
+        .required("value")
+        .into()
+}
+
+component!(
+    CalculatedFact,
+    "AutomationCalculatedFact",
+    calculated_fact,
+    |s: &mut Schemas| {
+        add_type::<Formula>(s);
+    }
+);
+
+/// A calculated fact's name.
+fn fact_name() -> ObjectBuilder {
+    patterned(
+        NAME,
+        "Its name, beside the subject's fields: an ASCII letter or `_`, then letters, digits \
+         and `_`; no word CEL reserves (`in`, `null`…) nor `now`; and no field, relation or \
+         other fact of the subject has it.",
+    )
+}
+
+fn calculated_fact() -> RefOr<Schema> {
+    object(
+        "A calculated fact of a rule's own: a name on the rule's subject, the value of a \
+         formula for each of its rows.",
+    )
+    .property("name", fact_name())
+    .required("name")
+    .property("formula", of::<Formula>("What it is."))
+    .required("formula")
+    .into()
+}
+
+component!(Formula, "AutomationFormula", formula, |s: &mut Schemas| {
+    add_type::<Aggregation>(s);
+});
+
+/// Two formulas, an operator's operands.
+fn operands(description: &str) -> RefOr<Schema> {
+    ArrayBuilder::new()
+        .items(Ref::from_schema_name(Formula::name()))
+        .min_items(Some(2))
+        .max_items(Some(2))
+        .description(Some(description))
+        .into()
+}
+
+fn formula() -> RefOr<Schema> {
+    object(&format!(
+        "A calculated fact's formula: an aggregation, a number, or arithmetic between two \
+         formulas, as an object of exactly one of its properties. A formula is {MOST_TERMS} \
+         aggregations and numbers at most; a division by zero has no value."
+    ))
+    .property("aggregate", of::<Aggregation>("An aggregation's value."))
+    .property(
+        "number",
+        ObjectBuilder::new()
+            .schema_type(Type::Number)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Double)))
+            .minimum(Some(f64::MIN))
+            .maximum(Some(f64::MAX))
+            .description(Some("A number.")),
+    )
+    .property("add", operands("The sum of the two."))
+    .property("subtract", operands("The first less the second."))
+    .property("multiply", operands("The product of the two."))
+    .property(
+        "divide",
+        operands("The first divided by the second; no value when the second is zero."),
+    )
+    .min_properties(Some(1))
+    .max_properties(Some(1))
+    .into()
+}
+
+component!(
+    Aggregation,
+    "AutomationAggregation",
+    aggregation,
+    |s: &mut Schemas| {
+        add_type::<Function>(s);
+        add_type::<Window>(s);
+    }
+);
+
+fn aggregation() -> RefOr<Schema> {
+    object(
+        "An aggregation over a list related to the subject: a function of the rows the list \
+         reaches from a row of the subject, of a field of theirs, of the rows a filter keeps, \
+         within a window of their time.",
+    )
+    .property("function", of::<Function>("What it makes of the rows."))
+    .required("function")
+    .property(
+        "list",
+        patterned(
+            PATH,
+            "The relations, from the subject, to the rows it aggregates, joined by dots \
+             (`orders_by_customer`): one of them leads to many rows.",
+        )
+        .max_length(Some(LONGEST_TEXT)),
+    )
+    .required("list")
+    .property(
+        "field",
+        patterned(
+            PATH,
+            "The path, from a row of the list, of what it aggregates. A count takes none; \
+             every other function takes one.",
+        )
+        .schema_type(nullable(Type::String))
+        .max_length(Some(LONGEST_TEXT)),
+    )
+    .property(
+        "filter",
+        text_or_null(
+            1,
+            "A CEL condition about a row of the list, which the rows it keeps meet. Every row \
+             when absent.",
+        ),
+    )
+    .property(
+        "window",
+        or_null::<Window>("How far back it looks, by the time of a row. Every row when absent."),
+    )
+    .property(
+        "time",
+        patterned(
+            PATH,
+            "The path, from a row of the list, of its timestamp or date: what a window and \
+             `last` go by, and what they need.",
+        )
+        .schema_type(nullable(Type::String))
+        .max_length(Some(LONGEST_TEXT)),
+    )
+    .into()
+}
+
+component!(Function, "AutomationAggregateFunction", function, none);
+
+fn function() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(["count", "sum", "avg", "min", "max", "last"]))
+        .description(Some(
+            "What an aggregation makes of its rows: `count`, how many; `sum` or `avg` of a \
+             numeric field; `min` or `max` of a field; `last`, the field of the latest row by \
+             its time. A count, and the sum of no rows, is 0; every other function of no rows \
+             has no value.",
+        ))
+        .into()
+}
+
+component!(Window, "AutomationWindow", window, none);
+
+fn window() -> RefOr<Schema> {
+    patterned(
+        WINDOW,
+        "How far back an aggregation looks from the moment it is read: `<n>h`, the last n \
+         hours, up to 876000; `<n>d`, the last n calendar days and today so far, in the rule's \
+         time zone, up to 36500 (`0d` is today); or `<n>sw`, the same weekday as today in each \
+         of the last n weeks, up to 5200.",
+    )
+    .into()
+}
+
+component!(Saving, "AutomationSaving", saving, |s: &mut Schemas| {
+    add_type::<Definition>(s);
+    add_type::<SharedFact>(s);
+});
+
+fn saving() -> RefOr<Schema> {
+    object(
+        "What an editor saves: a rule, and the shared facts it creates or changes on the way. \
+         It is checked whole, and saved whole or not at all.",
+    )
+    .property("definition", of::<Definition>("The rule."))
+    .required("definition")
+    .property(
+        "create",
+        list(
+            Ref::from_schema_name(SharedFact::name()),
+            0,
+            MOST_LISTED,
+            &format!(
+                "The shared facts it creates, at most {MOST_LISTED}: no shared fact of the \
+                 owner's has the name of one. None when absent."
+            ),
+        ),
+    )
+    .property(
+        "update",
+        list(
+            Ref::from_schema_name(SharedFact::name()),
+            0,
+            MOST_LISTED,
+            &format!(
+                "The shared facts it changes, each by its name, at most {MOST_LISTED}: what it \
+                 is from now on, for every rule that names it. None when absent."
+            ),
+        ),
+    )
+    .into()
+}
+
+component!(
+    SharedFact,
+    "AutomationSharedFact",
+    shared_fact,
+    |s: &mut Schemas| {
+        add_type::<Formula>(s);
+    }
+);
+
+fn shared_fact() -> RefOr<Schema> {
+    object(
+        "A calculated fact an owner shares among its rules: a name on a subject, the value of \
+         a formula for each of its rows, which any rule of the owner names as it names a field.",
+    )
+    .property(
+        "subject",
+        text(1, "The subject it is a fact of, by its name."),
+    )
+    .required("subject")
+    .property(
+        "name",
+        patterned(
+            NAME,
+            "Its name: an ASCII letter or `_`, then letters, digits and `_`, and no word CEL \
+             reserves nor `now`. No other shared fact of the owner, and no field, relation or \
+             fact of its subject, has it.",
+        ),
+    )
+    .required("name")
+    .property("formula", of::<Formula>("What it is."))
+    .required("formula")
+    .property(
+        "description",
+        text_or_null(0, "What it means, in words, for a person who picks it."),
+    )
+    .property(
+        "rules",
+        ObjectBuilder::new()
+            .schema_type(nullable(Type::Integer))
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+            .minimum(Some(0))
+            .maximum(Some(u32::MAX))
+            .description(Some(
+                "How many of the owner's rules name it, as an editor says before it is \
+                 changed. Saving ignores it.",
+            )),
+    )
+    .into()
+}
+
+component!(RuleId, "AutomationRuleId", rule_id, none);
+
+fn rule_id() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+        .minimum(Some(1))
+        .maximum(Some(i64::MAX))
+        .description(Some("A rule's id."))
+        .into()
+}
+
+component!(RuleStatus, "AutomationRuleStatus", rule_status, none);
+
+fn rule_status() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(["live", "archived"]))
+        .description(Some(
+            "Which of an owner's rules: `live`, those not archived, active or not; or \
+             `archived`.",
+        ))
+        .into()
+}
+
+/// A moment, in RFC 3339.
+fn moment(or_none: bool, description: &str) -> ObjectBuilder {
+    let ty = if or_none {
+        nullable(Type::String)
+    } else {
+        SchemaType::Type(Type::String)
+    };
+    ObjectBuilder::new()
+        .schema_type(ty)
+        .format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)))
+        .description(Some(description))
+}
+
+/// A version's number, from 1.
+fn version_number(description: &str) -> ObjectBuilder {
+    ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int32)))
+        .minimum(Some(1))
+        .maximum(Some(i32::MAX))
+        .description(Some(description))
+}
+
+component!(Rule, "AutomationRule", rule, |s: &mut Schemas| {
+    add_type::<RuleId>(s);
+    add_type::<Definition>(s);
+});
+
+fn rule() -> RefOr<Schema> {
+    object("A rule as it is now: its current version, and its switches.")
+        .property("id", of::<RuleId>("Its id."))
+        .required("id")
+        .property(
+            "owner",
+            text(
+                0,
+                "Whose it is, as the application names them: a tenant, an account. No two \
+                 rules of an owner that are not archived have one name.",
+            ),
+        )
+        .required("owner")
+        .property("name", text(1, "Its name."))
+        .required("name")
+        .property("version", version_number("Its current version, from 1."))
+        .required("version")
+        .property(
+            "definition",
+            of::<Definition>("What its current version says."),
+        )
+        .required("definition")
+        .property(
+            "active",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .description(Some("Whether what sets it off runs it.")),
+        )
+        .required("active")
+        .property(
+            "halted",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .description(Some(
+                "Whether its kill switch is on: nothing fires, and none of its jobs runs, until \
+                 it is off.",
+            )),
+        )
+        .required("halted")
+        .property("created_at", moment(false, "When it was created."))
+        .required("created_at")
+        .property(
+            "archived_at",
+            moment(
+                true,
+                "When it was archived; null for a rule that is not. An archived rule is \
+                 inactive, and nothing runs it until it is restored and activated again.",
+            ),
+        )
+        .required("archived_at")
+        .property(
+            "archived_by",
+            text_or_null(0, "Who archived it, if the application said."),
+        )
+        .required("archived_by")
+        .into()
+}
+
+component!(Version, "AutomationVersion", version, |s: &mut Schemas| {
+    add_type::<RuleId>(s);
+    add_type::<Definition>(s);
+});
+
+fn version() -> RefOr<Schema> {
+    object("One version of a rule, as it was saved.")
+        .property("rule", of::<RuleId>("The rule."))
+        .required("rule")
+        .property("version", version_number("The version, from 1."))
+        .required("version")
+        .property("definition", of::<Definition>("What it says."))
+        .required("definition")
+        .property(
+            "created_by",
+            text_or_null(0, "Who saved it, if the application said."),
+        )
+        .required("created_by")
+        .property("created_at", moment(false, "When it was saved."))
+        .required("created_at")
+        .into()
+}
+
+component!(Invalid, "AutomationInvalid", invalid, |s: &mut Schemas| {
+    add_type::<InvalidCode>(s);
+});
+
+fn invalid() -> RefOr<Schema> {
+    object(
+        "Why a rule cannot be saved: the part of it, what is wrong there as a code, and the \
+         same in English.",
+    )
+    .property(
+        "part",
+        text(
+            0,
+            "Where, as a path into what was sent: `condition`, `actions[0].then[1].to`, \
+             `definition.condition` of what an editor saves. Empty for the whole.",
+        ),
+    )
+    .required("part")
+    .property(
+        "code",
+        of::<InvalidCode>("What is wrong, as a code to word in any language."),
+    )
+    .required("code")
+    .property("reason", text(1, "What is wrong, in English."))
+    .required("reason")
+    .into()
+}
+
+component!(InvalidCode, "AutomationInvalidCode", invalid_code, none);
+
+fn invalid_code() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(
+            InvalidCode::ALL
+                .iter()
+                .map(|c| serde_json::to_value(c).unwrap_or_default()),
+        ))
+        .description(Some(
+            "What is wrong with a part of a rule, as a code that stays the same whatever the \
+             reason says: `unknown_key`, `missing_key`, `unknown_variant`, `two_variants` and \
+             `malformed` for JSON that does not read as a rule; `empty`, `too_long` and \
+             `too_many` for a text or a list out of its bounds; and the rest for a rule that \
+             reads and does not check, each named for what is wrong.",
+        ))
+        .into()
+}
+
+#[cfg(test)]
+mod tests;

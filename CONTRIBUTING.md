@@ -39,6 +39,10 @@ The unit tests (`src/`) build catalogues by hand and need no database: the
 relation names, the fact paths, the linter's findings, the checking of
 conditions and formulas, what of a condition is computed in the database,
 and the statements a query writes are tested there.
+With the `utoipa` feature, `src/openapi/tests.rs` holds the schemas to the
+contract an API owes a stranger, and to what the engine reads: a rule with
+every part validates, what it refuses does not, and each pattern takes what
+it parses; no database either.
 The README's Rust blocks are doctests (`ReadmeDoctests` in `src/lib.rs`),
 so an example that no longer compiles fails the suite.
 
@@ -94,6 +98,8 @@ no network; it needs [lychee](https://lychee.cli.rs).
   no token left behind by a checkout, no expression injected into a script.
 - **test** — the suite, against PostgreSQL 14 and 18 with a NATS server,
   and against PostgreSQL with TimescaleDB, the run log a hypertable.
+- **no-features** — clippy and the unit tests with no feature on, so
+  that what `utoipa` or `jetstream` adds is never what the rest needs.
 - **public-api** — the API against `public-api/`.
 - **msrv** — the crate builds on Rust 1.88.
 - **links** — every link into the repository resolves.

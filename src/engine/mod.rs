@@ -48,7 +48,7 @@
 //! ```
 
 mod backtest;
-mod check;
+pub(crate) mod check;
 mod definition;
 mod describe;
 mod hooks;

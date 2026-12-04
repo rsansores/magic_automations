@@ -980,6 +980,14 @@ running and editing one — and restoring a live one with
 the owner (`Engine::lock_owner`), so a create or another restore of the
 same name waits for them.
 
+`Engine::rename_in` renames a rule in the application's transaction, and
+answers it renamed. The name is checked as a create checks it; another live
+rule of the owner's with that name is `Error::NameTaken`, and an archived
+rule is `Error::Archived`, restored first. A rename saves no version and
+cancels nothing: the rule stays active, and what waits of it still waits.
+It holds the owner too, so a create of the same name waits for it, or it
+for the create.
+
 A shared fact a rule names may be archived while the rule is: restoring
 the rule restores the archived shared facts it names, in the same
 transaction. `Engine::restore_in` answers the rule restored, and its
@@ -1074,8 +1082,11 @@ With `History::table_at`, rows are read as they were at each moment.
 ### A front end
 
 What a front end reads is serialized as JSON: `Rule`, `Version`,
-`LogEntry`, `Backtest`, `Drafted` and `Invalid` (`{"part", "reason"}`, the part as a
-path into the rule's JSON), each moment in RFC 3339 and each row's key as
+`LogEntry`, `Backtest`, `Drafted` and `Invalid` (`{"part", "code",
+"reason"}`: the part as a path into the rule's JSON, what is wrong there as
+an `InvalidCode` — `unknown_fact`, `too_long`, `no_action`… — that stays
+the same whatever the English `reason` says, for a front end to word in its
+language), each moment in RFC 3339 and each row's key as
 the JSON of its values; a `Definition` is read and written as it is
 stored, and `Definition::from_json` reads what an editor sends: a key no
 rule has, or anything else that does not read, is an `Invalid` at its part.
@@ -1084,6 +1095,43 @@ refusals name a part of it (`definition.condition`, `create[0].name`). `Facts::l
 it and its relations, for an editor's pickers.
 [`magic_automations_vue`](vue/README.md) is the editor over them, released
 with the crate at its version; its types are generated from these.
+
+A rule saved holds no text longer than 10 000 characters and no list —
+event types, the facts the AI is told, an operation's input — of more than
+64 items, besides the bounds of each part (16 calculated facts, 64 actions
+nested 4 deep): a refusal says `too_long` or `too_many` at the part.
+
+### An OpenAPI document
+
+With the `utoipa` feature, `Definition`, `Saving`, `Rule`, `Version`,
+`Invalid`, `RuleId`, `RuleStatus` and every type a rule holds implement
+`utoipa::ToSchema`, so an API that takes or answers one names it in its own
+types and its document holds them all:
+
+```rust,ignore
+#[derive(utoipa::ToSchema, serde::Deserialize)]
+struct CreateRule {
+    /// The rule's name.
+    name: String,
+    /// The rule, and the shared facts it creates or changes.
+    saving: magic_automations::engine::Saving,
+}
+```
+
+Every schema is named `Automation…` (`AutomationDefinition`,
+`AutomationAction`), so none takes the place of one of the application's,
+and is a contract a stranger can call from: every type and property
+described, every text, number and list bounded as the engine checks it
+(the bounds above, a confidence from 0 to 1, a most per hour from 1, an
+interval, a window, a schedule and a time of day as patterned text), and
+every union a `oneOf` of named alternatives with a discriminator mapping
+each tag to one — a trigger by `on`, an action by `do`, the actions that
+run after another a `$ref` back to `AutomationAction`. A formula and a
+message's content are objects of exactly one property; an event's key the
+text `subject` or an object with a `body`. An operation's input is the
+operation's, any JSON within the bounds (`AutomationOperationInput`): an
+application that publishes its operations' inputs puts their schema in its
+place.
 
 ## Security
 
