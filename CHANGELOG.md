@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.5.0 — 2026-12-04
 
 Views in the catalogue, and relations over keys that carry a tenant named
 after their column. A minor version and not a patch: relation names
