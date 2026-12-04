@@ -716,6 +716,7 @@ fn settle(
         segments(&m.part)
             .is_some_and(|s| s.len() == 1 || value_at(&json, &s[..s.len() - 1]).is_some())
     });
+    missing.sort_by_key(|m| m.kind != MissingKind::Refused);
     let mut seen = Vec::new();
     missing.retain(|m| {
         let new = !seen.contains(&m.part);
@@ -821,6 +822,8 @@ impl Actions<'_> {
                 Ok(action) => read.push(action),
                 Err(why) => {
                     refuse(self.missing, &render(&here), why);
+                    // What was left out of it went with it.
+                    self.left_out.retain(|(l, _)| !l.starts_with(&here));
                     self.left_out.push((list.to_vec(), i));
                 }
             }
@@ -841,10 +844,10 @@ impl Actions<'_> {
     }
 }
 
-/// Each part of `missing` under the item `index` of `list` now names the
-/// list, and each under an item after it the item before: the item was
-/// left out.
-fn shift(missing: &mut [Missing], list: &[Segment], index: usize) {
+/// The item `index` of `list` was left out: each refusal in it now names
+/// the list, each question about it goes, and each part under an item
+/// after it names the item before.
+fn shift(missing: &mut Vec<Missing>, list: &[Segment], index: usize) {
     for m in missing.iter_mut() {
         let Some(mut at) = segments(&m.part) else {
             continue;
@@ -853,7 +856,15 @@ fn shift(missing: &mut [Missing], list: &[Segment], index: usize) {
             continue;
         }
         match at[list.len()] {
-            Segment::Index(j) if j == index => m.part = render(list),
+            Segment::Index(j) if j == index => {
+                // A question about what is gone is no question; why it went
+                // is said at its list.
+                if m.kind == MissingKind::Unresolved {
+                    m.part.clear();
+                } else {
+                    m.part = render(list);
+                }
+            }
             Segment::Index(j) if j > index => {
                 at[list.len()] = Segment::Index(j - 1);
                 m.part = render(&at);
@@ -861,6 +872,7 @@ fn shift(missing: &mut [Missing], list: &[Segment], index: usize) {
             _ => {}
         }
     }
+    missing.retain(|m| !m.part.is_empty());
 }
 
 /// The gaps the AI says the description leaves, as far as each names a
@@ -976,7 +988,7 @@ fn take_out(
     definition: &Definition,
     json: &Value,
     part: &str,
-    missing: &mut [Missing],
+    missing: &mut Vec<Missing>,
 ) -> (String, Definition) {
     let at = segments(part).unwrap_or_default();
     let mut edited = json.clone();
@@ -1589,12 +1601,40 @@ mod tests {
         assert_eq!(
             parts(&missing),
             [
-                ("actions", MissingKind::Unresolved),
+                ("actions", MissingKind::Refused),
                 ("actions[1].audience", MissingKind::Unresolved),
             ]
         );
         assert_eq!(missing[1].detail, "Who?");
         only_gaps_left(&definition, &missing, &vocabulary());
+    }
+
+    #[test]
+    fn what_is_left_out_of_an_action_left_out_moves_nothing_else() {
+        let (definition, missing) = settled(json!({
+            "definition": {
+                "subject": "orders", "trigger": {"on": "manual"},
+                "actions": [
+                    {"do": "follow_up", "after": "4000d", "then": [
+                        {"do": "launch"},
+                        {"do": "notify", "audience": "sales", "title": "x", "body": "y"},
+                    ]},
+                    {"do": "ask", "question": "?", "facts": [], "then": [
+                        {"do": "notify", "audience": "", "title": "x", "body": "y"},
+                    ]},
+                ],
+            },
+            "unresolved": [{"part": "actions[1].then[0].audience", "question": "Who?"}],
+        }));
+        assert_eq!(definition.actions.len(), 1);
+        assert_eq!(
+            parts(&missing),
+            [
+                ("actions", MissingKind::Refused),
+                ("actions[0].then[0].audience", MissingKind::Unresolved),
+            ]
+        );
+        assert_eq!(missing[1].detail, "Who?");
     }
 
     #[test]
