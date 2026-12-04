@@ -241,6 +241,14 @@ describe('the views', () => {
     expect(words).toContain('Archived')
     expect(html.match(/class="ma-restore"/g)).toHaveLength(1)
     expect(words).toContain('Restore')
+    // The host's own state badge leaves the restore action in place.
+    const own = await render(
+      RuleList,
+      { rules, status: 'archived', restorable: true },
+      { state: () => 'Gone' },
+    )
+    expect(own).toContain('Gone')
+    expect(own.match(/class="ma-restore"/g)).toHaveLength(1)
   })
 
   it('say the sentence a rule reads as, its when set apart', async () => {
@@ -273,12 +281,17 @@ describe('the views', () => {
     expect(ai).toContain('It failed: the database went away')
     expect(ai).toContain('Cancelled: the rule was deactivated.')
     expect(ai).toContain('Cancelled: a new version of the rule was saved.')
-    expect(ai).toContain('Cancelled: the rule was archived. (503)')
+    expect(ai).toContain('Cancelled: the rule was archived. It had failed: 503')
     const es = text(
       await render(RunLog, {
         entries: aiLog,
         locale: 'es',
-        messages: { es: { 'log.outcome.cancelled.archived': 'Cancelado: regla archivada' } },
+        messages: {
+          es: {
+            'log.outcome.cancelled.archived': 'Cancelado: regla archivada',
+            'log.outcome.cancelled.detail': '{cause} ({detail})',
+          },
+        },
       }),
     )
     expect(es).toContain('Cancelado: regla archivada (503)')

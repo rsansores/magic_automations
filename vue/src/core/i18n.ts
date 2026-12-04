@@ -376,7 +376,7 @@ const en: MessageTable = {
   'log.outcome.cancelled.new_version': 'Cancelled: a new version of the rule was saved.',
   'log.outcome.cancelled.deactivated': 'Cancelled: the rule was deactivated.',
   'log.outcome.cancelled.archived': 'Cancelled: the rule was archived.',
-  'log.outcome.cancelled.detail': '{cause} ({detail})',
+  'log.outcome.cancelled.detail': '{cause} It had failed: {detail}',
   'log.outcome.asked': 'Waiting for approval until {until}.',
   'log.outcome.approved': 'Approved by {by}.',
   'log.outcome.rejected': 'Rejected by {by}.',

@@ -4,8 +4,8 @@
 
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import type { Catalogue } from '../core/catalogue.js'
-import type { Rule } from '../core/contract/types.js'
-import { ruleRow, searchRules, statusOf, type RuleStatus } from '../core/rules.js'
+import type { Rule, RuleStatus } from '../core/contract/types.js'
+import { ruleRow, searchRules, statusOf } from '../core/rules.js'
 import { sentenceOf } from '../core/sentence.js'
 import { useSpeech, type Speech } from './i18n.js'
 

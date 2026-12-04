@@ -30,21 +30,20 @@ const RULE: &str = "SELECT r.id, r.owner, r.name, r.version, r.active, r.halted,
      v.definition, r.archived_at, r.archived_by FROM magic_automations.rules r \
      JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version";
 
-impl From<RuleRow> for Rule {
-    fn from(row: RuleRow) -> Self {
-        let (id, owner, name, version, active, halted, created_at, definition, archived, by) = row;
-        Rule {
-            id: RuleId(id),
-            owner,
-            name,
-            version,
-            definition: definition.0,
-            active,
-            halted,
-            created_at: created_at.into(),
-            archived_at: archived.map(Into::into),
-            archived_by: by,
-        }
+/// The rule a row says.
+fn rule_of(row: RuleRow) -> Rule {
+    let (id, owner, name, version, active, halted, created_at, definition, archived, by) = row;
+    Rule {
+        id: RuleId(id),
+        owner,
+        name,
+        version,
+        definition: definition.0,
+        active,
+        halted,
+        created_at: created_at.into(),
+        archived_at: archived.map(Into::into),
+        archived_by: by,
     }
 }
 
@@ -66,7 +65,7 @@ where
         .bind(bind)
         .fetch_all(&mut *conn)
         .await?;
-    Ok(rows.into_iter().map(Rule::from).collect())
+    Ok(rows.into_iter().map(rule_of).collect())
 }
 
 /// What a version's row says of its trigger, for the engine to find it.
@@ -270,34 +269,36 @@ impl Engine {
         let owner = owner.ok_or(Error::UnknownRule(rule))?;
         self.lock_owner(&mut *conn, &owner).await?;
         let owned = self.owner_facts(&mut *conn, &owner).await?;
-        if locked(&mut *conn, "r.id = $1", rule.0)
-            .await?
-            .pop()
-            .is_some_and(|r| r.is_archived())
-        {
-            return Err(Error::Archived(rule));
-        }
-        self.edit_with(conn, rule, definition, (shared, &owned), by)
-            .await
-    }
-
-    /// [`Engine::edit_in`], the owner held and its facts read. An archived
-    /// rule is saved anew only when a shared fact it names is renamed.
-    async fn edit_with(
-        &self,
-        conn: &mut PgConnection,
-        rule: RuleId,
-        definition: Definition,
-        owner: (&[SharedFact], &[OwnerFact]),
-        by: Option<&str>,
-    ) -> Result<(), Error> {
-        let now = clamped(self.now());
         let previous = locked(&mut *conn, "r.id = $1", rule.0)
             .await?
             .pop()
             .ok_or(Error::UnknownRule(rule))?;
-        self.checked(&mut *conn, owner, &definition, Some(&previous.definition))
-            .await?;
+        if previous.is_archived() {
+            return Err(Error::Archived(rule));
+        }
+        self.edit_with(conn, &previous, definition, Some((shared, &owned)), by)
+            .await
+    }
+
+    /// Saves `definition` as the next version of `previous`, locked and
+    /// its owner held: checked against its owner's facts when they are
+    /// given — an archived rule, renamed with a shared fact it names, is
+    /// checked once restored and activated instead, as what it names may be
+    /// archived with it.
+    async fn edit_with(
+        &self,
+        conn: &mut PgConnection,
+        previous: &Rule,
+        definition: Definition,
+        owner: Option<(&[SharedFact], &[OwnerFact])>,
+        by: Option<&str>,
+    ) -> Result<(), Error> {
+        let now = clamped(self.now());
+        let rule = previous.id;
+        if let Some(owner) = owner {
+            self.checked(&mut *conn, owner, &definition, Some(&previous.definition))
+                .await?;
+        }
         let version = previous.version + 1;
         insert_version(&mut *conn, rule.0, version, &definition, by, now).await?;
         let next = first_tick(&mut *conn, &definition, self.now()).await?;
@@ -360,8 +361,10 @@ impl Engine {
     /// `shared` are the owner's shared facts before the rename, read once
     /// the transaction holds the owner ([`Engine::lock_owner`]); while it
     /// does, no other save of the owner's comes between, so no rule is left
-    /// out of the rename or saved after it naming the old name. Says the
-    /// rules renamed. Nothing is committed here.
+    /// out of the rename or saved after it naming the old name. An
+    /// archived rule is renamed too, unchecked — what it names may be
+    /// archived with it — unless a fact of its own has the new name: then it
+    /// keeps the old one. Says the rules renamed. Nothing is committed here.
     ///
     /// ```no_run
     /// # use magic_automations::engine::{Engine, Error, SharedFact};
@@ -424,20 +427,24 @@ impl Engine {
                 rule: rule.id,
                 invalid,
             };
-            if let Some(i) = (fact.subject == definition.subject)
+            let own = (fact.subject == definition.subject)
                 .then(|| definition.facts.iter().position(|f| f.name == to))
-                .flatten()
-            {
+                .flatten();
+            // An archived rule whose own fact has the new name keeps the old
+            // one, and does not check once restored, rather than keeping
+            // a live rule's rename from happening.
+            if own.is_some() && rule.is_archived() {
+                continue;
+            }
+            if let Some(i) = own {
                 return Err(blocked(Invalid::new(
                     format!("facts[{i}].name"),
                     format!("a fact of the rule's own is named `{to}`"),
                 )));
             }
             let next = definition.rename_shared(&facts, shared, from, to);
-            match self
-                .edit_with(&mut *conn, rule.id, next, (&after, &owned), by)
-                .await
-            {
+            let check = (!rule.is_archived()).then_some((after.as_slice(), owned.as_slice()));
+            match self.edit_with(&mut *conn, &rule, next, check, by).await {
                 Err(Error::Invalid(invalid)) => return Err(blocked(invalid)),
                 other => other?,
             }
@@ -616,13 +623,24 @@ impl Engine {
                 name: current.name,
             });
         }
-        sqlx::query(
+        // The index decides when the transaction's snapshot predates a
+        // create of the name, as under REPEATABLE READ.
+        let restored = sqlx::query(
             "UPDATE magic_automations.rules SET archived_at = NULL, archived_by = NULL \
              WHERE id = $1",
         )
         .bind(rule.0)
         .execute(&mut *conn)
-        .await?;
+        .await;
+        match restored {
+            Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => {
+                return Err(Error::NameTaken {
+                    owner: current.owner,
+                    name: current.name,
+                });
+            }
+            other => other?,
+        };
         self.rule_in(conn, rule).await
     }
 
@@ -643,12 +661,16 @@ impl Engine {
     }
 
     /// The rule as the transaction `conn` is in reads it.
-    async fn rule_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<Rule, Error> {
+    pub(crate) async fn rule_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+    ) -> Result<Rule, Error> {
         let row: Option<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE r.id = $1"))
             .bind(rule.0)
             .fetch_optional(conn)
             .await?;
-        row.map(Rule::from).ok_or(Error::UnknownRule(rule))
+        row.map(rule_of).ok_or(Error::UnknownRule(rule))
     }
 
     /// Turns the rule's kill switch on: nothing fires, and none of its jobs
@@ -736,7 +758,7 @@ impl Engine {
             .bind(owner)
             .fetch_all(self.pool())
             .await?;
-        Ok(rows.into_iter().map(Rule::from).collect())
+        Ok(rows.into_iter().map(rule_of).collect())
     }
 
     /// Every version of the rule, the first first.
@@ -780,7 +802,7 @@ impl Engine {
         .bind(ty)
         .fetch_all(self.pool())
         .await?;
-        Ok(rows.into_iter().map(Rule::from).collect())
+        Ok(rows.into_iter().map(rule_of).collect())
     }
 }
 

@@ -182,6 +182,7 @@ impl Rule {
 
 /// Which of an owner's rules [`Engine::rules`] reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum RuleStatus {

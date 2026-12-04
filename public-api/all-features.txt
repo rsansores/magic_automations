@@ -1213,9 +1213,6 @@ impl core::clone::Clone for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::eq(&self, &Self) -> bool
-impl core::convert::TryFrom<(i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<serde_json::value::Value>)> for magic_automations::engine::LogEntry
-pub type magic_automations::engine::LogEntry::Error = serde_json::error::Error
-pub fn magic_automations::engine::LogEntry::try_from((i64, chrono::datetime::DateTime<chrono::offset::utc::Utc>, i64, i64, i32, core::option::Option<alloc::string::String>, sqlx_core::types::json::Json<serde_json::value::Value>)) -> core::result::Result<Self, Self::Error>
 impl core::fmt::Debug for magic_automations::engine::LogEntry
 pub fn magic_automations::engine::LogEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for magic_automations::engine::LogEntry
@@ -1479,8 +1476,6 @@ impl core::clone::Clone for magic_automations::engine::Rule
 pub fn magic_automations::engine::Rule::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::Rule
 pub fn magic_automations::engine::Rule::eq(&self, &Self) -> bool
-impl core::convert::From<(i64, alloc::string::String, alloc::string::String, i32, bool, bool, chrono::datetime::DateTime<chrono::offset::utc::Utc>, sqlx_core::types::json::Json<magic_automations::engine::Definition>, core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>, core::option::Option<alloc::string::String>)> for magic_automations::engine::Rule
-pub fn magic_automations::engine::Rule::from((i64, alloc::string::String, alloc::string::String, i32, bool, bool, chrono::datetime::DateTime<chrono::offset::utc::Utc>, sqlx_core::types::json::Json<magic_automations::engine::Definition>, core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>, core::option::Option<alloc::string::String>)) -> Self
 impl core::fmt::Debug for magic_automations::engine::Rule
 pub fn magic_automations::engine::Rule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for magic_automations::engine::Rule

@@ -452,7 +452,21 @@ impl Engine {
     ) -> Result<RunId, Error> {
         let taken = match take {
             Take::Nothing => true,
-            Take::Rule => lease::take(&mut *self.pool().acquire().await?, rule.id, run).await?,
+            Take::Rule => {
+                let mut conn = self.pool().acquire().await?;
+                let taken = lease::take(&mut conn, rule.id, run).await?;
+                if !taken {
+                    // Archived or deactivated since it was read, it is not swept.
+                    let now = self.rule_in(&mut conn, rule.id).await?;
+                    if now.is_archived() {
+                        return Err(Error::Archived(rule.id));
+                    }
+                    if !now.active {
+                        return Err(Error::Inactive(rule.id));
+                    }
+                }
+                taken
+            }
             Take::Tick { version, next, now } => {
                 let mut conn = self.pool().acquire().await?;
                 lease::take_tick(&mut conn, rule.id, run, version, next, now).await?
@@ -576,8 +590,8 @@ impl Engine {
                     .await?;
                 let mut tx = self.pool().begin().await?;
                 // Applied only while the rule is still this sweep's.
-                if !lease::fence(&mut tx, rule.id, run).await? {
-                    return Ok(RunOutcome::LeaseLost);
+                if let Some(lost) = lease::fence(&mut tx, rule.id, run).await? {
+                    return Ok(lost);
                 }
                 let entered = transitions(&mut tx, rule, read).await?;
                 tx.commit().await?;
@@ -594,8 +608,9 @@ impl Engine {
                 break;
             }
             if sweep && renewed.elapsed() > lease::LEASE / 4 {
-                if !lease::renew(&mut *self.pool().acquire().await?, rule.id, run).await? {
-                    outcome = RunOutcome::LeaseLost;
+                let mut conn = self.pool().acquire().await?;
+                if let Some(lost) = lease::renew(&mut conn, rule.id, run).await? {
+                    outcome = lost;
                     break;
                 }
                 renewed = Instant::now();
@@ -635,8 +650,12 @@ impl Engine {
                 // What fired already, or a guard holds back, is not worth
                 // the AI's time.
                 let mut tx = self.pool().begin().await?;
-                if sweep && !lease::fence(&mut tx, rule.id, run).await? {
-                    outcome = RunOutcome::LeaseLost;
+                let lost = match sweep {
+                    true => lease::fence(&mut tx, rule.id, run).await?,
+                    false => None,
+                };
+                if let Some(lost) = lost {
+                    outcome = lost;
                     break;
                 }
                 let at = self.now();
@@ -659,8 +678,8 @@ impl Engine {
                         if !holds {
                             if sweep {
                                 let mut tx = self.pool().begin().await?;
-                                if !lease::fence(&mut tx, rule.id, run).await? {
-                                    outcome = RunOutcome::LeaseLost;
+                                if let Some(lost) = lease::fence(&mut tx, rule.id, run).await? {
+                                    outcome = lost;
                                     break;
                                 }
                                 hold(&mut tx, rule.id, &subject).await?;

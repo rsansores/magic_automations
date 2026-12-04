@@ -29,11 +29,22 @@ switches run in the application's transaction.
   approval answered as its rule is deactivated or archived waits for it,
   rather than deadlocking with it.
 - **`RunOutcome::Archived`**: a run whose rule was archived while it ran.
+  A sweep cut short says why — `Archived`, `Deactivated` — rather than
+  `LeaseLost`, which is now only another sweep taking the rule; and a sweep
+  asked for takes no inactive or archived rule (`Error::Archived`,
+  `Error::Inactive`).
+- `Engine::rename_shared_in` renames the shared fact in the owner's
+  archived rules too, unchecked (what else they name may be archived with
+  them), and an archived rule whose own fact has the new name keeps the old
+  one: an archived rule never keeps a rename from happening.
 - **Breaking:** `Outcome::Cancelled { cause, detail }` —
   **`CancelCause`** (`new_version`, `deactivated`, `archived`), what a front
   end words in its language, and the failure a cancelled retry would have
   run again for — replaces `Outcome::Cancelled { reason }`. A cancellation
   logged by an earlier version is read with its cause.
+- **Breaking:** `Rule` and `LogEntry` are no longer built from a row
+  tuple: their `From` / `TryFrom` implementations were how the engine read
+  its tables, and are gone.
 - **Breaking:** `Engine::rules(owner, status)` lists the live rules
   (**`RuleStatus::Live`**) or the archived (`RuleStatus::Archived`).
 - **Schema version 2** (`engine::migration(2)`): `rules.archived_at` and
@@ -44,12 +55,13 @@ switches run in the application's transaction.
 - **`magic_automations_vue`**: `Rule` carries `archived_at` and
   `archived_by`; a rule's state is `archived` (`state.archived`);
   `RuleList` keeps the live rules or the archived (`status`, as
-  `useRuleList`'s `status`, `statusOf`), and shows an archived one a
-  restore button when `restorable`, which emits `restore`
+  `useRuleList`'s `status`, `statusOf`, the type `RuleStatus` generated
+  from the crate's), and shows an archived one a restore button when
+  `restorable` — its own slot, `restore` — which emits `restore`
   (`list.restore`). The run log says a cancellation by its cause.
   **Breaking:** `log.outcome.cancelled` is
   `log.outcome.cancelled.new_version`, `.deactivated` and `.archived`, with
-  `log.outcome.cancelled.detail` (`{cause} ({detail})`) when it has a
+  `log.outcome.cancelled.detail` (`{cause} It had failed: {detail}`) when it has a
   detail; `log.finished.archived` is new.
 
 ## 0.9.0 — 2026-12-04

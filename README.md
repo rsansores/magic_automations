@@ -983,7 +983,11 @@ same name waits for them.
 A shared fact a rule names may be archived while the rule is: restoring
 the rule restores the archived shared facts it names, in the same
 transaction. `Engine::restore_in` answers the rule restored, and its
-definition says which shared facts it names:
+definition says which shared facts it names — given the owner's shared
+facts live and archived, so the application keeps a live shared fact from
+taking an archived one's name. A shared fact renamed is renamed in the
+archived rules that name it too, unchecked, so restoring one does not
+revive an old name:
 
 ```rust,no_run
 use magic_automations::engine::{Engine, Error, RuleId, SharedFact};

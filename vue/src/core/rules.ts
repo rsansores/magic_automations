@@ -2,7 +2,7 @@
 // when it runs, what it does, whether it asks the AI, and whether it runs —
 // and a rule's versions, each with the steps it changed.
 
-import type { Action, Rule, Version } from './contract/types.js'
+import type { Action, Rule, RuleStatus, Version } from './contract/types.js'
 import { changedSteps, walkActions, type Step } from './rule.js'
 import { parseMoment } from './time.js'
 
@@ -16,10 +16,6 @@ export function stateOf(
   if (rule.archived_at != null) return 'archived'
   return rule.halted ? 'halted' : rule.active ? 'active' : 'inactive'
 }
-
-/** Which rules a list shows: the live ones — active or not — or the
- * archived, as `Engine::rules` reads them apart. */
-export type RuleStatus = 'live' | 'archived'
 
 export function statusOf(rule: Pick<Rule, 'archived_at'>): RuleStatus {
   return rule.archived_at == null ? 'live' : 'archived'

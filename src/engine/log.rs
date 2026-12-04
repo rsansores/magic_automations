@@ -471,20 +471,19 @@ pub(crate) type Read = (
 /// The columns a [`Read`] reads, in its order.
 pub(crate) const COLUMNS: &str = "id, at, run, rule_id, version, subject, entry";
 
-impl TryFrom<Read> for LogEntry {
-    type Error = serde_json::Error;
-
-    fn try_from((id, at, run, rule, version, subject, entry): Read) -> Result<Self, Self::Error> {
-        Ok(LogEntry {
-            id,
-            at: at.into(),
-            run: RunId(run),
-            rule: RuleId(rule),
-            version,
-            key: subject.as_deref().map(key_of),
-            entry: serde_json::from_value(upgraded(entry.0))?,
-        })
-    }
+/// The entry a row of the log says.
+fn entry_of(
+    (id, at, run, rule, version, subject, entry): Read,
+) -> Result<LogEntry, serde_json::Error> {
+    Ok(LogEntry {
+        id,
+        at: at.into(),
+        run: RunId(run),
+        rule: RuleId(rule),
+        version,
+        key: subject.as_deref().map(key_of),
+        entry: serde_json::from_value(upgraded(entry.0))?,
+    })
 }
 
 /// An entry as this build reads it: a cancellation logged before 0.10
@@ -507,12 +506,7 @@ fn upgraded(mut entry: serde_json::Value) -> serde_json::Value {
 /// The rows of the log, read.
 fn entries(rows: Vec<Read>) -> Result<Vec<LogEntry>, Error> {
     rows.into_iter()
-        .map(|row| {
-            let id = row.0;
-            LogEntry::try_from(row).map_err(|e| {
-                Error::Schema(format!("log entry {id} is not one this build reads: {e}"))
-            })
-        })
+        .map(|row| entry_of(row).map_err(|e| Error::Database(sqlx::Error::Decode(Box::new(e)))))
         .collect()
 }
 

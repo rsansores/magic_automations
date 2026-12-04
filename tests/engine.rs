@@ -1628,8 +1628,13 @@ async fn a_sweep_under_way_fires_nothing_once_its_rule_is_archived(pool: PgPool)
     let run = behind.await.unwrap().unwrap();
     assert_eq!(
         outcome(&shop.engine.log(run).await.unwrap()),
-        (0, 0, RunOutcome::LeaseLost)
+        (0, 0, RunOutcome::Archived)
     );
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.holding")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(held, 0, "it applied nothing of its read");
 
     // One that asks the AI as the rule is archived fires nothing either.
     let asks = active(
@@ -1710,6 +1715,135 @@ async fn an_approval_answered_as_its_rule_is_archived_runs_nothing(pool: PgPool)
     assert!(causes.iter().all(|(c, _)| *c == CancelCause::Archived));
 }
 
+/// A shared fact renamed renames it in the owner's archived rules too,
+/// unchecked — what else they name may be archived with them — and an
+/// archived rule never keeps a live rename from happening.
+#[sqlx::test]
+async fn renaming_a_shared_fact_renames_it_in_archived_rules(pool: PgPool) {
+    let shop = shop(pool).await;
+    let fortnight = Aggregation::sum("orders_by_customer", "total")
+        .within(Window::Days(14))
+        .by("placed_at");
+    let spent_14d = SharedFact::new("customers", "spent_14d", fortnight.into());
+    shop.shared.keep("acme", vec![spent_7d(), spent_14d]);
+    let both = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 0.0 && spent_14d > 0.0")
+        .action(notify("{{name}}"));
+    let archived = shop
+        .engine
+        .create("acme", "Both", both, None)
+        .await
+        .unwrap();
+    let count = Aggregation::count("orders_by_customer")
+        .within(Window::Days(7))
+        .by("placed_at");
+    let own = Definition::new("customers", Trigger::Manual)
+        .fact(CalculatedFact::new("spent_week", count.into()))
+        .condition("spent_7d > 0.0 && spent_week > 0")
+        .action(notify("{{name}}"));
+    let keeps = shop.engine.create("acme", "Own", own, None).await.unwrap();
+    archive(&shop, archived.id).await.unwrap();
+    archive(&shop, keeps.id).await.unwrap();
+    // `spent_14d` is archived by the application: no longer shared.
+    shop.shared.keep("acme", vec![spent_7d()]);
+
+    let mut tx = shop.pool.begin().await.unwrap();
+    let renamed = shop
+        .engine
+        .rename_shared_in(
+            &mut tx,
+            "acme",
+            &[spent_7d()],
+            "spent_7d",
+            "spent_week",
+            None,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(renamed, [archived.id]);
+    let now = shop.engine.rule(archived.id).await.unwrap();
+    assert!(now.is_archived());
+    assert_eq!(now.version, 2);
+    assert_eq!(
+        now.definition.condition.as_deref(),
+        Some("spent_week > 0.0 && spent_14d > 0.0")
+    );
+    assert_eq!(shop.engine.rule(keeps.id).await.unwrap().version, 1);
+}
+
+/// The switches in the application's transaction: rolled back, nothing
+/// changed — not the rule, not its jobs.
+#[sqlx::test]
+async fn a_switch_rolled_back_with_its_transaction_changes_nothing(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Block", block_after_approval()).await;
+    shop.engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "r", None)
+        .await
+        .unwrap();
+    shop.work().await;
+    for switch in ["deactivate", "archive"] {
+        let mut tx = shop.pool.begin().await.unwrap();
+        match switch {
+            "deactivate" => shop.engine.deactivate_in(&mut tx, rule.id).await.unwrap(),
+            _ => drop(
+                shop.engine
+                    .archive_in(&mut tx, rule.id, None)
+                    .await
+                    .unwrap(),
+            ),
+        }
+        tx.rollback().await.unwrap();
+        let now = shop.engine.rule(rule.id).await.unwrap();
+        assert!(now.active && !now.is_archived(), "{switch}");
+        assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await.len(), 1);
+        assert!(cancellations(&shop, rule.id).await.is_empty());
+    }
+    shop.engine.deactivate(rule.id).await.unwrap();
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine.activate_in(&mut tx, rule.id).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert!(!shop.engine.rule(rule.id).await.unwrap().active);
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine.activate_in(&mut tx, rule.id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(shop.engine.rule(rule.id).await.unwrap().active);
+}
+
+/// A cancellation an earlier version logged in words reads with its cause.
+#[sqlx::test]
+async fn a_cancellation_logged_by_0_9_reads_with_its_cause(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Block", block_after_approval()).await;
+    sqlx::query(
+        "INSERT INTO magic_automations.log (at, run, rule_id, version, subject, entry) \
+         VALUES (now(), 1, $1, 1, '[1]', $2), (now(), 1, $1, 1, '[1]', $3)",
+    )
+    .bind(rule.id.0)
+    .bind(
+        json!({"kind": "action", "job": 1, "step": "0", "action": "approval",
+                 "outcome": {"outcome": "cancelled", "reason": "the rule was deactivated"}}),
+    )
+    .bind(
+        json!({"kind": "action", "job": 2, "step": "1", "action": "follow_up",
+                 "outcome": {"outcome": "cancelled", "reason": "a new version of the rule"}}),
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+    let mut causes = cancellations(&shop, rule.id).await;
+    causes.sort_by_key(|(c, _)| *c == CancelCause::Deactivated);
+    assert_eq!(
+        causes,
+        [
+            (CancelCause::NewVersion, None),
+            (CancelCause::Deactivated, None)
+        ]
+    );
+    assert_eq!(shop.engine.log(engine::RunId(1)).await.unwrap().len(), 2);
+}
+
 /// A restore and a create of its name, at once: one waits for the other,
 /// and the second is refused.
 #[sqlx::test]
@@ -1760,13 +1894,14 @@ async fn a_restore_and_a_create_of_one_name_at_once_keep_it_one_rules(pool: PgPo
     assert_eq!(live[0].id, first.id);
 }
 
-/// A document whose generation fails for a while as its rule is archived
-/// is not retried, and what runs after one generated is cancelled: the log
-/// says why, and what failed.
+/// A document whose generation fails for a while as its rule is archived,
+/// or deactivated, is not retried, and what runs after one generated is
+/// cancelled: the log says why, and what failed.
 struct Archiving {
     pool: PgPool,
     engine: Arc<Mutex<Option<Engine>>>,
     answer: Result<Document, Failure>,
+    cause: CancelCause,
 }
 
 #[async_trait]
@@ -1774,22 +1909,37 @@ impl Documents for Archiving {
     async fn generate(&self, request: &DocumentRequest) -> Result<Document, Failure> {
         let engine = self.engine.lock().unwrap().clone().unwrap();
         let mut tx = self.pool.begin().await.unwrap();
-        engine
-            .archive_in(&mut tx, request.origin.rule, None)
-            .await
-            .unwrap();
+        let rule = request.origin.rule;
+        match self.cause {
+            CancelCause::Deactivated => engine.deactivate_in(&mut tx, rule).await.unwrap(),
+            _ => drop(engine.archive_in(&mut tx, rule, None).await.unwrap()),
+        }
         tx.commit().await.unwrap();
         self.answer.clone()
     }
+}
+
+fn answer_failed(name: &str) -> bool {
+    name.starts_with("Fails")
 }
 
 #[sqlx::test]
 async fn a_job_running_as_its_rule_is_archived_leaves_nothing_to_run(pool: PgPool) {
     let shop = shop(pool.clone()).await;
     let statement = Document::new("Statement", "https://docs.example/1.pdf");
-    for (name, answer) in [
-        ("Fails", Err(Failure::transient("503"))),
-        ("Runs", Ok(statement)),
+    for (name, answer, cause) in [
+        (
+            "Fails",
+            Err(Failure::transient("503")),
+            CancelCause::Archived,
+        ),
+        ("Runs", Ok(statement.clone()), CancelCause::Archived),
+        (
+            "Fails off",
+            Err(Failure::transient("503")),
+            CancelCause::Deactivated,
+        ),
+        ("Runs off", Ok(statement), CancelCause::Deactivated),
     ] {
         let slot = Arc::new(Mutex::new(None));
         let engine = Engine::builder(
@@ -1805,6 +1955,7 @@ async fn a_job_running_as_its_rule_is_archived_leaves_nothing_to_run(pool: PgPoo
             pool: pool.clone(),
             engine: Arc::clone(&slot),
             answer,
+            cause,
         })
         .build();
         *slot.lock().unwrap() = Some(engine.clone());
@@ -1824,9 +1975,9 @@ async fn a_job_running_as_its_rule_is_archived_leaves_nothing_to_run(pool: PgPoo
             .await
             .unwrap()
             .is_empty());
-        let expected = match name {
-            "Fails" => (CancelCause::Archived, Some("503".to_owned())),
-            _ => (CancelCause::Archived, None),
+        let expected = match answer_failed(name) {
+            true => (cause, Some("503".to_owned())),
+            false => (cause, None),
         };
         assert_eq!(cancellations(&shop, rule.id).await, [expected], "{name}");
     }

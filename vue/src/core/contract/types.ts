@@ -558,6 +558,11 @@ archived_at: string | null,
 archived_by: string | null, };
 
 /**
+ * Which of an owner's rules `Engine::rules` reads.
+ */
+export type RuleStatus = "live" | "archived";
+
+/**
  * One version of a rule, as it was saved. Serialized for a front end, its
  * moment in RFC 3339.
  */

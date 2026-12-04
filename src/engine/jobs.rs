@@ -542,10 +542,18 @@ impl Engine {
         };
         let now = self.now();
         let mut tx = self.pool().begin().await?;
-        // Held first, as an archive or a deactivation holds it before it
-        // cancels: what this job leaves to run is cancelled if the rule
-        // stopped while it ran.
-        let stopped = stopped(&mut tx, job.rule).await?;
+        // What this job leaves to run — what runs after it, an approval, a
+        // retry — is cancelled if the rule stopped while it ran: the rule is
+        // held first, as an archive or a deactivation holds it before it
+        // cancels.
+        let leaves = match &ran {
+            Ok(ran) => ran.then.is_some() || ran.waits.is_some(),
+            Err(failure) => failure.is_transient() && job.attempts < self.0.settings.attempts,
+        };
+        let stopped = match leaves {
+            true => stopped(&mut tx, job.rule).await?,
+            false => None,
+        };
         let (updated, outcomes) = match ran {
             Ok(ran) => {
                 let (state, run_at) = match (ran.waits, stopped) {

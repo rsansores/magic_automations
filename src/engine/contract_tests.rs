@@ -1282,6 +1282,7 @@ fn the_packages_types_are_generated_from_these() {
         (JobId::docs(), JobId::decl(&cfg)),
         (RunId::docs(), RunId::decl(&cfg)),
         (Rule::docs(), Rule::decl(&cfg)),
+        (RuleStatus::docs(), RuleStatus::decl(&cfg)),
         (Version::docs(), Version::decl(&cfg)),
         (Invalid::docs(), Invalid::decl(&cfg)),
         (LogEntry::docs(), LogEntry::decl(&cfg)),
