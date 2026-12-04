@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 — unreleased
+## 0.3.1 — 2026-12-04
 
 The Vue package, `magic_automations_vue`, released with the crate at its
 version from now on, and what it reads: answers of the engine and a
