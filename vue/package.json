@@ -1,6 +1,6 @@
 {
   "name": "magic_automations_vue",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "The editor for magic_automations, in Vue 3: let the users of your app build their own automations step by step — when, only if, ask the AI, do this, limits — read them as a sentence, test them against the past, and see what a run did.",
   "type": "module",
   "license": "MIT OR Apache-2.0",

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 — unreleased
+## 0.4.0 — 2026-12-04
 
 A rule drafted by the AI from a person's words, in the crate and in the
 editor; and the AI told only the facts a rule lists.
