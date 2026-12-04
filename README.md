@@ -987,7 +987,9 @@ definition says which shared facts it names — given the owner's shared
 facts live and archived, so the application keeps a live shared fact from
 taking an archived one's name. A shared fact renamed is renamed in the
 archived rules that name it too, unchecked, so restoring one does not
-revive an old name:
+revive an old name — but for an archived rule whose own fact has the new
+name, which keeps the old one, and fails its runs saying so until it is
+edited, or a shared fact of that name is made again:
 
 ```rust,no_run
 use magic_automations::engine::{Engine, Error, RuleId, SharedFact};

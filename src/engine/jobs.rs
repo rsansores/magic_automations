@@ -546,9 +546,11 @@ impl Engine {
         // retry — is cancelled if the rule stopped while it ran: the rule is
         // held first, as an archive or a deactivation holds it before it
         // cancels.
+        let retries = matches!(&ran, Err(failure)
+            if failure.is_transient() && job.attempts < self.0.settings.attempts);
         let leaves = match &ran {
             Ok(ran) => ran.then.is_some() || ran.waits.is_some(),
-            Err(failure) => failure.is_transient() && job.attempts < self.0.settings.attempts,
+            Err(_) => retries,
         };
         let stopped = match leaves {
             true => stopped(&mut tx, job.rule).await?,
@@ -588,7 +590,7 @@ impl Engine {
                 }
                 (updated, outcomes)
             }
-            Err(failure) if failure.is_transient() && job.attempts < self.0.settings.attempts => {
+            Err(failure) if retries => {
                 if let Some(cause) = stopped {
                     let updated = sqlx::query(
                         "UPDATE magic_automations.jobs \

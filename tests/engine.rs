@@ -1623,6 +1623,13 @@ async fn a_sweep_under_way_fires_nothing_once_its_rule_is_archived(pool: PgPool)
         async move { slow.sweep(rule.id).await }
     });
     swept(&shop.pool, rule.id).await;
+    // Bob held at the sweep before, and no longer does: applied, the read
+    // would forget him.
+    sqlx::query("INSERT INTO magic_automations.holding (rule_id, subject) VALUES ($1, '[2]')")
+        .bind(rule.id.0)
+        .execute(&shop.pool)
+        .await
+        .unwrap();
     archive(&shop, rule.id).await.unwrap();
     release.notify_one();
     let run = behind.await.unwrap().unwrap();
@@ -1634,7 +1641,7 @@ async fn a_sweep_under_way_fires_nothing_once_its_rule_is_archived(pool: PgPool)
         .fetch_one(&shop.pool)
         .await
         .unwrap();
-    assert_eq!(held, 0, "it applied nothing of its read");
+    assert_eq!(held, 1, "it applied nothing of its read");
 
     // One that asks the AI as the rule is archived fires nothing either.
     let asks = active(
@@ -1842,6 +1849,30 @@ async fn a_cancellation_logged_by_0_9_reads_with_its_cause(pool: PgPool) {
         ]
     );
     assert_eq!(shop.engine.log(engine::RunId(1)).await.unwrap().len(), 2);
+}
+
+/// A restore whose transaction's snapshot predates a create of its name —
+/// REPEATABLE READ — is refused as taken all the same, by the index.
+#[sqlx::test]
+async fn a_restore_from_an_older_snapshot_finds_its_name_taken(pool: PgPool) {
+    let shop = shop(pool).await;
+    let first = active(&shop, "Overdue", overdue()).await;
+    archive(&shop, first.id).await.unwrap();
+    let mut tx = shop.pool.begin().await.unwrap();
+    sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT 1")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    shop.engine
+        .create("acme", "Overdue", overdue(), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        shop.engine.restore_in(&mut tx, first.id).await,
+        Err(Error::NameTaken { name, .. }) if name == "Overdue"
+    ));
+    tx.rollback().await.unwrap();
+    assert!(shop.engine.rule(first.id).await.unwrap().is_archived());
 }
 
 /// A restore and a create of its name, at once: one waits for the other,

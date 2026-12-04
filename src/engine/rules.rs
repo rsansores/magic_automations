@@ -282,9 +282,9 @@ impl Engine {
 
     /// Saves `definition` as the next version of `previous`, locked and
     /// its owner held: checked against its owner's facts when they are
-    /// given — an archived rule, renamed with a shared fact it names, is
-    /// checked once restored and activated instead, as what it names may be
-    /// archived with it.
+    /// given. An archived rule renamed with a shared fact it names is not
+    /// checked, as what it names may be archived with it: what it names
+    /// is checked when it runs, as every rule's is.
     async fn edit_with(
         &self,
         conn: &mut PgConnection,
@@ -603,7 +603,9 @@ impl Engine {
     ///
     /// [`Error::UnknownRule`]; [`Error::NotArchived`] for a rule that is
     /// not archived; [`Error::NameTaken`] when a live rule of the owner has
-    /// its name.
+    /// its name — found by the unique index, as when the transaction's
+    /// snapshot predates the other rule (REPEATABLE READ), it leaves the
+    /// transaction aborted, to be rolled back.
     pub async fn restore_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<Rule, Error> {
         let current = self.held(&mut *conn, rule).await?;
         if !current.is_archived() {

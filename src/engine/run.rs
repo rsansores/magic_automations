@@ -439,8 +439,11 @@ impl Engine {
     /// The run `go` spawns: its lease taken first, if it takes one, then
     /// logged from what set it off to how it ended, its lease released on
     /// every path. [`Error::Sweeping`] when the rule's lease, or its tick,
-    /// could not be taken — another sweep holds the rule, the tick was
-    /// taken, the rule was deactivated or saved anew: nothing ran.
+    /// could not be taken — another sweep holds the rule, or the tick was
+    /// taken, the rule deactivated, archived or saved anew since it was
+    /// due; a sweep asked for of a rule deactivated or archived since it was
+    /// read answers [`Error::Inactive`] or [`Error::Archived`]: nothing
+    /// ran.
     async fn whole_run(
         &self,
         rule: &Rule,
