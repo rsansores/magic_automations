@@ -111,8 +111,10 @@ impl Engine {
         });
         let past = past.filter(|p| !p.is_empty());
         let shared = self.shared_now(&rule.owner).await?;
+        let owned = self.owned_now(&rule.owner).await?;
         let around = Around {
             shared: &shared,
+            owned: &owned,
             past: past.as_ref(),
         };
         let definition = &rule.definition;

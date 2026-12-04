@@ -500,6 +500,48 @@ pub(crate) mod tests {
         build("automations", raw).expect("a catalogue")
     }
 
+    /// [`sample`], and the values of the fields the customers' and the
+    /// orders' owners add, a row per record and field.
+    pub(crate) fn with_values() -> Catalog {
+        let raw = Raw {
+            tables: vec![
+                table(1, "districts", true),
+                table(2, "customers", true),
+                table(3, "orders", true),
+                table(6, "customer_values", true),
+                table(7, "order_values", true),
+            ],
+            columns: vec![
+                column(1, "id", FieldType::Integer),
+                column(1, "name", FieldType::Text),
+                column(2, "id", FieldType::Integer),
+                column(2, "district_id", FieldType::Integer),
+                column(2, "name", FieldType::Text),
+                column(3, "id", FieldType::Uuid),
+                column(3, "customer_id", FieldType::Integer),
+                column(3, "total", FieldType::Decimal),
+                column(3, "placed_at", FieldType::Timestamp),
+                column(6, "id", FieldType::Integer),
+                column(6, "customer_id", FieldType::Integer),
+                column(6, "field_id", FieldType::Uuid),
+                column(6, "value", FieldType::Text),
+                column(7, "id", FieldType::Integer),
+                column(7, "order_id", FieldType::Uuid),
+                column(7, "field_id", FieldType::Integer),
+                column(7, "value", FieldType::Text),
+            ],
+            foreign_keys: vec![
+                key("customers_district_id_fkey", 2, 1, "district_id"),
+                key("orders_customer_id_fkey", 3, 2, "customer_id"),
+                key("customer_values_customer_id_fkey", 6, 2, "customer_id"),
+                key("order_values_order_id_fkey", 7, 3, "order_id"),
+            ],
+            triggers: Vec::new(),
+            tenant: None,
+        };
+        build("automations", raw).expect("a catalogue")
+    }
+
     fn relations(catalog: &Catalog, subject: &str) -> Vec<(String, Cardinality, String)> {
         catalog
             .subject(subject)

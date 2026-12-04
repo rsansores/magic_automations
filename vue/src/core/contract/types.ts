@@ -987,26 +987,29 @@ kind: FactKind,
  */
 value_type: ValueType | null, 
 /**
- * A field's type, as the catalogue reads it; none for a defined fact.
+ * A field's type, as the catalogue reads it, and a keyed value's as
+ * it is declared (a list's an enum); none for another defined fact.
  */
 field_type: FieldKind | null, 
 /**
- * An enum field's values, in the type's order; empty for any other.
+ * An enum field's values, in the type's order, and a keyed list's
+ * options; empty for any other.
  */
 values: Array<string>, 
 /**
- * Whether it may be null: a field's column, or any defined fact.
+ * Whether it may be null: a field's column, a keyed value as
+ * declared, or any other defined fact.
  */
 nullable: boolean, 
 /**
- * The column's comment, if any.
+ * The column's comment, or a keyed value's description, if any.
  */
 description: string | null, };
 
 /**
  * What a fact is.
  */
-export type FactKind = "field" | "calculated" | "registered";
+export type FactKind = "field" | "calculated" | "registered" | "keyed";
 
 /**
  * A field's type, as the catalogue reads it (`FieldType`,

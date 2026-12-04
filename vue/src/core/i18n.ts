@@ -396,6 +396,7 @@ const en: MessageTable = {
   'facts.kind.field': 'Field',
   'facts.kind.calculated': 'Calculated',
   'facts.kind.registered': 'Computed',
+  'facts.kind.keyed': 'Custom',
   'facts.many': 'a list',
   'facts.search': 'Search',
   'type.bool': 'yes or no',

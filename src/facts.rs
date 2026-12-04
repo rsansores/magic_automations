@@ -1,8 +1,11 @@
 use crate::catalog::is_name;
 use crate::expr::{self, Cause, Checked, ExpressionError, Scope};
+use crate::keyed::{key_fits, Keyed};
 use crate::listing::FactKind;
 use crate::model::{Cardinality, Field, FieldType, Relation, Subject};
-use crate::{Aggregation, Catalog, Formula, Function, PathError, Value, ValueType, WindowError};
+use crate::{
+    Aggregation, Catalog, Formula, Function, KeyedValue, PathError, Value, ValueType, WindowError,
+};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -42,6 +45,7 @@ impl fmt::Debug for Registered {
 enum Defined {
     Calculated(Calculated),
     Registered(Registered),
+    Keyed(Keyed),
 }
 
 /// What a fact path ends on.
@@ -50,6 +54,18 @@ pub(crate) enum Target<'a> {
     Field(&'a Field),
     Calculated(&'a Calculated),
     Registered(&'a Registered),
+    Keyed(&'a Keyed),
+}
+
+impl<'a> Target<'a> {
+    /// The field a condition reads it as: a column, or a keyed value.
+    pub(crate) fn field(self) -> Option<&'a Field> {
+        match self {
+            Target::Field(field) => Some(field),
+            Target::Keyed(keyed) => Some(&keyed.field),
+            Target::Calculated(_) | Target::Registered(_) => None,
+        }
+    }
 }
 
 /// A fact path resolved: the many-to-one relations it walks, the subject
@@ -63,7 +79,8 @@ pub(crate) struct Resolved<'a> {
 
 /// The facts conditions are written over: a [`Catalog`]'s fields, and the
 /// facts defined on its subjects — calculated facts, aggregations stored
-/// as data ([`Facts::define`]), and the rare fact a Rust function computes
+/// as data ([`Facts::define`]), values read by key from a related list
+/// ([`Facts::define_keyed`]), and the rare fact a Rust function computes
 /// ([`Facts::register_fact`]).
 ///
 /// A defined fact is a name on its subject, beside the subject's fields: a
@@ -187,6 +204,23 @@ pub enum DefinitionError {
         /// Why.
         cause: Box<Cause>,
     },
+    /// A keyed value's key or value column is no column of a row of its
+    /// list.
+    #[error("`{column}` is no column of a row of `{list}`")]
+    NotAColumn {
+        /// The list.
+        list: String,
+        /// The column, as written.
+        column: String,
+    },
+    /// A keyed value's key is no value of its key column's type.
+    #[error("`{key}` is no value of `{column}`")]
+    KeyType {
+        /// The key.
+        key: String,
+        /// The key column.
+        column: String,
+    },
 }
 
 impl Facts {
@@ -208,23 +242,51 @@ impl Facts {
         match &**self.defined.get(&(subject.to_owned(), name.to_owned()))? {
             Defined::Calculated(c) => Some(c.ty),
             Defined::Registered(r) => Some(r.ty),
+            Defined::Keyed(k) => ValueType::of(&k.field.ty),
         }
     }
 
     /// The facts defined on `subject`, by name: each one's name, kind and
-    /// type.
-    pub(crate) fn defined_on(&self, subject: &str) -> Vec<(String, FactKind, ValueType)> {
+    /// type, and the field a keyed value reads as.
+    pub(crate) fn defined_on(
+        &self,
+        subject: &str,
+    ) -> Vec<(String, FactKind, ValueType, Option<&Field>)> {
         let mut defined: Vec<_> = self
             .defined
             .iter()
             .filter(|((s, _), _)| s == subject)
             .map(|((_, name), defined)| match &**defined {
-                Defined::Calculated(c) => (name.clone(), FactKind::Calculated, c.ty),
-                Defined::Registered(r) => (name.clone(), FactKind::Registered, r.ty),
+                Defined::Calculated(c) => (name.clone(), FactKind::Calculated, c.ty, None),
+                Defined::Registered(r) => (name.clone(), FactKind::Registered, r.ty, None),
+                Defined::Keyed(k) => (
+                    name.clone(),
+                    FactKind::Keyed,
+                    ValueType::of(&k.field.ty).expect("a keyed value is typed"),
+                    Some(&k.field),
+                ),
             })
             .collect();
         defined.sort_by(|a, b| a.0.cmp(&b.0));
         defined
+    }
+
+    /// Whether `subject` has an owner's keyed value `name`.
+    pub(crate) fn owns(&self, subject: &str, name: &str) -> bool {
+        matches!(
+            self.defined
+                .get(&(subject.to_owned(), name.to_owned()))
+                .map(|d| &**d),
+            Some(Defined::Keyed(Keyed { owned: true, .. }))
+        )
+    }
+
+    /// Takes away the owner's keyed value `name` of `subject`, if any: a
+    /// fact of the same name takes its place.
+    pub(crate) fn forget_owned(&mut self, subject: &str, name: &str) {
+        if self.owns(subject, name) {
+            self.defined.remove(&(subject.to_owned(), name.to_owned()));
+        }
     }
 
     fn subject(&self, name: &str) -> Result<&Subject, DefinitionError> {
@@ -303,6 +365,84 @@ impl Facts {
         Ok(())
     }
 
+    /// Defines the fact `name` on `subject` as the value `value` reads
+    /// from a related key/value list: checked here against the catalogue —
+    /// the list, its key and value columns, and the key, a value of its
+    /// column's type. A condition reads it as a field of its type, a
+    /// list's options its values; an aggregation's field and filter may
+    /// name it, its time may not.
+    ///
+    /// # Errors
+    ///
+    /// A [`DefinitionError`] naming the part refused, or the name.
+    pub fn define_keyed(
+        &mut self,
+        subject: &str,
+        name: &str,
+        value: KeyedValue,
+    ) -> Result<(), DefinitionError> {
+        self.define_keyed_at(subject, name, value, false)
+            .map_err(|placed| placed.1)
+    }
+
+    /// [`Facts::define_keyed`], an owner's when `owned`, the error with
+    /// where in the fact it is: `.name`, `.value.list`, `.value.key`.
+    pub(crate) fn define_keyed_at(
+        &mut self,
+        subject: &str,
+        name: &str,
+        value: KeyedValue,
+        owned: bool,
+    ) -> Result<(), Placed> {
+        let anchor = self
+            .subject(subject)
+            .map_err(|e| Box::new((String::new(), e)))?;
+        self.free(anchor, name)
+            .map_err(|e| Box::new((".name".to_owned(), e)))?;
+        let at = |part: &str, e| Box::new((format!(".value.{part}"), e));
+        let list = value.list.clone();
+        let walk = self.catalog.walk(subject, &list).map_err(|cause| {
+            at(
+                "list",
+                DefinitionError::List {
+                    list: list.clone(),
+                    cause,
+                },
+            )
+        })?;
+        if !walk.is_many() {
+            return Err(at("list", DefinitionError::NotAList(list)));
+        }
+        let element = walk.subject();
+        let column = |part: &str, name: &str| {
+            element.field(name).ok_or_else(|| {
+                at(
+                    part,
+                    DefinitionError::NotAColumn {
+                        list: list.clone(),
+                        column: name.to_owned(),
+                    },
+                )
+            })
+        };
+        column("value_column", &value.value_column)?;
+        let key_type = column("key_column", &value.key_column)?.ty().clone();
+        if !key_fits(&value.key, &key_type) {
+            return Err(at(
+                "key",
+                DefinitionError::KeyType {
+                    key: value.key.clone(),
+                    column: value.key_column.clone(),
+                },
+            ));
+        }
+        self.defined.insert(
+            (subject.to_owned(), name.to_owned()),
+            Arc::new(Defined::Keyed(Keyed::new(name, value, key_type, owned))),
+        );
+        Ok(())
+    }
+
     fn formula(
         &self,
         anchor: &Subject,
@@ -367,7 +507,7 @@ impl Facts {
             return Err(DefinitionError::NotAList(list));
         }
         let element = walk.subject();
-        let fact = |path: &str| -> Result<&Field, DefinitionError> {
+        let fact = |path: &str| -> Result<Target<'_>, DefinitionError> {
             let names: Vec<&str> = path.split('.').collect();
             let error = |cause| DefinitionError::Fact {
                 list: list.clone(),
@@ -379,21 +519,16 @@ impl Facts {
                     path: path.to_owned(),
                 })));
             }
-            match self.resolve_fact(element, &names, true) {
-                Ok(Resolved {
-                    target: Target::Field(field),
-                    ..
-                }) => Ok(field),
-                Ok(_) => unreachable!("a filter's facts are fields"),
-                Err((_, cause)) => Err(error(cause)),
-            }
+            self.resolve_fact(element, &names, true)
+                .map(|resolved| resolved.target)
+                .map_err(|(_, cause)| error(cause))
         };
 
         let field = match (a.function(), a.field()) {
             (Function::Count, None) => None,
             (Function::Count, Some(_)) => return Err(DefinitionError::UnexpectedField(list)),
             (function, None) => return Err(DefinitionError::MissingField { function, list }),
-            (_, Some(path)) => Some((path, fact(path)?)),
+            (_, Some(path)) => Some((path, fact(path)?.field().expect("a field or keyed value"))),
         };
         let ty = match (a.function(), field) {
             (Function::Count, _) => ValueType::Int,
@@ -425,8 +560,12 @@ impl Facts {
             a.window().is_some() || a.function() == Function::Last,
         ) {
             (Some(time), _) => {
-                let field = fact(time)?;
-                if !matches!(field.ty(), FieldType::Timestamp | FieldType::Date) {
+                let column = match fact(time)? {
+                    Target::Field(field) => Some(field),
+                    _ => None,
+                };
+                if !column.is_some_and(|f| matches!(f.ty(), FieldType::Timestamp | FieldType::Date))
+                {
                     return Err(DefinitionError::TimeType(time.to_owned()));
                 }
             }
@@ -508,8 +647,9 @@ impl Facts {
     }
 
     /// Resolves the fact path `names` from `root`: many-to-one relations,
-    /// then a field or, unless `fields` alone, a defined fact. The error
-    /// names the segment, by index.
+    /// then a field, a keyed value or, unless `fields` alone — what the
+    /// database reads — a defined fact. The error names the segment, by
+    /// index.
     pub(crate) fn resolve_fact(
         &self,
         root: &Subject,
@@ -582,6 +722,7 @@ impl Facts {
             {
                 Some(Defined::Calculated(c)) if !fields => Target::Calculated(c),
                 Some(Defined::Registered(r)) if !fields => Target::Registered(r),
+                Some(Defined::Keyed(k)) => Target::Keyed(k),
                 Some(_) => {
                     return Err((
                         at,
@@ -924,5 +1065,117 @@ mod tests {
         assert!(
             matches!(&err, DefinitionError::Filter { error, .. } if matches!(error.cause(), Cause::Unsupported(_)))
         );
+    }
+
+    fn keyed(ty: crate::KeyedType) -> crate::KeyedValue {
+        crate::KeyedValue::new(
+            "customer_values_by_customer",
+            "field_id",
+            "6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c",
+            "value",
+            ty,
+        )
+    }
+
+    #[test]
+    fn a_keyed_value_is_typed_as_declared_and_read_by_conditions_and_filters() {
+        use crate::catalog::tests::with_values;
+        use crate::KeyedType;
+        let mut facts = Facts::new(with_values());
+        facts
+            .define_keyed(
+                "customers",
+                "tier",
+                keyed(KeyedType::List(vec!["gold".into(), "silver".into()])),
+            )
+            .unwrap();
+        facts
+            .define_keyed("customers", "visits", keyed(KeyedType::Integer))
+            .unwrap();
+        let mut express = keyed(KeyedType::Boolean);
+        express.list = "order_values_by_order".into();
+        express.key = "3".into();
+        facts.define_keyed("orders", "express", express).unwrap();
+        assert_eq!(facts.defined("customers", "tier"), Some(ValueType::String));
+        assert_eq!(facts.defined("customers", "visits"), Some(ValueType::Int));
+        assert!(facts
+            .check("orders", "customer.tier == 'gold' && customer.visits > 2")
+            .is_ok());
+        let err = facts.check("customers", "tier == 'bronze'").unwrap_err();
+        assert!(matches!(err.cause(), Cause::NotAValue { .. }), "{err}");
+        facts
+            .define(
+                "customers",
+                "express_orders",
+                Aggregation::count("orders_by_customer")
+                    .filter("express")
+                    .into(),
+            )
+            .unwrap();
+        facts
+            .define(
+                "districts",
+                "visits",
+                Aggregation::sum("customers_by_district", "visits").into(),
+            )
+            .unwrap();
+        let err = facts
+            .define(
+                "customers",
+                "last_express",
+                Aggregation::last("orders_by_customer", "total")
+                    .by("express")
+                    .into(),
+            )
+            .unwrap_err();
+        assert_eq!(err, DefinitionError::TimeType("express".into()));
+    }
+
+    #[test]
+    fn a_keyed_value_reads_a_list_of_the_subject_by_a_key_of_its_column() {
+        use crate::catalog::tests::with_values;
+        use crate::KeyedType;
+        let facts = Facts::new(with_values());
+        let define =
+            |subject: &str, name: &str, value| facts.clone().define_keyed(subject, name, value);
+        assert!(matches!(
+            define("customers", "name", keyed(KeyedType::Text)),
+            Err(DefinitionError::NameTaken { .. })
+        ));
+        let mut value = keyed(KeyedType::Text);
+        value.list = "district".into();
+        assert_eq!(
+            define("customers", "x", value),
+            Err(DefinitionError::NotAList("district".into()))
+        );
+        let mut value = keyed(KeyedType::Text);
+        value.value_column = "amount".into();
+        assert_eq!(
+            define("customers", "x", value).unwrap_err().to_string(),
+            "`amount` is no column of a row of `customer_values_by_customer`"
+        );
+        let mut value = keyed(KeyedType::Text);
+        value.key = "7".into();
+        assert_eq!(
+            define("customers", "x", value),
+            Err(DefinitionError::KeyType {
+                key: "7".into(),
+                column: "field_id".into()
+            })
+        );
+        let placed = facts
+            .clone()
+            .define_keyed_at(
+                "customers",
+                "x",
+                {
+                    let mut v = keyed(KeyedType::Text);
+                    v.key_column = "nope".into();
+                    v
+                },
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(placed.0, ".value.key_column");
     }
 }

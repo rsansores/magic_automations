@@ -2,6 +2,7 @@ use crate::expr::{
     self, Cause, Conjunct, ExpressionError, FactUse, Kind, Node, Scope as Mode, UseKind,
 };
 use crate::facts::{Calculated, Registered, Resolved, Target};
+use crate::keyed::{self, Keyed};
 use crate::model::Field;
 use crate::model::{FieldType, Relation, Subject};
 use crate::sql::{self, ident, table, Bind, Binds, FactSql, Render, Statement};
@@ -275,7 +276,9 @@ impl<'f> Query<'f> {
     fn resolve(&self, names: &[&str]) -> Result<FactUse, (usize, Cause)> {
         let resolved = self.facts.resolve_fact(self.root, names, false)?;
         let (ty, kind) = match resolved.target {
-            Target::Field(f) => (ValueType::of(f.ty()).expect("usable"), UseKind::Field),
+            Target::Field(f) | Target::Keyed(Keyed { field: f, .. }) => {
+                (ValueType::of(f.ty()).expect("usable"), UseKind::Field)
+            }
             Target::Calculated(c) => (c.ty, UseKind::Calculated),
             Target::Registered(r) => (r.ty, UseKind::Registered),
         };
@@ -691,6 +694,8 @@ struct Writer<'q, 'f> {
     ctes: Vec<String>,
     aggregation_joins: String,
     anchors: Vec<String>,
+    /// The keyed values read so far: each subquery's aliases are its own.
+    keyed: usize,
 }
 
 impl<'q, 'f> Writer<'q, 'f> {
@@ -704,6 +709,7 @@ impl<'q, 'f> Writer<'q, 'f> {
             ctes: Vec::new(),
             aggregation_joins: String::new(),
             anchors: Vec::new(),
+            keyed: 0,
         }
     }
 
@@ -747,6 +753,70 @@ impl<'q, 'f> Writer<'q, 'f> {
         FactSql {
             value,
             column: field.plain.then_some(column),
+        }
+    }
+
+    /// A keyed value of the row `alias`, a `subject`: the value of the row
+    /// of its list that has its key, read as its type, in a subquery of its
+    /// own — so a condition over it is one the database computes.
+    fn keyed(&mut self, alias: &str, subject: &Subject, keyed: &Keyed) -> FactSql {
+        let catalog = self.query.facts.catalog();
+        let n = self.keyed;
+        self.keyed += 1;
+        let walk = catalog
+            .walk(subject.name(), &keyed.value.list)
+            .expect("a checked list");
+        let mut from = String::new();
+        let mut previous = String::new();
+        let mut join = String::new();
+        for (i, relation) in walk.hops().iter().enumerate() {
+            let target = catalog.subject(relation.target()).expect("a subject");
+            let h = ident(&format!("v{n}h{i}"));
+            if i == 0 {
+                from = format!("{} {h}", source(&self.query.tables, target));
+                join = on(&h, relation.target_columns(), alias, relation.columns());
+            } else {
+                from.push_str(&format!(
+                    " JOIN {} {h} ON {}",
+                    source(&self.query.tables, target),
+                    on(&h, relation.target_columns(), &previous, relation.columns())
+                ));
+            }
+            previous = h;
+        }
+        let key = self.binds.bind(Bind::Text(keyed.value.key.clone()));
+        let key = keyed::key_sql(
+            &format!("{previous}.{}", ident(&keyed.value.key_column)),
+            &keyed.key_type,
+            &key,
+        );
+        let text = format!("{previous}.{}::text", ident(&keyed.value.value_column));
+        let order: Vec<String> = walk
+            .subject()
+            .primary_key()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| format!("{previous}.{} DESC", ident(c)))
+            .collect();
+        let order = if order.is_empty() {
+            String::new()
+        } else {
+            format!(" ORDER BY {}", order.join(", "))
+        };
+        FactSql::value(format!(
+            "(SELECT {} FROM {from} WHERE {join} AND {key}{order} LIMIT 1)",
+            keyed::cast(keyed.field.ty(), &text)
+        ))
+    }
+
+    /// The SQL of a field or a keyed value of the row `alias`, a `subject`.
+    fn read(&mut self, alias: &str, subject: &Subject, target: Target<'_>) -> FactSql {
+        match target {
+            Target::Field(field) => self.field(alias, field),
+            Target::Keyed(keyed) => self.keyed(alias, subject, keyed),
+            Target::Calculated(_) | Target::Registered(_) => {
+                unreachable!("the database reads fields and keyed values")
+            }
         }
     }
 
@@ -797,8 +867,9 @@ impl<'q, 'f> Writer<'q, 'f> {
                 .resolve_fact(query.root, &names, false)
                 .expect("a use resolves");
             let plan = match resolved.target {
-                Target::Field(field) => {
-                    let base = self.field(&joins.alias(&resolved.hops), field);
+                Target::Field(_) | Target::Keyed(_) => {
+                    let alias = joins.alias(&resolved.hops);
+                    let base = self.read(&alias, resolved.subject, resolved.target);
                     base_columns.push(format!("{} AS \"f{i}\"", base.value));
                     Plan::Field {
                         base,
@@ -1057,14 +1128,21 @@ impl<'q, 'f> Writer<'q, 'f> {
         let mut joins = Joins::new(catalog, &self.query.tables, &previous, &format!("a{n}e"));
         let value = match aggregation.field() {
             Some(path) => {
-                let (field, alias) = element_field(facts, element, &mut joins, path);
+                let (resolved, alias) = element_fact(facts, element, &mut joins, path);
+                let field = resolved.target.field().expect("a field or keyed value");
                 let ty = ValueType::of(field.ty()).expect("usable");
-                Some((self.field(&alias, field).value, ty))
+                Some((
+                    self.read(&alias, resolved.subject, resolved.target).value,
+                    ty,
+                ))
             }
             None => None,
         };
         let time = aggregation.time().map(|path| {
-            let (field, alias) = element_field(facts, element, &mut joins, path);
+            let (resolved, alias) = element_fact(facts, element, &mut joins, path);
+            let Target::Field(field) = resolved.target else {
+                unreachable!("a time is a field")
+            };
             let column = format!("{alias}.{}", ident(field.name()));
             match field.ty() {
                 FieldType::Date => (column, Time::Date),
@@ -1099,8 +1177,8 @@ impl<'q, 'f> Writer<'q, 'f> {
         if let Some(filter) = filter {
             let mut uses = Vec::with_capacity(filter.facts.len());
             for u in &filter.facts {
-                let (field, alias) = element_field(facts, element, &mut joins, &u.path);
-                uses.push(self.field(&alias, field));
+                let (resolved, alias) = element_fact(facts, element, &mut joins, &u.path);
+                uses.push(self.read(&alias, resolved.subject, resolved.target));
             }
             let facts = |i: usize| uses[i].clone();
             for conjunct in &filter.conjuncts {
@@ -1187,22 +1265,20 @@ impl<'q, 'f> Writer<'q, 'f> {
     }
 }
 
-/// A field of a row of an aggregation's list, and the alias of the row
-/// that holds it.
-fn element_field<'a>(
+/// A field or a keyed value of a row of an aggregation's list, and the
+/// alias of the row that holds it.
+fn element_fact<'a>(
     facts: &'a Facts,
     element: &'a Subject,
     joins: &mut Joins<'a>,
     path: &str,
-) -> (&'a crate::model::Field, String) {
+) -> (Resolved<'a>, String) {
     let names: Vec<&str> = path.split('.').collect();
     let resolved = facts
         .resolve_fact(element, &names, true)
         .expect("a checked fact");
-    let Target::Field(field) = resolved.target else {
-        unreachable!("an aggregation reads fields")
-    };
-    (field, joins.alias(&resolved.hops))
+    let alias = joins.alias(&resolved.hops);
+    (resolved, alias)
 }
 
 /// The facts a node reads.
@@ -1583,5 +1659,43 @@ mod tests {
         let null = row(Value::Null);
         assert!(!null.holds());
         assert!(null.error().is_some());
+    }
+
+    #[test]
+    fn a_keyed_value_is_a_subquery_of_its_list_its_key_bound() {
+        use crate::{KeyedType, KeyedValue};
+        let mut facts = Facts::new(crate::catalog::tests::with_values());
+        let tier = KeyedValue::new(
+            "customer_values_by_customer",
+            "field_id",
+            "6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c",
+            "value",
+            KeyedType::Integer,
+        );
+        facts.define_keyed("customers", "visits", tier).unwrap();
+        let query = facts
+            .query("orders")
+            .unwrap()
+            .filter("customer.visits > 2")
+            .unwrap();
+        assert_eq!(query.in_database(), ["customer.visits > 2"]);
+        let statement = query.statement(&Scope::All, &at()).unwrap();
+        let sql = statement.sql();
+        assert!(
+            sql.contains(
+                "(SELECT CASE WHEN btrim(\"v0h0\".\"value\"::text) ~ '^[+-]?[0-9]{1,30}$'"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "FROM \"public\".\"customer_values\" \"v0h0\" WHERE \"v0h0\".\"customer_id\" = \"j0\".\"id\" \
+                 AND \"v0h0\".\"field_id\" = $1::text::uuid ORDER BY \"v0h0\".\"id\" DESC LIMIT 1)"
+            ),
+            "{sql}"
+        );
+        assert!(!sql.contains("6f1b0c2e"), "{sql}");
+        let (base, _) = sql.split_once(" SELECT ").unwrap();
+        assert!(base.contains("WHERE true AND"), "{base}");
     }
 }

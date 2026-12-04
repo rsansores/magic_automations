@@ -3,7 +3,7 @@
 //! what happened in the past. The engine knows no AI provider and no
 //! operation of the application; each comes through one of these traits.
 
-use super::{Event, JobId, Rule, RuleId, SharedFact};
+use super::{Event, JobId, OwnerFact, Rule, RuleId, SharedFact};
 use crate::{Subject, Value};
 use async_trait::async_trait;
 use magic_channels::{Chat, Disabled, Mailer, SendError, WhatsApp};
@@ -413,6 +413,29 @@ pub trait SharedFacts: Send + Sync {
         conn: &mut PgConnection,
         owner: &str,
     ) -> Result<Vec<SharedFact>, Failure>;
+}
+
+/// The facts each owner declares of its own ([`OwnerFact`]), as the
+/// application keeps them: the engine asks for an owner's wherever it
+/// checks, saves, runs, sweeps, backtests, describes or lists for that
+/// owner, and reads its rules with them and no other owner's. A fact taken
+/// away — a field archived — is no longer one: a rule that names it is
+/// refused when it is saved, and fails its runs, saying so, without a retry.
+///
+/// An application that declares none gives none, and its rules have the
+/// catalogue's facts and the shared ones.
+#[async_trait]
+pub trait OwnerFacts: Send + Sync {
+    /// The facts `owner` declares; a transient [`Failure`] when they
+    /// cannot be read now, and the run is tried again as any run that
+    /// failed.
+    ///
+    /// `conn` is a connection of the engine's pool, or the transaction a
+    /// rule is saved in, as for [`SharedFacts::shared`]. It neither
+    /// commits nor ends it. The values themselves are read later, by the
+    /// rule's session, under the policies of the role it reads as: only
+    /// what an owner declares is asked here.
+    async fn facts(&self, conn: &mut PgConnection, owner: &str) -> Result<Vec<OwnerFact>, Failure>;
 }
 
 /// The past, for a backtest: the rows as they were at a moment, and the

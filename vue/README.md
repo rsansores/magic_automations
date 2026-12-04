@@ -41,7 +41,7 @@ them.
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | the rules                      | `Engine::rules` → `Rule[]`                                                                                           |
 | a rule's versions              | `Engine::versions` → `Version[]`                                                                                     |
-| the facts                      | `Facts::listing` → `Listing`                                                                                         |
+| the facts                      | `Engine::listing(owner)` (`Facts::listing` with the owner's facts) → `Listing`                                       |
 | a save refused                 | `Engine::check_saving`, `Engine::create` / `Engine::edit` → `Invalid`: `{ "part", "reason" }`                        |
 | the owner's shared facts       | the host's own, each with how many rules name it (`Definition::shared_uses`) → `SharedFact[]` (`Catalogue.shared`)   |
 | a backtest                     | `Engine::backtest` → `Backtest`                                                                                      |
@@ -60,7 +60,7 @@ what only the application knows.
 import type { Catalogue } from 'magic_automations_vue'
 
 const catalogue: Catalogue = {
-  facts: listing, // Facts::listing
+  facts: listing, // Engine::listing(owner)
   events: [{ type: 'order.placed.v1', subject: 'orders', label: 'An order is placed' }],
   operations: [
     {
@@ -170,7 +170,8 @@ How the host keeps them:
 1. Answer its owner's shared facts in the catalogue, each with how many
    rules name it (`Definition::shared_uses` over the owner's rules).
 2. On save, in one transaction: hold the owner (`Engine::lock_owner`),
-   read its shared facts, call `Engine::check_saving`, store
+   read its shared facts and the facts it declares
+   (`Engine::owner_facts`), call `Engine::check_saving`, store
    `saving.create` and `saving.update`, and save the rule with
    `Engine::create_in` or `Engine::edit_in`, given what `check_saving`
    answered; hand a refusal back as `invalid`. Archive or rename a shared
@@ -178,6 +179,17 @@ How the host keeps them:
 3. Give the engine the same facts (`SharedFacts`), which it reads at each
    run. A shared fact the catalogue comes to hold as the editor made it is
    the catalogue's, and leaves the rule's facts.
+
+### An owner's facts
+
+A field an owner adds to its records — declared through the crate's
+`OwnerFacts` — is in the listing the host answers for that owner
+(`Engine::listing`), of kind `keyed`, typed and described as declared:
+every picker offers it as a field of its subject, a list's options are the
+values the conditions pick from (`values`, `field_type: 'enum'`), and a
+calculated fact aggregates it and filters by it as it does a column — but
+never goes by it as a window's time. No other owner's is in the listing,
+so the editor never shows one.
 
 A backtest tests the rule as it is saved: `BacktestPanel` takes the tested
 version's `definition`, and `run` takes the number of days back, the end of

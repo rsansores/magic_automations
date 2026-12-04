@@ -338,8 +338,9 @@ pub(crate) struct Checked {
     pub(crate) conjuncts: Vec<Conjunct>,
 }
 
-/// What a name may be: any fact, or a field reached through many-to-one
-/// relations alone (an aggregation's filter, computed in the database).
+/// What a name may be: any fact, or a field or keyed value reached through
+/// many-to-one relations alone (an aggregation's filter, computed in the
+/// database).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     Condition,
@@ -693,7 +694,7 @@ impl Checker<'_> {
             .resolve_fact(self.root, &names, self.scope == Scope::Filter)
             .map_err(|(i, cause)| self.error(segments[i].1, cause))?;
         let (ty, kind, values) = match resolved.target {
-            Target::Field(field) => {
+            Target::Field(field) | Target::Keyed(crate::keyed::Keyed { field, .. }) => {
                 let values = match field.ty() {
                     FieldType::Enum { values, .. } => Some(values.clone()),
                     _ => None,
