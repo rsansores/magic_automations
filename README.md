@@ -1,13 +1,118 @@
 # magic_automations
 
-The facts a PostgreSQL application can automate over, read from the
-database itself.
+A Rust engine and a Vue 3 editor that let the people who use your app
+write their own automations — *when something becomes true, do this* —
+safely, over your own PostgreSQL data.
 
-An automation is a trigger, a condition and an action: when an event says a
-row changed, if a condition over facts holds, do something. This crate is
-the facts, and the engine that runs automations over them. It reads the
-facts from the schema the application already has — nothing is declared
-twice:
+**▶ [Try the editor live](https://rsansores.github.io/magic_automations/)**
+— a made-up invoicing app. It runs entirely in your browser: nothing is
+saved or sent. (The look in the demo and the screenshots is the demo's own
+stylesheet; the editor itself ships unstyled.)
+
+![Editing a rule: the condition changes from a balance over $500 to one over $2,000, the sentence the rule reads as follows, and testing it against the last 30 days now finds 11 firings instead of 30](https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/demo.gif)
+
+Every app with a database ends up with requests like *"when an invoice is
+three days overdue and the customer owes more than $500, send them a
+WhatsApp reminder; if they still haven't paid two days later, tell their
+account manager."* You can hard-code each one, or let your users build
+them. This project is the second option, done carefully:
+
+- **`magic_automations`**, a Rust crate: it reads what can be automated
+  from your database's own schema, checks every rule against it when it is
+  saved, and runs the rules — on events, on a schedule, or on demand —
+  with limits, durable actions, a log of every run, and a test against the
+  past.
+- **[`magic_automations_vue`](vue/README.md)**, on npm: the editor your
+  users see. The list of rules; a rule built step by step — **when** →
+  **only if** → **ask the AI** → **do this** → **limits**; the plain
+  sentence it reads as; what it would have done last month; and what one
+  run did. It ships without a look of its own, so it takes your app's.
+
+The two are released together, at one version.
+
+## Why it is different
+
+- **A rule is checked, not guessed.** The condition a user builds is a
+  [CEL](https://cel.dev) expression over your columns —
+  `status == "sent" && days_overdue >= 3 && customer.balance > 500.0` — and
+  it is checked against your schema before it is saved: a column that is
+  not there, or a comparison of the wrong types, is refused and says where.
+  The same facts always get the same answer, and anyone can read why a
+  rule fired.
+- **The AI only where words are needed.** A rule may ask an AI a yes-or-no
+  question (*"is this customer still silent about when they will pay?"*),
+  but only for the rows that already match the condition and that no limit
+  holds back. It is told the facts the rule lists and those its question
+  quotes. Its answer, its confidence and what it
+  cost are in the log.
+- **Test it before you switch it on.** A backtest replays a rule over the
+  past — *it would have fired 30 times, for these 30 invoices, last month*
+  — and does nothing. It reads the rows as they were when your app keeps
+  their history (the `History` trait), and as they are now when it does
+  not; for a rule that asks the AI, it counts the rows the AI would have
+  been asked about.
+- **Nothing runs twice, nothing floods.** Each action is a durable job that
+  never runs twice for one firing, is retried when a provider fails for a
+  while, and is set aside when it fails for good. A cooldown per row, at
+  most so many firings an hour and a run, quiet hours during which messages
+  wait, and a kill switch per rule or for all of them.
+- **It sees only what your database lets it see.** A rule can look only at
+  the tables and columns one database role may read, and only at the rows
+  your row-level security lets that role see. A role that bypasses
+  row-level security is refused.
+- **Nothing is declared twice.** The facts are your tables, columns,
+  comments and foreign keys. A linter, run in your own test suite, says
+  what keeps the schema from serving automations.
+
+<p>
+  <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/rules.png" alt="The list of rules: each one's name, whether it asks the AI, when it runs, how often it would have fired in the last 30 days, and whether it is active, halted or inactive" width="49%">
+  <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/run-log.png" alt="One run's log: for each invoice, the facts read, whether the condition held, the AI's answer and confidence, and what became of each action" width="49%">
+</p>
+
+## How a rule runs
+
+1. **Something sets it off**: an event your app hands it (or that it reads
+   from NATS JetStream, with the `jetstream` feature), a schedule
+   (`daily 09:00`, `every 15m`), or a request from your app.
+2. **It reads the facts** of the rows concerned, in one SQL statement, as
+   the automations' role.
+3. **The condition decides.** On a schedule, a rule fires when its
+   condition *becomes* true of a row, not at every sweep it stays true.
+4. **The limits apply**: the cooldown, the most per hour and per run. A row
+   they hold back costs no call to the AI.
+5. **The AI is asked**, if the rule says so — only about the rows left.
+6. **Its actions run as jobs**: notify, send a message (email, WhatsApp or
+   chat, through [magic_channels](https://github.com/rsansores/magic_channels)),
+   run one of your app's operations, generate a document, ask the AI, look
+   again later, or wait for someone's approval — each with what runs after
+   it. During quiet hours a message waits, rather than goes.
+7. **Every step is logged**, by run, for the editor to show.
+
+What your app provides: the database role, and small traits for what only
+it can do — the AI, its writes, its notices, its documents, its message
+channels, and its past, for backtests. Rules are stored in your database,
+in a schema of the crate's own (`magic_automations`), one version per edit.
+
+## Getting started
+
+```toml
+[dependencies]
+magic_automations = "0.3"
+```
+
+1. Create the role automations read as, and grant it what users may
+   automate over ([Security](#security)).
+2. Read the facts: `Catalog::introspect` ([The catalogue](#the-catalogue)),
+   and keep your schema fit for them with the [linter](#the-linter).
+3. Install the engine's tables, save rules and start it
+   ([The engine](#the-engine)).
+4. Serve its JSON from your own handlers, behind your own authorization,
+   and put the editor on a page ([A front end](#a-front-end),
+   [`vue/README.md`](vue/README.md)).
+
+[`examples/`](#examples) runs against a small shop schema.
+
+## Concepts
 
 - **A subject is a table the automations' role can read.** `SELECT` on the
   table or on some of its columns, and `USAGE` on its schema. What the role
@@ -43,11 +148,6 @@ twice:
   npm: the list of rules, a rule edited step by step — when, only if, ask
   the AI, do this, limits — the sentence it reads as, its backtest, a run's
   log and the facts, over what the engine serializes.
-
-```toml
-[dependencies]
-magic_automations = "0.3"
-```
 
 ## The catalogue
 

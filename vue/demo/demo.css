@@ -1,0 +1,793 @@
+/* The demo's look. The package's views ship without one — semantic markup,
+   `ma-*` classes and `data-*` states — and an app styles them, or wraps
+   them with its design system. This is one way. */
+
+:root {
+  --bg: #f5f6fa;
+  --card: #ffffff;
+  --ink: #1d2433;
+  --muted: #667085;
+  --line: #e3e6ee;
+  --soft: #f8f9fc;
+  --accent: #4f46e5;
+  --accent-soft: #eef0ff;
+  --ok: #067647;
+  --ok-soft: #e7f6ee;
+  --warn: #b54708;
+  --warn-soft: #fff4e5;
+  --bad: #c01048;
+  --bad-soft: #fff0f3;
+  --ai: #7a2ee0;
+  --ai-soft: #f4edff;
+  --radius: 12px;
+  color-scheme: light;
+  font:
+    14px/1.45 system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    Arial,
+    sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+h1 {
+  font-size: 22px;
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+a {
+  color: var(--accent);
+}
+
+/* The page around the views. */
+.demo-bar {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 12px 28px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+.demo-brand {
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.demo-logo {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-right: 6px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+}
+.demo-nav {
+  display: flex;
+  gap: 4px;
+}
+.demo-nav a,
+.demo-tabs a {
+  padding: 6px 12px;
+  border-radius: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 500;
+}
+.demo-nav a[aria-current],
+.demo-tabs a[aria-current] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.demo-source {
+  margin-left: auto;
+  font-size: 13px;
+}
+.demo-note {
+  margin: 0;
+  padding: 8px 28px;
+  background: var(--accent-soft);
+  color: #3b3a8f;
+  font-size: 13px;
+}
+.demo-main {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 22px 28px 48px;
+}
+.demo-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+}
+.demo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+.demo-search {
+  width: 260px;
+}
+.demo-muted {
+  color: var(--muted);
+}
+.demo-activity {
+  color: var(--ink);
+}
+.demo-back {
+  display: inline-block;
+  margin-bottom: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 13px;
+}
+.demo-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.demo-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 14px 0 18px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.demo-invoice {
+  font-weight: 600;
+  margin-right: 8px;
+}
+
+/* Controls. */
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  color: inherit;
+}
+input[type='text'],
+input[type='search'],
+input[type='number'],
+input[type='time'],
+input[type='datetime-local'],
+input:not([type]),
+select,
+textarea {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+}
+input[type='number'] {
+  width: 110px;
+}
+textarea {
+  min-height: 60px;
+  resize: vertical;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+button {
+  cursor: pointer;
+  padding: 6px 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+input[type='radio'],
+input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+
+/* The list of rules. */
+.ma-rules {
+  width: 100%;
+  border-collapse: collapse;
+}
+.ma-rules th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.ma-rules td {
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.ma-rules tbody tr {
+  cursor: pointer;
+}
+.ma-rules tbody tr:hover {
+  background: var(--soft);
+}
+.ma-rule-name {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  font-size: 15px;
+  text-align: left;
+}
+.ma-rule-subject {
+  color: var(--muted);
+  font-size: 13px;
+}
+.ma-ai,
+.ma-state {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ma-ai {
+  margin-right: 6px;
+  background: var(--ai-soft);
+  color: var(--ai);
+}
+.ma-state[data-state='active'] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.ma-state[data-state='halted'] {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.ma-state[data-state='inactive'] {
+  background: #f0f1f4;
+  color: var(--muted);
+}
+
+/* The editor: the steps, and beside them the sentence and the backtest. */
+.ma-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 410px;
+  gap: 22px;
+  align-items: start;
+}
+.ma-steps {
+  grid-column: 1;
+  grid-row: 1;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  counter-reset: step;
+  display: grid;
+  gap: 14px;
+}
+.demo-aside {
+  grid-column: 2;
+  grid-row: 1;
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 14px;
+}
+.ma-steps > li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 44px;
+}
+.ma-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 16px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+}
+.ma-steps > li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 13px;
+  top: 48px;
+  bottom: -14px;
+  width: 2px;
+  background: #d9dcf7;
+}
+.ma-steps > li[data-problems] {
+  --accent: var(--bad);
+}
+.ma-step {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 18px 16px;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+.ma-step-title {
+  margin: 0;
+  font-size: 15px;
+}
+.ma-step[data-step='ask'] .ma-step-title {
+  color: var(--ai);
+}
+.ma-field {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  justify-items: start;
+}
+.ma-field input[type='text'],
+.ma-field textarea {
+  width: min(520px, 100%);
+}
+.ma-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0;
+}
+.ma-field > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ma-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ma-choices label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ma-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ma-empty {
+  margin: 0;
+  color: var(--muted);
+  font-style: italic;
+}
+.ma-problem {
+  color: var(--bad);
+  font-size: 12px;
+}
+[data-invalid] > input,
+[data-invalid] > select,
+[data-invalid] > textarea {
+  border-color: var(--bad);
+}
+.ma-interval {
+  display: inline-flex;
+  gap: 6px;
+}
+.ma-interval input[type='number'] {
+  width: 80px;
+}
+
+/* Conditions. */
+.ma-condition {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  width: 100%;
+}
+.ma-clause {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ma-and {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.ma-remove {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ma-remove:hover {
+  color: var(--bad);
+}
+.ma-add {
+  border: 1px dashed #b4b9f0;
+  color: var(--accent);
+  background: #fff;
+  font-weight: 500;
+}
+
+/* Actions, and what runs after them. */
+.ma-actions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+.ma-action {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+  padding: 10px 14px 14px;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.ma-action-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.ma-action-kind {
+  font-weight: 600;
+  margin-right: auto;
+}
+.ma-action-header button {
+  padding: 2px 8px;
+  font-size: 12px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.ma-then {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  width: 100%;
+  padding-left: 14px;
+  border-left: 2px solid #c9ccf5;
+}
+.ma-insert {
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ma-field:has(.ma-insert) {
+  grid-template-columns: minmax(0, 460px) auto;
+  align-items: start;
+  width: 100%;
+}
+.ma-field:has(.ma-insert) > input,
+.ma-field:has(.ma-insert) > textarea {
+  width: 100%;
+}
+.ma-step[data-step='ask'] fieldset.ma-field {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px 16px;
+  width: 100%;
+}
+.ma-step[data-step='limits'] .ma-field:has(input[type='time']) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ma-step[data-step='limits'] .ma-field:has(input[type='time']) > label {
+  flex-basis: 100%;
+}
+.ma-field:has(.ma-insert) > .ma-label {
+  grid-column: 1 / -1;
+}
+
+/* The sentence. */
+.ma-sentence,
+.ma-backtest {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+}
+.ma-sentence {
+  border-left: 4px solid var(--accent);
+}
+.ma-sentence-title,
+.ma-backtest-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.ma-sentence p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.ma-sentence strong {
+  color: var(--accent);
+}
+
+/* The backtest. */
+.ma-backtest {
+  display: grid;
+  gap: 10px;
+}
+.ma-backtest[aria-busy='true'] {
+  opacity: 0.55;
+}
+.ma-backtest > button {
+  justify-self: start;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.ma-figures {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  margin: 0;
+}
+.ma-figures > div {
+  display: flex;
+  justify-content: space-between;
+  grid-column: 1 / -1;
+  font-size: 13px;
+  padding: 3px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.ma-figures > div[data-depth='2'] {
+  padding-left: 16px;
+  color: var(--muted);
+}
+.ma-figures > div[data-depth='3'] {
+  padding-left: 32px;
+  color: var(--muted);
+}
+.ma-figures > div:nth-child(-n + 2) {
+  grid-column: auto;
+  flex-direction: column-reverse;
+  border: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.ma-figures > div:nth-child(-n + 2) dd {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--accent);
+}
+.ma-figures > div:nth-child(-n + 2) dt {
+  color: #3b3a8f;
+}
+.ma-figures dd {
+  margin: 0;
+}
+.ma-backtest-rows {
+  display: block;
+  max-height: 230px;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.ma-backtest-rows th {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  text-align: left;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.ma-backtest-rows th,
+.ma-backtest-rows td {
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+/* A run's log. */
+.ma-run header h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.ma-run header p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  display: flex;
+  gap: 14px;
+}
+.ma-run-rows {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0;
+  display: grid;
+  gap: 10px;
+}
+.ma-run-rows > li {
+  border: 1px solid var(--line);
+  border-left: 4px solid #d0d5dd;
+  border-radius: 10px;
+  padding: 10px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 24px;
+}
+.ma-run-rows > li[data-fired] {
+  border-left-color: var(--ok);
+}
+.ma-run-rows h4 {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 15px;
+}
+.ma-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.ma-facts > div {
+  display: contents;
+}
+.ma-facts dt {
+  color: var(--muted);
+}
+.ma-facts dd {
+  margin: 0;
+}
+.ma-run-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.ma-jobs {
+  grid-column: 2;
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.ma-jobs li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.ma-job-action {
+  font-weight: 600;
+}
+.ma-jobs li::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.ma-jobs li[data-state='done']::before {
+  background: var(--ok);
+}
+.ma-jobs li[data-state='waiting']::before,
+.ma-jobs li[data-state='retrying']::before {
+  background: var(--warn);
+}
+.ma-jobs li[data-state='dead']::before {
+  background: var(--bad);
+}
+.ma-run footer {
+  color: var(--muted);
+}
+
+/* A rule's versions. */
+.ma-versions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.ma-versions li {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ma-versions li[data-current] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.ma-versions button {
+  font-weight: 600;
+  padding: 2px 10px;
+}
+.ma-versions time,
+.ma-versions span {
+  color: var(--muted);
+}
+
+/* The facts. */
+.ma-catalogue {
+  display: grid;
+  gap: 18px;
+}
+.ma-subject {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+.ma-subject h3 {
+  margin: 0;
+}
+.ma-subject h4 {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ma-subject p {
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+.ma-subject table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.ma-subject th,
+.ma-subject td {
+  text-align: left;
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ma-subject tr:not([data-usable]) {
+  color: var(--muted);
+}

@@ -1,3 +1,12 @@
+//! Let the people who use your application write their own automations —
+//! *when something becomes true, do this* — safely, over its PostgreSQL
+//! data: rules checked against the schema when they are saved, run on
+//! events, schedules or demand, with limits, durable actions, a log of
+//! every run and a test against the past. The editor for Vue 3 is
+//! [`magic_automations_vue`](https://www.npmjs.com/package/magic_automations_vue);
+//! a [live demo](https://rsansores.github.io/magic_automations/) runs in the
+//! browser.
+//!
 //! The facts a PostgreSQL application can automate over, read from the
 //! database itself.
 //!

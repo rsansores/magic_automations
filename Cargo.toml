@@ -1,7 +1,7 @@
 [package]
 name = "magic_automations"
 version = "0.3.0"
-description = "Automations over a PostgreSQL application's own facts: the tables a role can read, CEL conditions and aggregations checked against them, and an engine that runs versioned rules on events, sweeps and demand, with guards, durable jobs, a run log and backtests"
+description = "Let the users of your app write their own automations over its PostgreSQL data: rules checked against the schema, run on events, schedules or demand, with guards, durable once-only actions, a run log and backtests"
 keywords = ["postgres", "automation", "cel", "rules", "sqlx"]
 categories = ["database", "development-tools"]
 edition = "2021"
@@ -13,7 +13,7 @@ repository = "https://github.com/rsansores/magic_automations"
 authors = ["Ricardo Sansores <ricardo@ssf.mx>"]
 readme = "README.md"
 documentation = "https://docs.rs/magic_automations"
-exclude = [".github/", "scripts/", "deny.toml", "vue/"]
+exclude = [".github/", "docs/", "scripts/", "deny.toml", "vue/"]
 
 [features]
 # `Serialize` and `Deserialize` for what is stored as data: formulas,

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// Every view over the crate's fixtures: the rules, one open in the editor
-// beside its sentence and backtest, a run's log and the facts. Unstyled, as
-// the package ships them.
-import { ref } from 'vue'
+// The demo: a made-up invoicing app whose users write their own
+// automations. Every view of the package, styled by demo.css over the
+// `ma-*` classes, over made-up data; the backtest runs in the browser
+// (ledger.ts) where an app would call its server.
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef } from 'vue'
 import {
   BacktestPanel,
   FactCatalogue,
@@ -11,51 +12,198 @@ import {
   RuleSentence,
   RuleVersions,
   RunLog,
-  type Catalogue,
+  type Backtest,
   type Definition,
+  type Messages,
   type Rule,
 } from '../src/index.js'
-import backtest from '../src/core/contract/fixtures/backtest.js'
-import listing from '../src/core/contract/fixtures/listing.js'
-import log from '../src/core/contract/fixtures/log.js'
-import rules from '../src/core/contract/fixtures/rules.js'
-import versions from '../src/core/contract/fixtures/versions.js'
+import { catalogue, listing, names } from './catalogue.js'
+import { backtest } from './ledger.js'
+import { log, rules, versions } from './rules.js'
 
-const catalogue: Catalogue = {
-  facts: listing,
-  events: [{ type: 'order.placed.v1', subject: 'orders' }],
-  operations: [
-    {
-      name: 'hold_order',
-      subject: 'orders',
-      input: { type: 'object', properties: { order: { type: 'string' }, note: { type: 'string' } } },
-    },
-  ],
-  documents: [{ name: 'statement' }],
-  audiences: [{ name: 'sales' }, { name: 'managers' }],
-  templates: [{ name: 'order_note', channel: 'whatsapp', variables: ['1'] }],
+type Route =
+  { view: 'rules' } | { view: 'facts' } | { view: 'rule'; id: number; tab: 'steps' | 'run' | 'history' }
+
+function parse(hash: string): Route {
+  const [, first, id, tab] = hash.replace(/^#/, '').split('/')
+  if (first === 'facts') return { view: 'facts' }
+  if (first === 'rules' && rules.some((r) => r.id === Number(id)))
+    return { view: 'rule', id: Number(id), tab: tab === 'run' || tab === 'history' ? tab : 'steps' }
+  return { view: 'rules' }
+}
+const route = shallowRef(parse(location.hash))
+const follow = () => (route.value = parse(location.hash))
+window.addEventListener('hashchange', follow)
+onBeforeUnmount(() => window.removeEventListener('hashchange', follow))
+
+const query = ref('')
+const factQuery = ref('')
+const rule = computed<Rule | null>(() => {
+  const r = route.value
+  return r.view === 'rule' ? (rules.find((x) => x.id === r.id) ?? null) : null
+})
+const tab = computed(() => (route.value.view === 'rule' ? route.value.tab : null))
+// Each rule's draft, kept while the tabs change and handed back to the
+// editor: an edit stays on screen, and the backtest tests what is shown.
+const drafts = shallowReactive(new Map<number, Definition>())
+const draft = computed(() => (rule.value ? (drafts.get(rule.value.id) ?? rule.value.definition) : null))
+
+// What each running rule did lately: made up, as the ledger is — its own
+// definition tested over the last 30 days.
+const activity = new Map(
+  rules.filter((r) => r.active && !r.halted).map((r) => [r.id, backtest(r.definition, 30).firings.length]),
+)
+
+function run(days: number): Promise<Backtest> {
+  const tested = draft.value!
+  const { id, version } = rule.value!
+  return new Promise((resolve, reject) =>
+    setTimeout(() => {
+      try {
+        resolve(backtest(tested, days, id, version))
+      } catch (e) {
+        reject(e)
+      }
+    }, 450),
+  )
 }
 
-const open = ref<Rule>(rules[0]!)
-const draft = ref<Definition>(open.value.definition)
-const query = ref('')
+const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+const shown = (path: string, value: unknown) =>
+  typeof value === 'number' && /balance|total/.test(path) ? money.format(value) : String(value)
+// The host's words over the package's: its events read as "an invoice is paid".
+const messages: Messages = {
+  en: {
+    'sentence.when.event': 'When {events}',
+    'backtest.firings': { one: 'time it would have fired', other: 'times it would have fired' },
+    'backtest.rows': { one: 'invoice', other: 'different invoices' },
+    'backtest.row': 'Invoice',
+  },
+}
+const factsShown = (facts: Record<string, unknown>) =>
+  Object.entries(facts).filter(([path]) => path !== 'number' && path !== 'customer.name')
+const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
 </script>
 
 <template>
-  <main>
-    <input v-model="query" type="search" placeholder="Search" />
-    <RuleList :rules="rules" :query="query" :catalogue="catalogue" @open="open = $event" />
-    <h2>{{ open.name }}</h2>
-    <RuleVersions v-if="open.id === 1" :versions="versions" />
-    <RuleEditor :definition="open.definition" :catalogue="catalogue" @change="draft = $event">
-      <template #runs-as>Runs as the automations’ role.</template>
-      <template #aside="{ editor }">
-        <RuleSentence :sentence="editor.sentence.value" :title="editor.t('sentence.title')" />
-        <BacktestPanel :backtest="backtest" :definition="draft" />
+  <div class="demo">
+    <header class="demo-bar">
+      <a class="demo-brand" href="#/"><span class="demo-logo" aria-hidden="true">⚡</span> Acme Invoicing</a>
+      <nav class="demo-nav">
+        <a href="#/" :aria-current="route.view !== 'facts' ? 'page' : undefined">Automations</a>
+        <a href="#/facts" :aria-current="route.view === 'facts' ? 'page' : undefined">Facts</a>
+      </nav>
+      <a class="demo-source" href="https://github.com/rsansores/magic_automations"
+        >magic_automations on GitHub</a
+      >
+    </header>
+    <p class="demo-note">
+      A made-up invoicing app whose users write their own automations, with the
+      <strong>magic_automations</strong> editor. Everything runs in your browser on made-up data: nothing is
+      saved or sent.
+    </p>
+
+    <main class="demo-main">
+      <section v-if="route.view === 'rules'" class="demo-card">
+        <div class="demo-head">
+          <h1>Automations</h1>
+          <input v-model="query" type="search" class="demo-search" placeholder="Search rules" />
+        </div>
+        <RuleList
+          :rules="rules"
+          :query="query"
+          :catalogue="catalogue"
+          :names="names"
+          :messages="messages"
+          @open="open"
+        >
+          <template #activity="{ row }">
+            <span v-if="activity.has(row.id)" class="demo-activity">
+              would have fired {{ activity.get(row.id) }} times in the last 30 days
+            </span>
+            <span v-else class="demo-muted">—</span>
+          </template>
+        </RuleList>
+      </section>
+
+      <section v-else-if="route.view === 'facts'" class="demo-card">
+        <div class="demo-head">
+          <h1>What a rule can look at</h1>
+          <input v-model="factQuery" type="search" class="demo-search" placeholder="Search facts" />
+        </div>
+        <p class="demo-muted">
+          Read from the database itself: the tables and columns the automations’ role may read, their
+          comments, and the relations their foreign keys make.
+        </p>
+        <FactCatalogue :listing="listing" :query="factQuery" :names="names" />
+      </section>
+
+      <template v-else-if="rule && draft">
+        <a class="demo-back" href="#/">← All automations</a>
+        <div class="demo-title">
+          <h1>{{ rule.name }}</h1>
+          <span class="ma-state" :data-state="rule.halted ? 'halted' : rule.active ? 'active' : 'inactive'">
+            {{ rule.halted ? 'Halted' : rule.active ? 'Active' : 'Inactive' }}
+          </span>
+          <span class="demo-muted">version {{ rule.version }}</span>
+        </div>
+        <nav class="demo-tabs">
+          <a :href="`#/rules/${rule.id}`" :aria-current="tab === 'steps' ? 'page' : undefined">Steps</a>
+          <a :href="`#/rules/${rule.id}/run`" :aria-current="tab === 'run' ? 'page' : undefined">Last run</a>
+          <a :href="`#/rules/${rule.id}/history`" :aria-current="tab === 'history' ? 'page' : undefined"
+            >History</a
+          >
+        </nav>
+
+        <RuleEditor
+          v-if="tab === 'steps'"
+          :key="rule.id"
+          :definition="draft"
+          :catalogue="catalogue"
+          :names="names"
+          :messages="messages"
+          @change="drafts.set(rule.id, $event)"
+        >
+          <template #runs-as>
+            <p class="ma-hint">
+              Runs as the automations’ database role: it sees only the rows that role may.
+            </p>
+          </template>
+          <template #aside="{ editor }">
+            <div class="demo-aside">
+              <RuleSentence :sentence="editor.sentence.value" :title="editor.t('sentence.title')" />
+              <BacktestPanel :definition="draft" :run="run" :messages="messages">
+                <template #row="{ row }">
+                  <span class="demo-invoice">{{ row.facts.number }}</span>
+                  <span class="demo-muted">{{ row.facts['customer.name'] }}</span>
+                </template>
+              </BacktestPanel>
+            </div>
+          </template>
+        </RuleEditor>
+
+        <section v-else-if="tab === 'run'" class="demo-card">
+          <RunLog v-if="rule.id === 1" :entries="log" :messages="messages">
+            <template #row="{ row }">
+              {{ row.facts.number }} <span class="demo-muted">· {{ row.facts['customer.name'] }}</span>
+            </template>
+            <template #facts="{ row }">
+              <dl class="ma-facts">
+                <div v-for="[path, value] in factsShown(row.facts)" :key="path">
+                  <dt>{{ names.fact!('invoices', path) }}</dt>
+                  <dd>{{ shown(path, value) }}</dd>
+                </div>
+              </dl>
+            </template>
+          </RunLog>
+          <RunLog v-else :entries="[]" />
+        </section>
+
+        <section v-else class="demo-card">
+          <RuleVersions v-if="rule.id === 1" :versions="versions" :current="rule.version" />
+          <p v-else class="ma-empty">One version: the first.</p>
+        </section>
       </template>
-    </RuleEditor>
-    <pre>{{ JSON.stringify(draft, null, 2) }}</pre>
-    <RunLog :entries="log" />
-    <FactCatalogue :listing="listing" />
-  </main>
+    </main>
+  </div>
 </template>

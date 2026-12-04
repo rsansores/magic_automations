@@ -1,7 +1,7 @@
 {
   "name": "magic_automations_vue",
   "version": "0.3.0",
-  "description": "The magic_automations editor for Vue 3: a rule's steps, the sentence it reads as, its backtest, a run's log and the facts it can use \u2014 headless, or as unstyled views a design system wraps.",
+  "description": "The editor for magic_automations, in Vue 3: let the users of your app build their own automations step by step \u2014 when, only if, ask the AI, do this, limits \u2014 read them as a sentence, test them against the past, and see what a run did.",
   "type": "module",
   "license": "MIT OR Apache-2.0",
   "homepage": "https://github.com/rsansores/magic_automations/tree/main/vue",
@@ -45,6 +45,7 @@
   },
   "scripts": {
     "dev": "vite --host --port 5198",
+    "build:demo": "BUILD_DEMO=1 vite build",
     "build": "vite build && vue-tsc -p tsconfig.build.json && node scripts/finish-build.js",
     "check:pack": "pnpm run build && publint --strict --pack pnpm && attw --pack . --profile esm-only",
     "prepack": "cp ../LICENSE-MIT ../LICENSE-APACHE . && pnpm run build",
