@@ -957,7 +957,15 @@ fn strays(answer: &Map<String, Value>, written: &Map<String, Value>, missing: &m
         }
     }
     if !strays.is_empty() {
-        let keys: Vec<String> = strays.iter().map(|k| format!("`{}`", shown(k))).collect();
+        const MOST_SAID: usize = 8;
+        let mut keys: Vec<String> = strays
+            .iter()
+            .take(MOST_SAID)
+            .map(|k| format!("`{}`", shown(k)))
+            .collect();
+        if strays.len() > MOST_SAID {
+            keys.push(format!("{} more", strays.len() - MOST_SAID));
+        }
         let reason = format!(
             "the AI wrote {}, which a draft has not, and it was left out",
             keys.join(", ")
@@ -980,12 +988,12 @@ fn shown(key: &str) -> String {
 /// list, what was said of anything in it goes, and each part under an item
 /// after it names the item before.
 fn shift(missing: &mut Vec<Missing>, list: &[Segment], index: usize) {
-    for m in missing.iter_mut() {
+    missing.retain_mut(|m| {
         let Some(mut at) = segments(&m.part) else {
-            continue;
+            return true;
         };
         if at.len() <= list.len() || at[..list.len()] != *list {
-            continue;
+            return true;
         }
         match at[list.len()] {
             // Why the item went is said at its list; what was in it went
@@ -993,15 +1001,15 @@ fn shift(missing: &mut Vec<Missing>, list: &[Segment], index: usize) {
             Segment::Index(j) if j == index && at.len() == list.len() + 1 => {
                 m.part = render(list);
             }
-            Segment::Index(j) if j == index => m.part.clear(),
+            Segment::Index(j) if j == index => return false,
             Segment::Index(j) if j > index => {
                 at[list.len()] = Segment::Index(j - 1);
                 m.part = render(&at);
             }
             _ => {}
         }
-    }
-    missing.retain(|m| !m.part.is_empty());
+        true
+    });
 }
 
 /// The gaps the AI says the description leaves, as far as each names a
@@ -1279,11 +1287,13 @@ fn refuse(missing: &mut Vec<Missing>, part: &str, reason: String) {
 /// The step `part` is in, in the editor's order.
 fn step(part: &str) -> u8 {
     match part.split(['.', '[']).next().unwrap_or_default() {
-        "subject" | "trigger" | "time_zone" => 0,
         "facts" | "condition" => 1,
         "ask" => 2,
         "actions" => 3,
-        _ => 4,
+        "guards" => 4,
+        // `subject`, `trigger`, `time_zone`, and what is no part of a rule,
+        // as the package's `stepOf` places them.
+        _ => 0,
     }
 }
 
@@ -1897,13 +1907,13 @@ mod tests {
         assert_eq!(
             parts(&missing),
             [
+                ("", MissingKind::Refused),
+                ("priority", MissingKind::Refused),
                 ("facts", MissingKind::Refused),
                 ("ask", MissingKind::Refused),
                 ("actions", MissingKind::Refused),
                 ("actions[0].audience", MissingKind::Refused),
-                ("", MissingKind::Refused),
                 ("guards.max_per_day", MissingKind::Refused),
-                ("priority", MissingKind::Refused),
             ]
         );
         let detail = |part: &str| &missing.iter().find(|m| m.part == part).unwrap().detail;
@@ -1917,6 +1927,28 @@ mod tests {
             detail("actions[0].audience").contains("beside `colour`")
                 && detail("actions[0].audience").ends_with("Who?")
         );
+    }
+
+    #[test]
+    fn a_stray_key_is_said_when_the_checks_take_out_a_part() {
+        let (_, missing) = settled(json!({
+            "definition": {
+                "subject": "orders",
+                "trigger": {"on": "manual"},
+                "facts": [{"name": "made_up", "formula": {"aggregate": {
+                    "function": "count", "list": "purchases"
+                }}}],
+                "actions": [{"do": "notify", "audience": "sales", "title": "x", "body": "-"}],
+                "actions[0]": {},
+            },
+            "unresolved": [],
+            "notes": "a stray",
+        }));
+        assert_eq!(
+            parts(&missing),
+            [("", MissingKind::Refused), ("facts", MissingKind::Refused)]
+        );
+        assert!(missing[0].detail.contains("`notes`, `actions[0]`"));
     }
 
     #[test]
