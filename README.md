@@ -761,7 +761,8 @@ What a front end reads is serialized as JSON: `Rule`, `Version`,
 `LogEntry`, `Backtest`, `Drafted` and `Invalid` (`{"part", "reason"}`, the part as a
 path into the rule's JSON), each moment in RFC 3339 and each row's key as
 the JSON of its values; a `Definition` is read and written as it is
-stored. `Facts::listing` lists every subject, the facts a path reaches on
+stored, and `Definition::from_json` reads what an editor sends: a key no
+rule has, or anything else that does not read, is an `Invalid` at its part. `Facts::listing` lists every subject, the facts a path reaches on
 it and its relations, for an editor's pickers.
 [`magic_automations_vue`](vue/README.md) is the editor over them, released
 with the crate at its version; its types are generated from these.

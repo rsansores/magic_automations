@@ -1,4 +1,4 @@
-use super::Interval;
+use super::{Interval, Invalid};
 use crate::Formula;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -76,6 +76,31 @@ impl Definition {
             actions: Vec::new(),
             time_zone: utc(),
         }
+    }
+
+    /// A rule read from its JSON, as it is stored and as an editor sends
+    /// it: a key no part of a rule has is refused, as is anything else
+    /// that does not read.
+    ///
+    /// ```
+    /// use magic_automations::engine::Definition;
+    ///
+    /// let typo = serde_json::json!({
+    ///     "subject": "customers", "trigger": {"on": "manual"}, "actions": [],
+    ///     "facts": [{"name": "paid", "formula": {"aggregate": {
+    ///         "function": "count", "list": "orders_by_customer", "widow": "30d"
+    ///     }}}]
+    /// });
+    /// let refused = Definition::from_json(typo).unwrap_err();
+    /// assert_eq!(refused.part(), "facts[0].formula.aggregate.widow");
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part as a check names it — the key itself
+    /// when there is no such key, the key missing when one is — and why.
+    pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
+        crate::strict::read(json).map_err(|(part, reason)| Invalid::new(part, reason))
     }
 
     /// The rule, with one more calculated fact of its own.
@@ -166,7 +191,7 @@ impl CalculatedFact {
 
 /// What sets a rule off. Any rule also runs when it is asked to
 /// ([`Engine::run`](super::Engine::run)).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "on", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -193,7 +218,7 @@ pub enum Trigger {
 
 /// Where an event names the rows of the subject it is about: a value of the
 /// subject's primary key, which has one column, or a list of them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -503,7 +528,7 @@ impl AiCondition {
 /// run twice for one firing. Text may hold `{{path}}`, a fact of the row
 /// (read when it fired); `{{ai.<field>}}`, what the AI condition
 /// extracted; and in what an action runs after, its result.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -629,7 +654,7 @@ pub enum Channel {
 }
 
 /// What a message says.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -673,6 +698,140 @@ impl Variable {
         Variable {
             name: name.into(),
             value: value.into(),
+        }
+    }
+}
+
+/// The tagged enums of a rule, as their JSON is read: each through an
+/// externally tagged mirror ([`crate::strict`]), so that a key no shape has
+/// is refused at its path.
+mod shapes {
+    use super::{Action, Channel, Content, EventKey, Interval, Schedule, Trigger, Variable};
+    use crate::strict::{externally_tagged, internally_tagged};
+    use serde::{Deserialize, Deserializer};
+
+    #[derive(Deserialize)]
+    #[serde(remote = "Trigger", rename_all = "snake_case", deny_unknown_fields)]
+    enum TriggerShape {
+        Event {
+            types: Vec<String>,
+            #[serde(default)]
+            key: EventKey,
+        },
+        Sweep {
+            schedule: Schedule,
+        },
+        Manual {},
+    }
+
+    #[derive(Deserialize)]
+    #[serde(remote = "EventKey", rename_all = "snake_case")]
+    enum EventKeyShape {
+        Subject,
+        Body(String),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(remote = "Action", rename_all = "snake_case", deny_unknown_fields)]
+    enum ActionShape {
+        Notify {
+            audience: String,
+            title: String,
+            body: String,
+        },
+        Send {
+            channel: Channel,
+            to: String,
+            content: Content,
+        },
+        Execute {
+            operation: String,
+            input: serde_json::Value,
+        },
+        Document {
+            kind: String,
+            #[serde(default)]
+            then: Vec<Action>,
+        },
+        Ask {
+            question: String,
+            #[serde(default)]
+            facts: Vec<String>,
+            #[serde(default)]
+            then: Vec<Action>,
+        },
+        FollowUp {
+            after: Interval,
+            #[serde(default)]
+            recheck: Option<String>,
+            then: Vec<Action>,
+        },
+        Approval {
+            audience: String,
+            title: String,
+            message: String,
+            expires: Interval,
+            then: Vec<Action>,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(remote = "Content", rename_all = "snake_case", deny_unknown_fields)]
+    enum ContentShape {
+        Template {
+            name: String,
+            #[serde(default)]
+            language: Option<String>,
+            #[serde(default)]
+            variables: Vec<Variable>,
+        },
+        Text {
+            #[serde(default)]
+            subject: Option<String>,
+            text: String,
+        },
+    }
+
+    /// Reads `$ty` through its mirror `$shape`, at the JSON given.
+    macro_rules! through {
+        ($ty:ty, $shape:literal) => {
+            |json| {
+                #[derive(Deserialize)]
+                struct Shape(#[serde(with = $shape)] $ty);
+                serde_path_to_error::deserialize(json).map(|Shape(read)| read)
+            }
+        };
+    }
+
+    impl<'de> Deserialize<'de> for Trigger {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            internally_tagged(deserializer, "on", through!(Trigger, "TriggerShape"))
+        }
+    }
+
+    impl<'de> Deserialize<'de> for EventKey {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            externally_tagged(
+                deserializer,
+                &["subject", "body"],
+                through!(EventKey, "EventKeyShape"),
+            )
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Action {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            internally_tagged(deserializer, "do", through!(Action, "ActionShape"))
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Content {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            externally_tagged(
+                deserializer,
+                &["template", "text"],
+                through!(Content, "ContentShape"),
+            )
         }
     }
 }
@@ -763,5 +922,186 @@ mod tests {
             "subject": "customers", "trigger": {"on": "manual"}, "actions": [], "colour": "red"
         });
         assert!(serde_json::from_value::<Definition>(unknown).is_err());
+    }
+
+    /// A rule with every shape a rule holds, each object of it at a path.
+    fn every_shape() -> (serde_json::Value, Vec<&'static str>) {
+        let rule = serde_json::json!({
+            "subject": "customers",
+            "trigger": {"on": "event", "types": ["payment.recorded.v1"], "key": {"body": "/id"}},
+            "facts": [{"name": "ratio", "formula": {"divide": [
+                {"aggregate": {"function": "count", "list": "orders_by_customer", "window": "30d", "time": "placed_at"}},
+                {"number": 4.0}
+            ]}}],
+            "condition": "ratio > 1.0",
+            "ask": {"question": "Is {{name}} upset?", "facts": ["name"], "threshold": 0.8},
+            "guards": {"cooldown": "1d", "quiet_hours": {"from": "21:00", "to": "08:00"}},
+            "actions": [
+                {"do": "follow_up", "after": "3d", "then": [
+                    {"do": "send", "channel": "whatsapp", "to": "{{phone}}", "content": {"template": {
+                        "name": "reminder", "variables": [{"name": "1", "value": "{{name}}"}]
+                    }}}
+                ]},
+                {"do": "approval", "audience": "sales", "title": "t", "message": "m", "expires": "1d", "then": [
+                    {"do": "document", "kind": "statement", "then": [
+                        {"do": "ask", "question": "q", "then": [
+                            {"do": "notify", "audience": "sales", "title": "t", "body": "{{ai.answer}}"}
+                        ]}
+                    ]}
+                ]},
+                {"do": "send", "channel": "email", "to": "a@b.c", "content": {"text": {"text": "hi"}}},
+                {"do": "execute", "operation": "hold", "input": {"any": "key"}}
+            ]
+        });
+        let objects = vec![
+            "",
+            "trigger",
+            "facts[0]",
+            "facts[0].formula.divide[0].aggregate",
+            "ask",
+            "guards",
+            "guards.quiet_hours",
+            "actions[0]",
+            "actions[0].then[0]",
+            "actions[0].then[0].content.template",
+            "actions[0].then[0].content.template.variables[0]",
+            "actions[1].then[0].then[0].then[0]",
+            "actions[2].content.text",
+            "actions[3]",
+        ];
+        (rule, objects)
+    }
+
+    /// `part` as a JSON pointer.
+    fn pointer(part: &str) -> String {
+        part.split(['.', '['])
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("/{}", s.trim_end_matches(']')))
+            .collect()
+    }
+
+    #[test]
+    fn a_key_no_shape_has_is_refused_where_it_is() {
+        let (rule, objects) = every_shape();
+        assert!(Definition::from_json(rule.clone()).is_ok());
+        for at in objects {
+            let mut typo = rule.clone();
+            typo.pointer_mut(&pointer(at)).unwrap()["widow"] = "30d".into();
+            let refused = Definition::from_json(typo.clone()).unwrap_err();
+            let part = if at.is_empty() {
+                "widow".to_owned()
+            } else {
+                format!("{at}.widow")
+            };
+            assert_eq!(refused.part(), part, "{refused}");
+            assert!(
+                refused.reason().starts_with("unknown field `widow`"),
+                "{refused}"
+            );
+            assert!(serde_json::from_value::<Definition>(typo).is_err(), "{at}");
+        }
+        let mut manual = rule.clone();
+        manual["trigger"] = serde_json::json!({"on": "manual", "widow": "30d"});
+        assert_eq!(
+            Definition::from_json(manual).unwrap_err().part(),
+            "trigger.widow"
+        );
+        // An execute's input is the operation's, any keys it has.
+        let mut input = rule.clone();
+        input["actions"][3]["input"]["widow"] = "30d".into();
+        assert!(Definition::from_json(input).is_ok());
+    }
+
+    #[test]
+    fn a_key_beside_a_variant_is_refused_where_it_is() {
+        let (rule, _) = every_shape();
+        for (at, key, reason) in [
+            ("facts[0].formula", "widow", "unknown field `widow`"),
+            (
+                "facts[0].formula.divide[1]",
+                "aggregate",
+                "`number` is beside `aggregate`",
+            ),
+            ("trigger.key", "widow", "unknown field `widow`"),
+            (
+                "actions[0].then[0].content",
+                "widow",
+                "unknown field `widow`",
+            ),
+        ] {
+            let mut typo = rule.clone();
+            let value = if key == "aggregate" {
+                serde_json::json!({})
+            } else {
+                "30d".into()
+            };
+            typo.pointer_mut(&pointer(at)).unwrap()[key] = value;
+            let refused = Definition::from_json(typo).unwrap_err();
+            let expected = if key == "aggregate" {
+                format!("{at}.number")
+            } else {
+                format!("{at}.{key}")
+            };
+            assert_eq!(refused.part(), expected, "{refused}");
+            assert!(refused.reason().starts_with(reason), "{refused}");
+        }
+    }
+
+    #[test]
+    fn what_does_not_read_is_refused_where_it_is() {
+        let (rule, _) = every_shape();
+        let mut cases: Vec<(serde_json::Value, &str, &str)> = Vec::new();
+        let mut edit = |change: &dyn Fn(&mut serde_json::Value), part, reason| {
+            let mut typo = rule.clone();
+            change(&mut typo);
+            cases.push((typo, part, reason));
+        };
+        edit(
+            &|r| r["actions"][1]["then"][0]["then"][0]["then"][0]["do"] = "shout".into(),
+            "actions[1].then[0].then[0].then[0].do",
+            "unknown variant `shout`",
+        );
+        edit(
+            &|r| {
+                drop(
+                    r["actions"][0]["then"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("to"),
+                )
+            },
+            "actions[0].then[0].to",
+            "missing field `to`",
+        );
+        edit(
+            &|r| drop(r["trigger"].as_object_mut().unwrap().remove("on")),
+            "trigger.on",
+            "missing field `on`",
+        );
+        edit(
+            &|r| drop(r.as_object_mut().unwrap().remove("actions")),
+            "actions",
+            "missing field `actions`",
+        );
+        edit(
+            &|r| r["ask"]["threshold"] = "high".into(),
+            "ask.threshold",
+            "invalid type",
+        );
+        edit(
+            &|r| r["facts"][0]["formula"]["divide"][0]["aggregate"]["window"] = "30x".into(),
+            "facts[0].formula.divide[0].aggregate.window",
+            "`30x` is no window",
+        );
+        edit(
+            &|r| r["actions"][0]["after"] = "soon".into(),
+            "actions[0].after",
+            "`soon`",
+        );
+        for (typo, part, reason) in cases {
+            let refused = Definition::from_json(typo).unwrap_err();
+            assert_eq!(refused.part(), part, "{refused}");
+            assert!(refused.reason().contains(reason), "{refused}");
+        }
     }
 }

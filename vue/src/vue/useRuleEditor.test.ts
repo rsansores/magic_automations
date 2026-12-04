@@ -2,6 +2,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import { describe, expect, it } from 'vitest'
 import listing from '../core/contract/fixtures/listing.js'
 import rules from '../core/contract/fixtures/rules.js'
+import unknownKey from '../core/contract/fixtures/unknown_key.js'
 import type { Definition, Invalid } from '../core/contract/types.js'
 import type { Catalogue } from '../core/catalogue.js'
 import { useRuleEditor } from './useRuleEditor.js'
@@ -391,6 +392,17 @@ describe('useRuleEditor', () => {
     expect(e.problemsInFact(0)).toEqual([])
     invalid.value = { part: 'facts[0].formula.divide[0]', reason: 'elsewhere' }
     expect(e.problemsInFact(0)).toEqual([{ part: 'facts[0].formula.divide[0]', message: 'elsewhere' }])
+    expect(e.problemsByStep.value.only_if).toBe(1)
+    scope.stop()
+  })
+
+  it('shows the crate’s refusal of a key no rule has beside the calculated fact', () => {
+    // `widow` for `window`: the crate refuses the key, at its path.
+    expect(unknownKey.invalid.part).toBe('facts[0].formula.aggregate.widow')
+    const { e, scope } = editor(ref(unknownKey.rule as Definition), ref<Invalid | null>(unknownKey.invalid))
+    expect(e.problemsInFact(0)).toEqual([
+      { part: 'facts[0].formula.aggregate.widow', message: unknownKey.invalid.reason },
+    ])
     expect(e.problemsByStep.value.only_if).toBe(1)
     scope.stop()
   })

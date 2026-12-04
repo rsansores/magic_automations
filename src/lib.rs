@@ -122,6 +122,7 @@ mod path;
 mod query;
 mod role;
 mod sql;
+mod strict;
 mod value;
 mod window;
 

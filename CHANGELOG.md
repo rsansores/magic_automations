@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.0 — unreleased
+
+- **Breaking: a rule's JSON refuses a key it does not have.** Every shape
+  of a `Definition` did but `Aggregation`, where a typo — `widow` for
+  `window` — was ignored and the fact counted over all time; it refuses one
+  now too, as do `Vocabulary` and its parts (a catalogue's `facts` aside).
+  A key beside a formula's, an event key's or a message content's variant
+  is refused as well (#25). JSON stored with such a key no longer reads.
+- **`Definition::from_json`** reads a rule's JSON and refuses what does not
+  read as an `Invalid`, naming its part as a check does — the key itself
+  when a shape has no such key (`facts[0].formula.aggregate.widow`), the
+  key missing when one is — so an editor shows it beside the part. Plain
+  `serde_json` says the same path within an action, a trigger, a formula
+  or a message's content (``at `then[1].to`: …``).
+- **`Engine::describe`** takes out and says a key the AI wrote that a rule
+  does not have, as any other part that does not read: at the part when
+  the rule has no such part, at the fact, the question or the action that
+  holds it otherwise, its reason naming the key. A gap with a key other
+  than its part and its question is not read.
+
 ## 0.6.0 — 2026-12-04
 
 Calculated facts built in the editor: a rule holds calculated facts of its
