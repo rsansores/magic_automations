@@ -100,8 +100,8 @@ pub(crate) fn check(
     }
 }
 
-/// Everything wrong with `definition`, in the order [`check`] meets it, at
-/// most one problem per part it checks; and what it reads. A subject that
+/// Everything wrong with `definition`, in the order [`check`] meets it —
+/// a part may have more than one — and what it reads. A subject that
 /// is not there is the only problem said, as nothing else can be checked.
 pub(crate) fn problems(
     definition: &Definition,

@@ -4,6 +4,9 @@
 import type { Definition, Missing } from './contract/types.js'
 import { sameDefinition } from './rule.js'
 
+/** The longest description the crate drafts from, in characters. */
+export const LONGEST_DESCRIPTION = 4000
+
 /** The value at `part` of a rule — `actions[1].audience`, `content.name`
  * through the content's `template` or `text`, which a part does not name —
  * or undefined where there is none. */

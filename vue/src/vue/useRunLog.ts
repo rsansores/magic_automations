@@ -4,7 +4,7 @@
 
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import type { Cause, Entry, Guard, LogEntry, Outcome, RunOutcome } from '../core/contract/types.js'
-import { moment } from '../core/format.js'
+import { amount, moment } from '../core/format.js'
 import { runOf, type AiView } from '../core/log.js'
 import { parseMoment } from '../core/time.js'
 import { useSpeech, type Speech } from './i18n.js'
@@ -82,11 +82,7 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
   /** What the AI cost the run, in the currency the host bills it in. */
   const cost = computed(() =>
     run.value && run.value.cost.amount > 0
-      ? t('log.cost', {
-          amount: new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 3 }).format(
-            run.value.cost.amount,
-          ),
-        })
+      ? t('log.cost', { amount: amount(run.value.cost.amount, locale.value) })
       : null,
   )
 

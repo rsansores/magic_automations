@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import listing from './contract/fixtures/listing.js'
+import vocabulary from './contract/fixtures/vocabulary.js'
 import type { Listing } from './contract/types.js'
 import {
   channelsOf,
@@ -172,5 +173,12 @@ describe('the catalogue', () => {
     expect(inputFields({ type: 'array', title: 'Lines' }).map((f) => [f.name, f.title])).toEqual([
       ['', 'Lines'],
     ])
+  })
+
+  it('read a host’s vocabulary as the crate serializes it', () => {
+    const catalogue = { facts: listing as Listing, ...vocabulary }
+    expect(eventsOf(catalogue, 'orders').map((e) => e.type)).toEqual(['order.placed.v1'])
+    expect(operationsOf(catalogue, 'orders').map((o) => o.name)).toEqual(['hold_order'])
+    expect(channelsOf(catalogue)).toEqual(['email', 'whatsapp'])
   })
 })

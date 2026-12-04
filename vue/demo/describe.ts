@@ -87,7 +87,7 @@ export function draft(text: string): Drafted {
       part: 'actions[1].audience',
       kind: 'unresolved',
       detail:
-        'Who is “the account manager”? The app has the account managers as a team, and the finance team, but no one person per customer.',
+        'Who should be told: the account managers as a team, or only this customer’s own account manager?',
     })
   }
   return { definition, missing, cost }

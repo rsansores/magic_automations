@@ -27,6 +27,7 @@ const numberFormat = cached((locale) => new Intl.NumberFormat(locale, { maximumF
 const dateTimeFormat = cached(
   (locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }),
 )
+const amountFormat = cached((locale) => new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 }))
 export const pluralRules = cached((locale) => new Intl.PluralRules(locale))
 
 /** 12,345 */
@@ -39,4 +40,10 @@ export function count(n: number, locale: string): string {
  * itself from the answer's RFC 3339. */
 export function moment(at: number, locale: string): string {
   return dateTimeFormat(locale).format(at)
+}
+
+/** What the AI cost, to three significant digits, in no currency: the host
+ * bills in its own. */
+export function amount(n: number, locale: string): string {
+  return amountFormat(locale).format(n)
 }

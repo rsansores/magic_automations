@@ -1611,6 +1611,10 @@ async fn a_description_is_drafted_from_the_schema_and_checked(pool: PgPool) {
     assert_eq!(json["missing"][1]["kind"], "unresolved");
     assert_eq!(json["missing"][1]["detail"], "Who should be told?");
     assert!(shop.engine.rules("acme").await.unwrap().is_empty());
+
+    *shop.oracle.draft.lock().unwrap() = json!("I would rather not");
+    let answered = shop.engine.describe("acme", words, &vocabulary).await;
+    assert!(matches!(answered, Err(Error::Failure(f)) if !f.is_transient()));
 }
 
 // The log.

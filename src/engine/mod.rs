@@ -278,7 +278,7 @@ pub enum Error {
     #[error("broker: {0}")]
     Broker(String),
     /// A description cannot be drafted from: empty, or too long.
-    #[error("{0}")]
+    #[error("description: {0}")]
     Description(String),
 }
 

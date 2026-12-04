@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import drafted from '../core/contract/fixtures/drafted.js'
 import listing from '../core/contract/fixtures/listing.js'
 import type { Definition, Drafted } from '../core/contract/types.js'
+import { LONGEST_DESCRIPTION } from '../core/describe.js'
 import { emptyDefinition } from '../core/rule.js'
 import { useDescribe } from './useDescribe.js'
 import { useRuleEditor } from './useRuleEditor.js'
@@ -14,7 +15,7 @@ function setup(describe: (text: string) => Promise<Drafted>) {
   const saved = ref<Definition>(emptyDefinition('orders'))
   const { editor, box } = scope.run(() => {
     const editor = useRuleEditor({ definition: saved, catalogue, locale: 'en' })
-    return { editor, box: useDescribe({ describe, fill: editor.fill }) }
+    return { editor, box: useDescribe({ describe, fill: editor.fill, current: () => editor.draft.value }) }
   })!
   return { editor, box, saved, scope }
 }
@@ -82,6 +83,35 @@ describe('useDescribe', () => {
     answer(drafted as Drafted)
     await first
     expect(box.drafted.value).toEqual(drafted)
+    scope.stop()
+  })
+
+  it('fills no draft that comes after the editor changed, until asked', async () => {
+    let answer!: (d: Drafted) => void
+    const { editor, box, scope } = setup(() => new Promise<Drafted>((resolve) => (answer = resolve)))
+    box.text.value = 'anything'
+    const asked = box.submit()
+    editor.setTimeZone('America/Mexico_City')
+    answer(drafted as Drafted)
+    await asked
+    expect(box.stale.value).toBe(true)
+    expect(editor.draft.value.time_zone).toBe('America/Mexico_City')
+    box.fillAnyway()
+    expect(box.stale.value).toBe(false)
+    expect(editor.draft.value.condition).toBe('total > 1000.0')
+    scope.stop()
+  })
+
+  it('sends no description longer than the crate drafts from', async () => {
+    let calls = 0
+    const { box, scope } = setup(async () => {
+      calls++
+      return drafted as Drafted
+    })
+    box.text.value = 'x'.repeat(LONGEST_DESCRIPTION + 1)
+    expect(box.tooLong.value).toBe(true)
+    await box.submit()
+    expect(calls).toBe(0)
     scope.stop()
   })
 })

@@ -84,7 +84,7 @@ export {
   lengthText,
   readWhen,
 } from './values.js'
-export { valueAt, gapsLeft } from './describe.js'
+export { valueAt, gapsLeft, LONGEST_DESCRIPTION } from './describe.js'
 export { problemsOf, MOST_ACTIONS, DEEPEST, LONGEST_TEXT } from './check.js'
 export type { Problem } from './check.js'
 export { namesOf } from './names.js'
@@ -98,6 +98,6 @@ export type { RunView, RowView, JobView, AiView, JobState } from './log.js'
 export { stateOf, ruleRow, searchRules, fold, versionRows } from './rules.js'
 export type { RuleState, RuleRow, VersionRow } from './rules.js'
 export { parseMoment } from './time.js'
-export { count, moment, normalizeLocale } from './format.js'
+export { count, moment, amount, normalizeLocale } from './format.js'
 export { builtinMessages, mergeMessages, translator } from './i18n.js'
 export type { Messages, MessageTable, Message, Plural, Locale, Translate } from './i18n.js'

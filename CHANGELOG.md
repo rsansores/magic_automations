@@ -24,8 +24,11 @@ editor; and the AI told only the facts a rule lists.
   a saved rule is and against the vocabulary. It answers `Drafted`: the
   draft, never saved; what is missing (`Missing`: a part, `MissingKind`
   `unresolved` with the AI's question or `refused` with why it was taken
-  out); and the AI's `Cost`. A description that is empty or longer than
-  4 000 characters is `Error::Description`, a new variant.
+  out); and the AI's `Cost`. A draft has no problem left but an empty part
+  the person fills, each of them in `missing`: what cannot be emptied takes
+  its action, or its step, with it. A description that is empty or longer
+  than 4 000 characters is `Error::Description`, a new variant; an answer
+  that is not a JSON object is `Error::Failure`.
 - **`Ai::draft`**, a new method with a default that refuses: answers a
   `DraftRequest` (owner, instruction, the description apart from it, the
   JSON Schema of the answer) with a `DraftReply`. An `Ai` that drafts
@@ -33,9 +36,12 @@ editor; and the AI told only the facts a rule lists.
 - **`magic_automations_vue`**: `DescribeBox` and `useDescribe` send a
   description through a function the host gives and fill the editor with
   the draft; `useRuleEditor` has `fill` and `gaps`, each gap shown beside
-  its part until the person changes it; `valueAt` and `gapsLeft` in the
-  core; the types `Drafted`, `Missing` and `MissingKind`; messages
-  `describe.*`. The demo has a new automation drafted from words by a
+  its part until the person changes it, and a draft that comes after the
+  rule changed waits to be asked for; `valueAt`, `gapsLeft`,
+  `LONGEST_DESCRIPTION` and `amount` (what the AI cost, as the run log
+  says it) in the core; the types `Drafted`, `Missing` and `MissingKind`;
+  messages `describe.*`. A `Catalogue` without its facts is the crate's
+  `Vocabulary`, held so by a contract fixture. The demo has a new automation drafted from words by a
   stand-in for the AI that runs in the browser.
 
 ## 0.3.1 — 2026-12-04

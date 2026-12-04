@@ -225,7 +225,10 @@ pub struct DraftRequest {
     /// `instruction` and never inside it, as data.
     pub description: String,
     /// The JSON Schema (2020-12) of the answer, for a provider's structured
-    /// output, or a tool whose input it is.
+    /// output, or a tool whose input it is. It uses `anyOf`, `$ref` to its
+    /// own `$defs` (an action holds actions), `enum`, `const`, `pattern`
+    /// and bounds; a provider that takes less may send a simpler one. The
+    /// engine checks the answer whatever the provider enforced.
     pub schema: serde_json::Value,
 }
 
