@@ -93,9 +93,10 @@ function texts(action: Action): [string, string][] {
  * are to be shared, and the version it follows. */
 export interface Sharing {
   /** By the index of each of the draft's own facts: whether it is to be
-   * shared, and the name of the catalogue's shared fact it changes, if
-   * it changes one. None is the rule's alone. */
-  facts?: readonly ({ shared: boolean; changes?: string } | undefined)[]
+   * shared, the name of the catalogue's shared fact it changes, if it
+   * changes one, and that fact's subject when it is another's than the
+   * rule's. None is the rule's alone. */
+  facts?: readonly ({ shared: boolean; changes?: string; subject?: string } | undefined)[]
   /** The rule as it was saved: a fact of its own it had keeps a name a
    * shared fact has taken since. */
   previous?: Definition
@@ -127,9 +128,16 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
       const sharedTaken = (name: string) =>
         shared.some((s) => s.name === name && s.name !== scope?.changes) &&
         (scope?.shared === true || !kept(name))
+      // A shared fact changed here keeps its name: only its formula is new.
+      const changes = scope?.changes != null
       const wrong =
-        factProblem(catalogue.facts, definition.subject, fact, taken) ??
-        (sharedTaken(fact.name)
+        factProblem(
+          catalogue.facts,
+          scope?.subject ?? definition.subject,
+          fact,
+          (n) => !changes && taken(n),
+        ) ??
+        (!changes && sharedTaken(fact.name)
           ? { at: '.name', code: 'shared_name_taken', params: { name: fact.name } }
           : null)
       checks.push(wrong === null)
@@ -138,7 +146,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   const listing = withRuleFacts(
     withSharedFacts(catalogue.facts, definition, shared),
     definition,
-    (i) => checks[i] === true,
+    (i) => checks[i] === true && sharing.facts?.[i]?.subject == null,
   )
   const known = (path: string) => !subject || factAt(listing, definition.subject, path) !== undefined
   const interval = (part: string, value: Interval) => {

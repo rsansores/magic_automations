@@ -80,27 +80,33 @@ const started = ref<string>()
         <span class="ma-hint">{{
           fact.description ?? sayFormula(fact.formula, fact.subject, e.say.value)
         }}</span>
-        <template v-if="e.canChange(fact.name)">
-          <div v-if="e.changing.value === fact.name" class="ma-confirm" role="alert">
-            <p>
-              {{
-                e.t('calculated.shared_warning', { n: e.others(fact.name), count: e.others(fact.name) + 1 })
-              }}
-            </p>
-            <button type="button" data-answer="all" @click="e.answerChange('all')">
-              {{ e.t('calculated.change_all') }}
-            </button>
-            <button type="button" data-answer="copy" @click="e.answerChange('copy')">
-              {{ e.t('calculated.copy') }}
-            </button>
-            <button type="button" data-answer="cancel" @click="e.answerChange(null)">
-              {{ e.t('calculated.cancel') }}
-            </button>
-          </div>
-          <button v-else type="button" class="ma-edit" @click="e.editShared(fact.name)">
-            {{ e.t('calculated.edit') }}
+        <div v-if="e.changing.value === fact.name" class="ma-confirm" role="alert">
+          <p v-if="e.canCopy(fact.name)">
+            {{ e.t('calculated.shared_warning', { n: e.others(fact.name), count: e.others(fact.name) + 1 }) }}
+          </p>
+          <p v-else>
+            {{
+              e.t('calculated.shared_warning_all', { n: e.others(fact.name), count: e.others(fact.name) + 1 })
+            }}
+          </p>
+          <button type="button" data-answer="all" @click="e.answerChange('all')">
+            {{ e.t('calculated.change_all') }}
           </button>
-        </template>
+          <button
+            v-if="e.canCopy(fact.name)"
+            type="button"
+            data-answer="copy"
+            @click="e.answerChange('copy')"
+          >
+            {{ e.t('calculated.copy') }}
+          </button>
+          <button type="button" data-answer="cancel" @click="e.answerChange(null)">
+            {{ e.t('calculated.cancel') }}
+          </button>
+        </div>
+        <button v-else type="button" class="ma-edit" @click="e.editShared(fact.name)">
+          {{ e.t('calculated.edit') }}
+        </button>
       </div>
     </template>
   </div>

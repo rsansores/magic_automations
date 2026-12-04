@@ -275,7 +275,9 @@ function normal(value: unknown): unknown {
   return value ?? null
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(normal(a)) === JSON.stringify(normal(b))
+/** Whether two values of the crate's JSON say the same thing: a key absent
+ * in one and null in the other, or in another order, is no difference. */
+export const same = (a: unknown, b: unknown) => JSON.stringify(normal(a)) === JSON.stringify(normal(b))
 
 /** Whether two definitions say the same thing: a key absent in one and null
  * in the other, or in another order, is no difference. */

@@ -105,13 +105,54 @@ impl Engine {
         definition: Definition,
         by: Option<&str>,
     ) -> Result<Rule, Error> {
+        let shared = self.shared_of(owner).await?;
+        let mut tx = self.pool().begin().await?;
+        let id = self
+            .create_in(&mut tx, owner, name, definition, &shared, by)
+            .await?;
+        tx.commit().await?;
+        self.rule(id).await
+    }
+
+    /// [`Engine::create`], in the transaction `conn` is in — one of the
+    /// application's, on the database that holds the engine's tables — and
+    /// checked against `shared`, the owner's shared facts as they are once
+    /// that transaction commits ([`Engine::check_saving`] answers them),
+    /// rather than as [`SharedFacts`](super::SharedFacts) says now. The
+    /// application stores the shared facts a [`Saving`](super::Saving)
+    /// makes or changes in the same transaction: a refusal stores neither.
+    /// Nothing is committed here.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, Error, RuleId, Saving, SharedFact};
+    /// # async fn save(engine: &Engine, pool: &sqlx::PgPool, saving: Saving, stored: Vec<SharedFact>) -> Result<RuleId, Error> {
+    /// let after = engine.check_saving(&saving, &stored, None)?;
+    /// let mut tx = pool.begin().await?;
+    /// // The application's own: `saving.create` and `saving.update` stored in `tx`.
+    /// let id = engine.create_in(&mut tx, "acme", "Big spenders", saving.definition, &after, None).await?;
+    /// tx.commit().await?;
+    /// # Ok(id)
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
+    /// for a name the owner has.
+    pub async fn create_in(
+        &self,
+        conn: &mut PgConnection,
+        owner: &str,
+        name: &str,
+        definition: Definition,
+        shared: &[SharedFact],
+        by: Option<&str>,
+    ) -> Result<RuleId, Error> {
         if name.trim().is_empty() {
             return Err(Invalid::new("name", "a rule has a name").into());
         }
         let now = clamped(self.now());
-        let shared = self.shared_of(owner).await?;
-        let mut tx = self.pool().begin().await?;
-        self.checked(&mut tx, &shared, &definition, None).await?;
+        self.checked(&mut *conn, shared, &definition, None).await?;
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
              VALUES ($1, $2, 1, $3) ON CONFLICT (owner, name) DO NOTHING RETURNING id",
@@ -119,15 +160,14 @@ impl Engine {
         .bind(owner)
         .bind(name)
         .bind(now)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
         let id = id.ok_or_else(|| Error::NameTaken {
             owner: owner.to_owned(),
             name: name.to_owned(),
         })?;
-        insert_version(&mut tx, id, 1, &definition, by, now).await?;
-        tx.commit().await?;
-        self.rule(RuleId(id)).await
+        insert_version(conn, id, 1, &definition, by, now).await?;
+        Ok(RuleId(id))
     }
 
     /// Saves `definition` as the rule's next version, once checked, with
@@ -148,23 +188,48 @@ impl Engine {
         definition: Definition,
         by: Option<&str>,
     ) -> Result<Rule, Error> {
-        let now = clamped(self.now());
+        // The owner's shared facts are read before the transaction, which
+        // holds no lock while the application answers.
         let shared = self.shared_of(&self.rule(rule).await?.owner).await?;
         let mut tx = self.pool().begin().await?;
+        self.edit_in(&mut tx, rule, definition, &shared, by).await?;
+        tx.commit().await?;
+        self.rule(rule).await
+    }
+
+    /// [`Engine::edit`], in the transaction `conn` is in and checked
+    /// against `shared`, as [`Engine::create_in`] is: what an application
+    /// saves with the shared facts it stores, or as each rule a shared fact
+    /// renamed rewrites ([`Definition::rename_shared`]), all or none.
+    /// Nothing is committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a rule that does not check,
+    /// [`Error::UnknownRule`].
+    pub async fn edit_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+        definition: Definition,
+        shared: &[SharedFact],
+        by: Option<&str>,
+    ) -> Result<(), Error> {
+        let now = clamped(self.now());
         let previous: Option<(i32, Json<Definition>)> = sqlx::query_as(
             "SELECT r.version, v.definition FROM magic_automations.rules r \
              JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version \
              WHERE r.id = $1 FOR UPDATE OF r",
         )
         .bind(rule.0)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
         let (version, previous) = previous.ok_or(Error::UnknownRule(rule))?;
-        self.checked(&mut tx, &shared, &definition, Some(&previous.0))
+        self.checked(&mut *conn, shared, &definition, Some(&previous.0))
             .await?;
         let version = version + 1;
-        insert_version(&mut tx, rule.0, version, &definition, by, now).await?;
-        let next = first_tick(&mut tx, &definition, self.now()).await?;
+        insert_version(&mut *conn, rule.0, version, &definition, by, now).await?;
+        let next = first_tick(&mut *conn, &definition, self.now()).await?;
         sqlx::query(
             "UPDATE magic_automations.rules \
              SET version = $2, next_tick = CASE WHEN active THEN $3 END WHERE id = $1",
@@ -172,25 +237,24 @@ impl Engine {
         .bind(rule.0)
         .bind(version)
         .bind(next)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
         // What a sweep found held of another subject holds of no row of this one.
         if previous.0.subject != definition.subject {
             sqlx::query("DELETE FROM magic_automations.holding WHERE rule_id = $1")
                 .bind(rule.0)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
         }
         jobs::cancel(
-            &mut tx,
+            conn,
             rule,
             Cancel::Waiting,
             "a new version of the rule",
             self.now(),
         )
         .await?;
-        tx.commit().await?;
-        self.rule(rule).await
+        Ok(())
     }
 
     /// Starts the rule: its triggers run it, a sweep from its next tick.

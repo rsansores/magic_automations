@@ -752,8 +752,10 @@ pub struct magic_automations::engine::Engine(_)
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::activate(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::create(&self, &str, &str, magic_automations::engine::Definition, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::create_in(&self, &mut sqlx_postgres::connection::PgConnection, &str, &str, magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&str>) -> core::result::Result<magic_automations::engine::RuleId, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::deactivate(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::edit(&self, magic_automations::engine::RuleId, magic_automations::engine::Definition, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::edit_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&str>) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::halt(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::halt_all(&self, bool) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::is_halted(&self) -> core::result::Result<bool, magic_automations::engine::Error>
@@ -775,6 +777,7 @@ pub fn magic_automations::engine::Engine::builder(sqlx_postgres::PgPool, magic_a
 pub fn magic_automations::engine::Engine::check(&self, &magic_automations::engine::Definition) -> core::result::Result<(), magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::check_saving(&self, &magic_automations::engine::Saving, &[magic_automations::engine::SharedFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::check_shared(&self, &magic_automations::engine::SharedFact, &[magic_automations::engine::SharedFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_with(&self, &magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<(), magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::facts(&self) -> alloc::rcs::arc::Arc<magic_automations::Facts>
 pub fn magic_automations::engine::Engine::set_facts(&self, magic_automations::Facts)
 pub async fn magic_automations::engine::Engine::start(&self) -> core::result::Result<magic_automations::engine::Running, magic_automations::engine::Error>

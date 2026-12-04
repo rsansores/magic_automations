@@ -7,7 +7,7 @@
 use super::check;
 use super::template::is_context;
 use super::{Definition, SharedFact};
-use crate::expr::{self, Scope};
+use crate::expr;
 use crate::facts::Target;
 use crate::model::Subject;
 use crate::Facts;
@@ -58,8 +58,11 @@ impl Definition {
     /// of `shared`, as the owner shares them before it is renamed — naming
     /// it `to`, where [`Definition::shared_uses`] finds it: what an
     /// application saves as a new version of each rule that uses a shared
-    /// fact it renames. A fact of the rule's own named `from` is not that
-    /// fact, and what names it is left as it is.
+    /// fact it renames, with [`Engine::edit_in`](super::Engine::edit_in) in
+    /// the transaction that renames the shared fact. A fact of the rule's
+    /// own named `from` is not that fact, and what names it is left as it
+    /// is. `to` is written as it is: it is checked as the shared fact
+    /// renamed is ([`Engine::check_shared`](super::Engine::check_shared)).
     ///
     /// ```
     /// use magic_automations::engine::{Definition, SharedFact, Trigger};
@@ -157,13 +160,15 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
         }
     }
 
-    /// Every string under `value`: a list of facts told the AI (`facts`),
-    /// a recheck, or a text and its `{{…}}`.
+    /// Every string under `value`, a part of a rule: a list of facts told
+    /// the AI (`facts`), a recheck, or a text and its `{{…}}` — and only
+    /// texts in an operation's input, whatever its keys.
     fn walk(&mut self, value: &mut Value) {
         match value {
             Value::Object(map) => {
                 for (key, inner) in map.iter_mut() {
                     match (key.as_str(), inner) {
+                        ("input", inner) => self.texts(inner),
                         ("recheck", inner) => self.condition(inner),
                         ("facts", Value::Array(paths)) => {
                             for path in paths.iter_mut() {
@@ -179,6 +184,16 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
                 }
             }
             Value::Array(items) => items.iter_mut().for_each(|v| self.walk(v)),
+            Value::String(text) => *text = self.text(text),
+            _ => {}
+        }
+    }
+
+    /// Every string under `value`, a text.
+    fn texts(&mut self, value: &mut Value) {
+        match value {
+            Value::Object(map) => map.values_mut().for_each(|v| self.texts(v)),
+            Value::Array(items) => items.iter_mut().for_each(|v| self.texts(v)),
             Value::String(text) => *text = self.text(text),
             _ => {}
         }
@@ -207,28 +222,30 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
     }
 
     /// A condition, each path that names a fact renamed where it is
-    /// written; one that does not check is left as it is.
+    /// written: each path resolved on its own, so what else the condition
+    /// names — a fact since taken away — hides none of them. One that does
+    /// not parse is left as it is.
     fn condition(&mut self, value: &mut Value) {
         let Value::String(source) = value else {
             return;
         };
-        let Ok(checked) = expr::check(self.context, self.root, Scope::Condition, source) else {
+        let Some(paths) = expr::paths_written(source) else {
             return;
         };
         let mut chars: Vec<char> = source.chars().collect();
         let mut edits: Vec<(usize, usize, String)> = Vec::new();
-        for &(use_index, at) in &checked.written {
-            let path = &checked.facts[use_index].path;
-            let Some(name) = self.renamed(path) else {
+        for segments in paths {
+            let path: Vec<&str> = segments.iter().map(|(n, _)| n.as_str()).collect();
+            let Some(name) = self.renamed(&path.join(".")) else {
                 continue;
             };
-            let last = path.rsplit('.').next().unwrap_or(path);
+            let (last, at) = &segments[segments.len() - 1];
             let length = last.chars().count();
             let written = chars
-                .get(at..at + length)
+                .get(*at..at + length)
                 .is_some_and(|w| w.iter().copied().eq(last.chars()));
             if written {
-                edits.push((at, length, name));
+                edits.push((*at, length, name));
             }
         }
         edits.sort_by_key(|e| std::cmp::Reverse(e.0));

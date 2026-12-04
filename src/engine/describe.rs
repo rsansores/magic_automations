@@ -400,8 +400,7 @@ impl Engine {
             ))
         })?;
         let facts = self.facts();
-        let everyone = Definition::new("", Trigger::Manual);
-        let listing = check::with_shared(&everyone, &facts, &vocabulary.shared).listing();
+        let listing = check::with_shared(None, &facts, &vocabulary.shared).listing();
         let request = DraftRequest {
             owner: owner.to_owned(),
             instruction: instruction(&listing, vocabulary),

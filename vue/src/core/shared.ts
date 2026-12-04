@@ -172,12 +172,22 @@ function renameText(text: string, rename: Rename): string {
 
 /** `definition` with every path `rename` renames named anew: in its
  * condition and its follow-ups' rechecks, the facts told the AI, and every
- * `{{…}}` of its question and its actions. A calculated fact's formula
- * reads fields, never facts, and is left as it is. */
+ * `{{…}}` of its question and its actions — of an operation's input, its
+ * texts alone, whatever their keys. A calculated fact's formula reads
+ * fields, never facts, and is left as it is. */
 function rewrite(definition: Definition, rename: Rename): Definition {
+  const texts = (value: unknown): unknown =>
+    typeof value === 'string'
+      ? renameText(value, rename)
+      : Array.isArray(value)
+        ? value.map(texts)
+        : value && typeof value === 'object'
+          ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, texts(v)]))
+          : value
   const walk = (value: unknown, key?: string): unknown => {
+    if (key === 'input') return texts(value)
     if (typeof value === 'string')
-      return key === 'recheck' || key === 'condition' ? renameIn(value, rename) : renameText(value, rename)
+      return key === 'recheck' ? renameIn(value, rename) : renameText(value, rename)
     if (Array.isArray(value))
       return key === 'facts'
         ? value.map((p) => (typeof p === 'string' ? withLast(p, rename(p) ?? p.split('.').pop()!) : p))
@@ -188,7 +198,10 @@ function rewrite(definition: Definition, rename: Rename): Definition {
   }
   const kept = new Set(['facts', 'subject', 'trigger', 'guards', 'time_zone'])
   return Object.fromEntries(
-    Object.entries(definition).map(([k, v]) => [k, kept.has(k) ? v : walk(v, k)]),
+    Object.entries(definition).map(([k, v]) => [
+      k,
+      kept.has(k) ? v : k === 'condition' && typeof v === 'string' ? renameIn(v, rename) : walk(v, k),
+    ]),
   ) as Definition
 }
 

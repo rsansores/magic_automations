@@ -229,6 +229,55 @@ export default {
       "uses": [
         "customers_count"
       ]
+    },
+    {
+      "definition": {
+        "actions": [
+          {
+            "do": "execute",
+            "input": {
+              "condition": "spent_30d > 1",
+              "facts": [
+                "customer.spent_30d"
+              ],
+              "note": "{{customer.spent_30d}}"
+            },
+            "operation": "hold"
+          }
+        ],
+        "condition": "customer.spent_30d > 1.0 && customer.gone > 0",
+        "guards": {},
+        "subject": "orders",
+        "time_zone": "UTC",
+        "trigger": {
+          "on": "manual"
+        }
+      },
+      "renamed": {
+        "actions": [
+          {
+            "do": "execute",
+            "input": {
+              "condition": "spent_30d > 1",
+              "facts": [
+                "customer.spent_30d"
+              ],
+              "note": "{{customer.spent_month}}"
+            },
+            "operation": "hold"
+          }
+        ],
+        "condition": "customer.spent_month > 1.0 && customer.gone > 0",
+        "guards": {},
+        "subject": "orders",
+        "time_zone": "UTC",
+        "trigger": {
+          "on": "manual"
+        }
+      },
+      "uses": [
+        "spent_30d"
+      ]
     }
   ],
   "shared": [

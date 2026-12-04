@@ -2078,6 +2078,145 @@ async fn a_rules_own_fact_takes_the_place_of_a_shared_fact_of_its_name(pool: PgP
     }
 }
 
+/// The owners' shared facts kept in the application's own table.
+struct Kept(PgPool);
+
+#[async_trait]
+impl SharedFacts for Kept {
+    async fn shared(&self, owner: &str) -> Result<Vec<SharedFact>, Failure> {
+        let rows: Vec<(
+            String,
+            String,
+            sqlx::types::Json<magic_automations::Formula>,
+        )> = sqlx::query_as("SELECT subject, name, formula FROM shared_facts WHERE owner = $1")
+            .bind(owner)
+            .fetch_all(&self.0)
+            .await
+            .map_err(|e| Failure::transient(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(subject, name, formula)| SharedFact::new(subject, name, formula.0))
+            .collect())
+    }
+}
+
+async fn keep(conn: &mut PgConnection, owner: &str, fact: &SharedFact) {
+    sqlx::query(
+        "INSERT INTO shared_facts (owner, subject, name, formula) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (owner, name) DO UPDATE SET formula = EXCLUDED.formula",
+    )
+    .bind(owner)
+    .bind(&fact.subject)
+    .bind(&fact.name)
+    .bind(sqlx::types::Json(&fact.formula))
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test]
+async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    anns_orders(&shop).await;
+    sqlx::raw_sql(
+        "CREATE TABLE shared_facts (owner text, name text, subject text NOT NULL, \
+         formula jsonb NOT NULL, PRIMARY KEY (owner, name))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let engine = Engine::builder(pool.clone(), facts)
+        .shared_facts(Kept(pool.clone()))
+        .notifier(shop.notices.clone())
+        .build();
+    let stored = |owner: &'static str| {
+        let pool = pool.clone();
+        async move { Kept(pool).shared(owner).await.unwrap() }
+    };
+    let rule = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(notify("{{name}}"));
+    let save = |name: &'static str| {
+        let (engine, pool, rule) = (engine.clone(), pool.clone(), rule.clone());
+        async move {
+            let saving = Saving::new(rule).create(spent_7d());
+            let after = engine.check_saving(&saving, &[], None)?;
+            let mut tx = pool.begin().await?;
+            for fact in &saving.create {
+                keep(&mut tx, "acme", fact).await;
+            }
+            let id = engine
+                .create_in(&mut tx, "acme", name, saving.definition, &after, None)
+                .await?;
+            tx.commit().await?;
+            Ok::<_, Error>(id)
+        }
+    };
+    let taken = engine.create("acme", "Taken", on_spent(), None).await;
+    assert!(matches!(taken, Err(Error::Invalid(_))), "not shared yet");
+    engine
+        .create(
+            "acme",
+            "Taken",
+            Definition::new("customers", Trigger::Manual).action(notify("x")),
+            None,
+        )
+        .await
+        .unwrap();
+    // Refused for its name: the shared fact it made is not stored either.
+    assert!(matches!(save("Taken").await, Err(Error::NameTaken { .. })));
+    assert!(stored("acme").await.is_empty());
+    let id = save("Big week").await.unwrap();
+    assert_eq!(stored("acme").await, [spent_7d()]);
+    engine.activate(id).await.unwrap();
+
+    // Renamed: the shared fact and every rule that names it, in one go.
+    let other = engine
+        .create("acme", "Also", on_spent(), None)
+        .await
+        .unwrap();
+    let shared = stored("acme").await;
+    let mut renamed = shared[0].clone();
+    renamed.name = "spent_week".into();
+    engine.check_shared(&renamed, &[]).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE shared_facts SET name = $2 WHERE owner = 'acme' AND name = $1")
+        .bind("spent_7d")
+        .bind("spent_week")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let facts = engine.facts();
+    for rule in engine.rules("acme").await.unwrap() {
+        if rule.definition.shared_uses(&facts, &shared).is_empty() {
+            continue;
+        }
+        let definition = rule
+            .definition
+            .rename_shared(&facts, &shared, "spent_7d", "spent_week");
+        engine
+            .edit_in(&mut tx, rule.id, definition, &[renamed.clone()], None)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    for id in [id, other.id] {
+        let rule = engine.rule(id).await.unwrap();
+        assert!(rule
+            .definition
+            .condition
+            .unwrap()
+            .starts_with("spent_week > "));
+        assert_eq!(rule.version, 2);
+    }
+    let run = engine
+        .run(id, vec![vec![Value::Int(1)]], "r-1", None)
+        .await
+        .unwrap();
+    assert_eq!(outcome(&engine.log(run).await.unwrap()).1, 1);
+}
+
 fn on_spent() -> Definition {
     Definition::new("customers", Trigger::Manual)
         .condition("spent_7d > 0.0")

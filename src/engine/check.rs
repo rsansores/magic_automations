@@ -175,12 +175,17 @@ fn bounded(formula: &Formula) -> Result<(), Invalid> {
 }
 
 /// `facts` with the owner's `shared` facts, each that checks, but those a
-/// fact of `definition`'s own takes the place of.
-pub(crate) fn with_shared(definition: &Definition, facts: &Facts, shared: &[SharedFact]) -> Facts {
+/// fact of `rule`'s own takes the place of; `None` for every one.
+pub(crate) fn with_shared(
+    rule: Option<&Definition>,
+    facts: &Facts,
+    shared: &[SharedFact],
+) -> Facts {
     let mut with = facts.clone();
     for fact in shared {
-        let mine = fact.subject == definition.subject
-            && definition.facts.iter().any(|f| f.name == fact.name);
+        let mine = rule.is_some_and(|rule| {
+            fact.subject == rule.subject && rule.facts.iter().any(|f| f.name == fact.name)
+        });
         if !mine && bounded(&fact.formula).is_ok() {
             // A shared fact that does not check is none: what names it is
             // refused, saying so.
@@ -212,7 +217,7 @@ fn own_facts<'a>(
     if definition.facts.is_empty() && shared.is_empty() {
         return (Cow::Borrowed(facts), Vec::new());
     }
-    let mut own = with_shared(definition, facts, shared);
+    let mut own = with_shared(Some(definition), facts, shared);
     let mut problems = Vec::new();
     if definition.facts.len() > MOST_FACTS {
         problems.push(Invalid::new(
@@ -313,16 +318,33 @@ pub(crate) fn saving(
                     format!("no shared fact is named `{}`", fact.name),
                 )
             })?;
+        if after[at].subject != fact.subject {
+            return Err(Invalid::new(
+                format!("update[{i}].subject"),
+                format!(
+                    "`{}` is a fact of `{}`: a shared fact keeps its subject",
+                    fact.name, after[at].subject
+                ),
+            ));
+        }
         let mut others = after.clone();
         others.remove(at);
         shared_fact(facts, fact, &others).map_err(|e| e.within(&format!("update[{i}]")))?;
         after[at] = fact.clone();
     }
+    // A fact the rule had keeps a shared fact's name only when the shared
+    // one came after it, not when this saving makes it.
+    let previous = previous.map(|p| {
+        let mut kept = p.clone();
+        kept.facts
+            .retain(|f| !saving.create.iter().any(|c| c.name == f.name));
+        kept
+    });
     check(
         &saving.definition,
         facts,
         &after,
-        Mode::Save(previous),
+        Mode::Save(previous.as_ref()),
         executor,
     )
     .map_err(|e| e.within("definition"))?;
@@ -1249,15 +1271,30 @@ mod tests {
             None
         )
         .is_ok());
-        // Kept private beside a shared one of its name, it is refused.
+        // Kept private beside a shared one of its name, it is refused, even
+        // when the version it follows had it.
+        for previous in [None, Some(&private)] {
+            let refused = super::saving(
+                &Saving::new(private.clone()).create(made.clone()),
+                &facts,
+                &shared,
+                previous,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(refused.part(), "definition.facts[0].name");
+        }
+        // A shared fact keeps its subject.
+        let mut moved = spent();
+        moved.subject = "districts".into();
         let refused = super::saving(
-            &Saving::new(private).create(made),
+            &Saving::new(rule).update(moved),
             &facts,
             &shared,
             None,
             None,
         )
         .unwrap_err();
-        assert_eq!(refused.part(), "definition.facts[0].name");
+        assert_eq!(refused.part(), "update[0].subject");
     }
 }

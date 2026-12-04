@@ -456,8 +456,8 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d'])
     // Two rules use it, this one among them.
     expect(e.others('spent_30d')).toBe(1)
-    expect(e.canChange('spent_30d')).toBe(true)
-    expect(e.canChange('customers_count')).toBe(false)
+    expect(e.canCopy('spent_30d')).toBe(true)
+    expect(e.canCopy('customers_count')).toBe(false)
     scope.stop()
   })
 
@@ -526,6 +526,71 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     expect(e.saving.value).toEqual({ definition: rule, create })
     invalid.value = savingInvalid
     expect(e.problemAt('facts[1].name')).toBe(savingInvalid.reason)
+    scope.stop()
+  })
+
+  it('changes a shared fact of another subject the rule reaches, about that subject', () => {
+    const { e, scope } = shared(ref(rule({ condition: 'district.customers_count > 1' })))
+    expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d', 'customers_count'])
+    expect(e.others('customers_count')).toBe(0)
+    e.editShared('customers_count')
+    expect(e.factScope(0)).toEqual({ shared: true, changes: 'customers_count', subject: 'districts' })
+    expect(e.listsAt(0).map((l) => l.path)).toContain('customers_by_district')
+    expect(e.saving.value.update).toBeUndefined()
+    // Its rows are the district's customers, dated by a field of theirs.
+    e.setWindow(0, [], '30d')
+    expect(e.ownFacts.value[0]!.formula).toMatchObject({ aggregate: { window: '30d', time: 'birthday' } })
+    expect(e.problems.value).toEqual([])
+    e.setWindow(0, [], null)
+    e.filter(0, []).setText('vip == true')
+    expect(e.problems.value).toEqual([])
+    expect(e.saving.value.update).toEqual([
+      {
+        subject: 'districts',
+        name: 'customers_count',
+        formula: { aggregate: { function: 'count', list: 'customers_by_district', filter: 'vip == true' } },
+      },
+    ])
+    expect(e.draft.value.facts).toBeUndefined()
+    expect(e.factOf('district.customers_count')?.valueType).toBe('int')
+    e.copyShared('customers_count')
+    expect(e.ownFacts.value).toHaveLength(1)
+    scope.stop()
+  })
+
+  it('lets go of a shared fact made here once the catalogue holds it, whatever the order of its keys', async () => {
+    const { e, scope, shared: catalogueRef } = shared(ref(rule({ condition: null, actions: [] })))
+    e.addFact()
+    e.renameFact(0, 'paid_30d')
+    e.setWindow(0, [], '30d')
+    e.setFunction(0, [], 'sum')
+    e.setShared(0, true)
+    const made = e.saving.value.create![0]!
+    expect(Object.keys((made.formula as { aggregate: object }).aggregate)).toEqual([
+      'function',
+      'list',
+      'window',
+      'time',
+      'field',
+    ])
+    // The crate answers it in its own order.
+    const {
+      function: fn,
+      list,
+      field,
+      window,
+      time,
+    } = (made.formula as { aggregate: Record<string, string> }).aggregate
+    catalogueRef.value = {
+      ...sharedCatalogue,
+      shared: [
+        ...sharedFacts.shared,
+        { ...made, formula: { aggregate: { function: fn, list, field, window, time } } as never, rules: 0 },
+      ],
+    }
+    await nextTick()
+    expect(e.ownFacts.value).toEqual([])
+    expect(e.dirty.value).toBe(false)
     scope.stop()
   })
 

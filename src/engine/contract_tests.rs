@@ -627,6 +627,18 @@ fn the_package_finds_and_renames_shared_facts_as_the_crate_does() {
         Definition::new("customers", Trigger::Manual)
             .condition("district.customers_count > 1")
             .action(notify("x")),
+        // A condition that no longer checks still names what it names; an
+        // operation's input is texts, whatever its keys.
+        Definition::new("orders", Trigger::Manual)
+            .condition("customer.spent_30d > 1.0 && customer.gone > 0")
+            .action(Action::Execute {
+                operation: "hold".into(),
+                input: serde_json::json!({
+                    "condition": "spent_30d > 1",
+                    "facts": ["customer.spent_30d"],
+                    "note": "{{customer.spent_30d}}",
+                }),
+            }),
     ];
     let cases: Vec<serde_json::Value> = rules
         .iter()
@@ -644,6 +656,19 @@ fn the_package_finds_and_renames_shared_facts_as_the_crate_does() {
         serde_json::json!(["spent_30d", "customers_count"])
     );
     assert_eq!(cases[2]["uses"], serde_json::json!([]));
+    assert_eq!(cases[4]["uses"], serde_json::json!(["spent_30d"]));
+    assert_eq!(
+        cases[4]["renamed"]["condition"],
+        "customer.spent_month > 1.0 && customer.gone > 0"
+    );
+    assert_eq!(
+        cases[4]["renamed"]["actions"][0]["input"],
+        serde_json::json!({
+            "condition": "spent_30d > 1",
+            "facts": ["customer.spent_30d"],
+            "note": "{{customer.spent_month}}",
+        })
+    );
     let json = serde_json::to_string_pretty(&serde_json::json!({
         "shared": shared,
         "cases": cases,

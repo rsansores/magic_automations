@@ -605,41 +605,58 @@ What the editor saves is a `Saving`: the rule, the shared facts it creates
 (a fact made in the rule and ticked to be shared, or one of its own shared
 later) and those it changes (a shared fact edited from inside the rule).
 `Engine::check_saving` checks it whole — each shared fact
-(`Engine::check_shared`), then the rule with the shared facts as they will
-be — and answers the owner's shared facts once saved; the application
-stores them, then saves the rule:
+(`Engine::check_shared`; a changed one keeps its subject), then the rule
+with the shared facts as they will be — and answers them. The application
+stores what the saving makes and changes and saves the rule in one
+transaction of its own, `Engine::create_in` or `Engine::edit_in` checking
+the rule against those facts rather than what `SharedFacts` says before the
+transaction commits: a refusal of either stores neither.
 
 ```rust,no_run
-use magic_automations::engine::{Engine, Error, Rule, Saving, SharedFact};
+use magic_automations::engine::{Engine, Error, RuleId, Saving, SharedFact};
 
 async fn save(
     engine: &Engine,
+    pool: &sqlx::PgPool,
     owner: &str,
-    current: Option<&Rule>,
+    editing: Option<(RuleId, &magic_automations::engine::Definition)>,
     saving: Saving,
-    shared: Vec<SharedFact>, // the owner's, as stored
-) -> Result<Rule, Error> {
-    let previous = current.map(|r| &r.definition);
-    let after = engine.check_saving(&saving, &shared, previous)?;
-    // Store `after` (or `saving.create` and `saving.update`) in the
-    // owner's shared facts, then the rule:
-    # let _ = after;
-    match current {
-        Some(rule) => engine.edit(rule.id, saving.definition, None).await,
-        None => engine.create(owner, "name", saving.definition, None).await,
-    }
+    stored: Vec<SharedFact>, // the owner's, as kept
+) -> Result<RuleId, Error> {
+    let after = engine.check_saving(&saving, &stored, editing.map(|(_, previous)| previous))?;
+    let mut tx = pool.begin().await?;
+    // The application's own: `saving.create` inserted and `saving.update`
+    // updated in its shared facts, in `tx`.
+    let id = match editing {
+        Some((id, _)) => {
+            engine.edit_in(&mut tx, id, saving.definition, &after, None).await?;
+            id
+        }
+        None => engine.create_in(&mut tx, owner, "name", saving.definition, &after, None).await?,
+    };
+    tx.commit().await?;
+    Ok(id)
 }
 ```
 
+A shared fact changed changes the other rules that name it too: before
+storing the change, the application may check each of them with
+`Engine::check_with(definition, &after, Some(definition))`, and refuse a
+change that would break one.
+
 The rest is the application's, over two functions: `Definition::shared_uses`
 says which shared facts a rule names — so how many rules use one (the
-editor's `SharedFact::rules`), which, and whether one may be archived —
-and `Definition::rename_shared` renames one in a rule, which the
-application saves as a new version of each rule that uses it once it has
-renamed the shared fact. A rule's own facts are in its definition, so they
-are archived and restored with it. `Engine::describe` is told the owner's
-shared facts (`Vocabulary::shared`): a fact the AI drafts is the rule's
-own, unless a shared one computes the same, which the draft names instead.
+editor's `SharedFact::rules`, which is never stored), which, and whether
+one may be archived — and `Definition::rename_shared` renames one in a rule.
+A rename is the shared fact and every rule that names it, in one
+transaction: the application renames its shared fact (`check_shared`
+checks the new name) and saves each rule renamed with `Engine::edit_in`,
+a new version of each — whose follow-ups and approvals that wait are
+cancelled, as any new version's are. A rule's own facts are in its
+definition, so they are archived and restored with it. `Engine::describe`
+is told the owner's shared facts (`Vocabulary::shared`): a fact the AI
+drafts is the rule's own, unless a shared one computes the same, which the
+draft names instead.
 
 ## Reading facts
 

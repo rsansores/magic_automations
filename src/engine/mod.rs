@@ -403,17 +403,37 @@ impl Engine {
 
     /// Checks `definition` as a rule is checked before it is saved: its
     /// subject, trigger, conditions, guards, and every `{{…}}` of its
-    /// actions.
+    /// actions. It knows no shared fact: a rule that names one is checked
+    /// with [`Engine::check_with`].
     ///
     /// # Errors
     ///
     /// [`Invalid`], naming the part of the rule and what is wrong.
     pub fn check(&self, definition: &Definition) -> Result<(), Invalid> {
+        self.check_with(definition, &[], None)
+    }
+
+    /// [`Engine::check`], with `shared`, the owner's shared facts, as
+    /// [`Engine::create`] and [`Engine::edit`] check a rule: a fact of its
+    /// own may not have a shared fact's name, unless `previous`, the
+    /// version it is saved after, had that fact already. What checks each
+    /// rule that names a shared fact against that fact changed, before the
+    /// change is stored.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part of the rule and what is wrong.
+    pub fn check_with(
+        &self,
+        definition: &Definition,
+        shared: &[SharedFact],
+        previous: Option<&Definition>,
+    ) -> Result<(), Invalid> {
         check::check(
             definition,
             &self.facts(),
-            &[],
-            check::Mode::Save(None),
+            shared,
+            check::Mode::Save(previous),
             self.0.executor.as_deref(),
         )
         .map(drop)
@@ -452,8 +472,11 @@ impl Engine {
     /// be once it is saved. A fact of the rule's own may not have a shared
     /// fact's name, unless `previous` — the version the rule is saved
     /// after, when it is edited — had that fact already. Answers the
-    /// owner's shared facts once it is saved, for the application to store
-    /// before it saves the rule ([`Engine::create`], [`Engine::edit`]).
+    /// owner's shared facts once it is saved: the application stores what
+    /// `saving` makes and changes, and saves the rule with them, in one
+    /// transaction ([`Engine::create_in`], [`Engine::edit_in`]). A shared
+    /// fact changed keeps its subject; the other rules that name it are
+    /// not checked here, but each with [`Engine::check_with`].
     ///
     /// # Errors
     ///

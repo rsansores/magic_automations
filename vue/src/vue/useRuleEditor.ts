@@ -96,6 +96,7 @@ import {
   placeholdersAt,
   removeAction,
   replaceAction,
+  same,
   sameDefinition,
   stepOf,
   type ActionKind,
@@ -134,6 +135,9 @@ const clone = (definition: Definition): Definition => JSON.parse(JSON.stringify(
 export interface FactScope {
   shared: boolean
   changes?: string
+  /** The subject of a shared fact changed here that is another's than the
+   * rule's, which it is a fact of and its formula is about. */
+  subject?: string
 }
 
 const privateScopes = (definition: Definition): FactScope[] =>
@@ -205,6 +209,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
       const scope = scopes.value[i]
       if (!scope?.shared) return
       const was = catalogueShared.value.find((s) => s.name === scope.changes)
+      if (was && same(was.formula, fact.formula)) return
       const made: SharedFact = {
         subject: was?.subject ?? work.value.subject,
         name: fact.name,
@@ -243,12 +248,10 @@ export function useRuleEditor(options: RuleEditorOptions) {
   watch(catalogueShared, (shared) => {
     const facts = work.value.facts ?? []
     const stored = facts.map((fact, i) => {
-      const found = shared.find((s) => s.name === fact.name && s.subject === work.value.subject)
-      return (
-        scopes.value[i]?.shared === true &&
-        found !== undefined &&
-        JSON.stringify(found.formula) === JSON.stringify(fact.formula)
-      )
+      const scope = scopes.value[i]
+      const subject = scope?.subject ?? work.value.subject
+      const found = shared.find((s) => s.name === fact.name && s.subject === subject)
+      return scope?.shared === true && found !== undefined && same(found.formula, fact.formula)
     })
     if (!stored.some(Boolean)) return
     forgetFilters()
@@ -287,7 +290,11 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The facts, the owner's shared facts and the rule's own calculated
    * facts among their subjects'. */
   const ruleListing = computed(() =>
-    withRuleFacts(withSharedFacts(listing.value, work.value, catalogueShared.value), work.value),
+    withRuleFacts(
+      withSharedFacts(listing.value, work.value, catalogueShared.value),
+      work.value,
+      (i) => scopes.value[i]?.subject == null,
+    ),
   )
   const depth = () => toValue(options.depth) ?? 2
   /** The facts a condition, a question or a text can name. */
@@ -368,6 +375,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
   }
   /** The lists a calculated fact can aggregate. */
   const lists = computed(() => listsOf(listing.value, work.value.subject, { depth: depth() }))
+  /** The subject the `index`th fact is of: the rule's, or a shared fact's
+   * changed here. */
+  const subjectAt = (index: number) => scopes.value[index]?.subject ?? work.value.subject
+  /** The lists the `index`th fact can aggregate. */
+  const listsAt = (index: number) =>
+    scopes.value[index]?.subject == null
+      ? lists.value
+      : listsOf(listing.value, subjectAt(index), { depth: depth() })
   /** Adds a calculated fact, a count of the first list, named apart. */
   /** A name nothing of the subject and no shared fact has: `base_1`,
    * `base_2`… */
@@ -432,17 +447,18 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const fact = catalogueShared.value.find((s) => s.name === name)
     return Math.max(0, (fact?.rules ?? 0) - (savedNamed.value.includes(name) ? 1 : 0))
   }
-  /** Whether a shared fact can be changed from inside the rule: it is a
-   * fact of the rule's subject, as the rule's own facts are. */
-  const canChange = (name: string) =>
+  /** Whether a shared fact can be copied for this rule alone: it is a fact
+   * of the rule's subject, as the rule's own facts are. */
+  const canCopy = (name: string) =>
     catalogueShared.value.some((s) => s.name === name && s.subject === work.value.subject)
   /** The shared fact `name` changed from here, for every rule that names
    * it: it joins the rule's facts to be edited, its name kept. */
   const changeShared = (name: string) => {
     const fact = catalogueShared.value.find((s) => s.name === name)
-    if (!fact || !canChange(name) || ownFacts.value.some((f) => f.name === name)) return
+    if (!fact || ownFacts.value.some((f) => f.name === name)) return
     forgetFilters()
-    scopes.value = [...scopes.value, { shared: true, changes: name }]
+    const subject = fact.subject === work.value.subject ? {} : { subject: fact.subject }
+    scopes.value = [...scopes.value, { shared: true, changes: name, ...subject }]
     setOwnFacts([...ownFacts.value, { name, formula: JSON.parse(JSON.stringify(fact.formula)) as Formula }])
   }
   /** The shared fact a person asked to change that other rules use, while
@@ -452,7 +468,6 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** Asks to change the shared fact `name`: at once when no other rule
    * uses it, else once the person says how (`answerChange`). */
   const editShared = (name: string) => {
-    if (!canChange(name)) return
     if (others(name) > 0) changing.value = name
     else changeShared(name)
   }
@@ -469,7 +484,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
    * was for every other rule. */
   const copyShared = (name: string) => {
     const fact = catalogueShared.value.find((s) => s.name === name)
-    if (!fact || !canChange(name)) return
+    if (!fact || !canCopy(name)) return
     const copy = unusedName(name)
     forgetFilters()
     const index = ownFacts.value.findIndex((f) => f.name === name)
@@ -492,17 +507,16 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const now = term(index, path)
     if (now && 'aggregate' in now) setTerm(index, path, { aggregate: change(now.aggregate) })
   }
-  const subjectName = () => work.value.subject
   /** What it makes of the rows: a field it does not take gives way to one
    * it does. */
   const setFunction = (index: number, path: TermPath, fn: AggregateFunction) =>
-    changeAggregation(index, path, (a) => withFunction(listing.value, subjectName(), a, fn))
+    changeAggregation(index, path, (a) => withFunction(listing.value, subjectAt(index), a, fn))
   /** Which rows: what named a row of the old list starts over. */
   const setList = (index: number, path: TermPath, list: string) => {
     filters.get(filterKey(index, path))?.scope.stop()
     filters.delete(filterKey(index, path))
     filtersChanged.value++
-    changeAggregation(index, path, (a) => withList(listing.value, subjectName(), a, list))
+    changeAggregation(index, path, (a) => withList(listing.value, subjectAt(index), a, list))
   }
   const setField = (index: number, path: TermPath, field: string) =>
     changeAggregation(index, path, (a) => ({ ...a, field }))
@@ -510,13 +524,13 @@ export function useRuleEditor(options: RuleEditorOptions) {
     changeAggregation(index, path, (a) => ({ ...a, time }))
   /** Within a window, or over all time for none. */
   const setWindow = (index: number, path: TermPath, window: TimeWindow | null) =>
-    changeAggregation(index, path, (a) => withWindow(listing.value, subjectName(), a, window))
+    changeAggregation(index, path, (a) => withWindow(listing.value, subjectAt(index), a, window))
   /** The term is related rows, or a number. */
   const setTermKind = (index: number, path: TermPath, kind: 'aggregate' | 'number') => {
     const now = term(index, path)
     if (!now || kind in now) return
     forgetFilters()
-    setTerm(index, path, kind === 'number' ? { number: 1 } : newAggregation(listing.value, subjectName()))
+    setTerm(index, path, kind === 'number' ? { number: 1 } : newAggregation(listing.value, subjectAt(index)))
   }
   /** A number, as typed: one that does not read is named a problem. */
   const setNumber = (index: number, path: TermPath, raw: string) =>
@@ -526,7 +540,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const now = term(index, path)
     if (!now) return
     forgetFilters()
-    setTerm(index, path, arithmetic(op, now, newAggregation(listing.value, subjectName())))
+    setTerm(index, path, arithmetic(op, now, newAggregation(listing.value, subjectAt(index))))
   }
   /** The arithmetic at `path` made another. */
   const setArithmetic = (index: number, path: TermPath, op: Arithmetic) => {
@@ -544,21 +558,23 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const fieldsAt = (index: number, path: TermPath) => {
     const now = term(index, path)
     return now && 'aggregate' in now
-      ? fieldsFor(listing.value, subjectName(), now.aggregate.list, now.aggregate.function, depth())
+      ? fieldsFor(listing.value, subjectAt(index), now.aggregate.list, now.aggregate.function, depth())
       : []
   }
   /** The times the rows of the aggregation at `path` are dated by. */
   const timesAt = (index: number, path: TermPath) => {
     const now = term(index, path)
-    return now && 'aggregate' in now ? timesOf(listing.value, subjectName(), now.aggregate.list, depth()) : []
+    return now && 'aggregate' in now
+      ? timesOf(listing.value, subjectAt(index), now.aggregate.list, depth())
+      : []
   }
   /** The subject of the rows the aggregation at `path` reads; the rule's
    * when its list leads nowhere. */
   const elementAt = (index: number, path: TermPath) => {
     const now = term(index, path)
     const walked =
-      now && 'aggregate' in now ? walkList(listing.value, subjectName(), now.aggregate.list) : null
-    return walked && typeof walked === 'object' ? walked.element : subjectName()
+      now && 'aggregate' in now ? walkList(listing.value, subjectAt(index), now.aggregate.list) : null
+    return walked && typeof walked === 'object' ? walked.element : subjectAt(index)
   }
   /** The fields of the rows the aggregation at `path` reads: what its
    * filter's clauses are about. */
@@ -591,7 +607,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
           factOf: (p) => {
             const now = term(index, at)
             return now && 'aggregate' in now
-              ? rowField(listing.value, subjectName(), now.aggregate.list, p)
+              ? rowField(listing.value, subjectAt(index), now.aggregate.list, p)
               : undefined
           },
           timeZone: () => work.value.time_zone,
@@ -897,7 +913,12 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** Whether the draft can be sent: nothing found wrong here. */
   const ready = computed(() => problems.value.length === 0)
 
-  const sentence = computed(() => sentenceOf(work.value, say.value))
+  const sentence = computed(() =>
+    sentenceOf(
+      { ...work.value, facts: (work.value.facts ?? []).filter((_, i) => scopes.value[i]?.subject == null) },
+      say.value,
+    ),
+  )
 
   return {
     draft,
@@ -959,8 +980,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
     setShared,
     sharedNamed,
     others,
-    canChange,
+    canCopy,
     changeShared,
+    listsAt,
     copyShared,
     changing,
     editShared,

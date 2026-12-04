@@ -106,10 +106,16 @@ const en: MessageTable = {
   'calculated.discard': 'Discard the change',
   'calculated.shared_title': 'Shared facts this rule uses',
   'calculated.edit': 'Edit',
+  // Before a shared fact other rules use is changed: {n} is how many other
+  // rules use it, {count} how many do, this one included.
   'calculated.shared_warning': {
     one: 'This fact is used by {n} other rule, and the change applies to it too. Continue, or save it as a copy for this rule only?',
     other:
       'This fact is used by {n} other rules, and the change applies to all of them. Continue, or save it as a copy for this rule only?',
+  },
+  'calculated.shared_warning_all': {
+    one: 'This fact is used by {n} other rule, and the change applies to it too. Continue?',
+    other: 'This fact is used by {n} other rules, and the change applies to all of them. Continue?',
   },
   'calculated.change_all': 'Change it everywhere',
   'calculated.copy': 'Save a copy for this rule only',

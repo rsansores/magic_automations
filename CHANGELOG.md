@@ -27,14 +27,23 @@ leaving the rule.
   changes, as an editor sends them — and **`Engine::check_saving`**, which
   checks it whole against the owner's shared facts and answers them as they
   will be once saved, each refusal at its part (`create[0].name`,
-  `update[0].formula.aggregate.window`, `definition.condition`).
+  `update[0].subject`, `update[0].formula.aggregate.window`,
+  `definition.condition`); a shared fact changed keeps its subject.
   **`Engine::check_shared`** checks one shared fact against the others: its
   name unique among them, no field, relation or fact of its subject, its
   formula as `Facts::define` checks one. `Saving::from_json` reads one
   strictly.
+- **`Engine::create_in` and `Engine::edit_in`** save a rule in a
+  transaction of the application's, checked against the owner's shared
+  facts as they will be once it commits: the shared facts a saving makes or
+  changes, or a shared fact renamed and every rule that names it, are
+  stored with the rules or not at all. **`Engine::check_with`** checks a
+  rule with shared facts given — each other rule a shared fact changed
+  would change, say; `Engine::check` knows none.
 - **`Definition::shared_uses`** says which of an owner's shared facts a rule
   names — in its condition, its question to the AI and the facts it is told,
-  its texts and its follow-ups' rechecks — and
+  its texts and its follow-ups' rechecks, each path read on its own, so a
+  condition that names something else since gone still says it — and
   **`Definition::rename_shared`** renames one wherever it does: what an
   application needs to say which rules use a shared fact, refuse to archive
   one in use, and rename one.
@@ -50,13 +59,15 @@ leaving the rule.
   (`Catalogue.shared`), offered beside the fields in every picker, each
   rule's own taking the place of one of its name. In "Only if", a fact made
   in the rule is used in other rules once ticked; the shared facts the rule
-  names are listed, each changed for every rule that uses it — the editor
-  asks first how, when other rules do (`others`), and offers a copy for
-  this rule alone, which the rule's conditions then name. `useRuleEditor`
+  names are listed, each changed for every rule that uses it — of the
+  rule's subject or of another its relations reach — the editor asking
+  first, when other rules use it (`others`), and offering a copy for this
+  rule alone, which the rule's conditions then name, when the fact is of
+  the rule's subject. A change that changes nothing is not sent. `useRuleEditor`
   says what to save (`saving`, a `Saving`; `RuleEditor` emits `saving`) and
   shows a refusal of it beside its fact, and has `factScope`, `setShared`,
-  `sharedNamed`, `others`, `canChange`, `changeShared`, `copyShared`,
-  `changing`, `editShared` and `answerChange`; a shared fact the catalogue
+  `sharedNamed`, `others`, `canCopy`, `changeShared`, `copyShared`,
+  `changing`, `editShared`, `answerChange` and `listsAt`; a shared fact the catalogue
   comes to hold as the editor made it leaves the rule's facts. The core
   has `withSharedFacts`, `sharedUses`, `renameShared` and `renameUses`;
   `problemsOf` takes the catalogue's shared facts and what is being shared
