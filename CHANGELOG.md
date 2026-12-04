@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 — unreleased
+## 0.6.0 — 2026-12-04
 
 Calculated facts built in the editor: a rule holds calculated facts of its
 own, which the crate checks and reads as it does the application's, and
