@@ -3,8 +3,8 @@
 
 use super::template::{self, is_context};
 use super::{
-    Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, Saving, SharedFact,
-    Trigger,
+    Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, OwnerFact, Saving,
+    SharedFact, Trigger,
 };
 use crate::catalog::is_name;
 use crate::{Facts, Formula};
@@ -70,11 +70,11 @@ impl Invalid {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Mode<'a> {
     /// To be saved, after the version given if any: a fact of its own may
-    /// not have the name of a shared fact, unless that version had the
-    /// fact already — the shared one came after it.
+    /// not have the name of a shared fact or of an owner's fact, unless
+    /// that version had the fact already — the other came after it.
     Save(Option<&'a Definition>),
-    /// To run: a fact of its own is read in place of a shared fact of its
-    /// subject that has its name.
+    /// To run: a fact of its own is read in place of a shared fact or an
+    /// owner's fact of its subject that has its name.
     Run,
 }
 
@@ -174,14 +174,36 @@ fn bounded(formula: &Formula) -> Result<(), Invalid> {
     Ok(())
 }
 
+/// `facts` with the facts an owner declares, `owned`, each that checks:
+/// one that does not — a name a field of its subject has, a list that is
+/// not there — is none, and what names it is refused, saying so. Of two of
+/// one subject and name, the first. A description longer than a text is
+/// cut, not the fact.
+pub(crate) fn owned(facts: &Facts, owned: &[OwnerFact]) -> Facts {
+    let mut with = facts.clone();
+    for fact in owned {
+        let mut value = fact.value.clone();
+        if let Some(description) = &mut value.description {
+            if let Some((cut, _)) = description.char_indices().nth(LONGEST_TEXT) {
+                description.truncate(cut);
+            }
+        }
+        let _ = with.define_keyed_at(&fact.subject, &fact.name, value, true);
+    }
+    with
+}
+
 /// `facts` with the owner's `shared` facts, each that checks, but those a
-/// fact of `rule`'s own takes the place of; `None` for every one.
+/// fact of `rule`'s own takes the place of; `None` for every one. A shared
+/// fact takes the place of an owner's fact of its subject and name, even
+/// one that does not check.
 pub(crate) fn with_shared(
     rule: Option<&Definition>,
     facts: &Facts,
     shared: &[SharedFact],
 ) -> Facts {
     let mut with = facts.clone();
+    give_way(&mut with, shared, rule);
     for fact in shared {
         let mine = rule.is_some_and(|rule| {
             fact.subject == rule.subject && rule.facts.iter().any(|f| f.name == fact.name)
@@ -193,6 +215,21 @@ pub(crate) fn with_shared(
         }
     }
     with
+}
+
+/// Takes from `facts` every owner's fact a shared fact of `shared`, or a
+/// fact of `rule`'s own, takes the place of: before any of those is
+/// defined, so one that reads such a name is checked against what takes
+/// its place, never left reading what is gone.
+pub(crate) fn give_way(facts: &mut Facts, shared: &[SharedFact], rule: Option<&Definition>) {
+    for fact in shared {
+        facts.forget_owned(&fact.subject, &fact.name);
+    }
+    if let Some(rule) = rule {
+        for fact in &rule.facts {
+            facts.forget_owned(&rule.subject, &fact.name);
+        }
+    }
 }
 
 /// `facts` as a run of `definition` reads them: with the owner's `shared`
@@ -217,6 +254,7 @@ fn own_facts<'a>(
     if definition.facts.is_empty() && shared.is_empty() {
         return (Cow::Borrowed(facts), Vec::new());
     }
+
     let mut own = with_shared(Some(definition), facts, shared);
     let mut problems = Vec::new();
     if definition.facts.len() > MOST_FACTS {
@@ -233,12 +271,18 @@ fn own_facts<'a>(
         }
         if let Mode::Save(previous) = mode {
             let kept = previous.is_some_and(|p| p.facts.iter().any(|f| f.name == fact.name));
-            if !kept && shared.iter().any(|s| s.name == fact.name) {
+            let taken = if shared.iter().any(|s| s.name == fact.name) {
+                Some("a shared fact")
+            } else if facts.owns(&definition.subject, &fact.name) {
+                Some("a fact of the owner's")
+            } else {
+                None
+            };
+            if let Some(taken) = taken.filter(|_| !kept) {
                 problems.push(Invalid::new(
                     format!("{part}.name"),
                     format!(
-                        "a shared fact is named `{}` already: a fact of the rule's own has \
-                         another name",
+                        "{taken} is named `{}` already: a fact of the rule's own has another name",
                         fact.name
                     ),
                 ));
@@ -254,12 +298,14 @@ fn own_facts<'a>(
 
 /// Checks `fact` as a shared fact of an owner whose other shared facts
 /// are `others`: its subject, its name — no other shared fact, field,
-/// relation or fact of its subject has it — its formula and its
-/// description. Parts are of the fact: `name`, `formula.aggregate.list`.
+/// relation or fact of its subject has it, but an owner's fact it
+/// `replaces`, a shared fact changed — its formula and its description.
+/// Parts are of the fact: `name`, `formula.aggregate.list`.
 pub(crate) fn shared_fact(
     facts: &Facts,
     fact: &SharedFact,
     others: &[SharedFact],
+    replaces: bool,
 ) -> Result<(), Invalid> {
     if facts.catalog().subject(&fact.subject).is_none() {
         return Err(Invalid::new(
@@ -274,22 +320,71 @@ pub(crate) fn shared_fact(
         ));
     }
     bounded(&fact.formula).map_err(|e| e.within("formula"))?;
+    let mut facts = facts.clone();
+    give_way(&mut facts, others, None);
+    if replaces {
+        facts.forget_owned(&fact.subject, &fact.name);
+    }
     facts
-        .clone()
         .define_at(&fact.subject, &fact.name, fact.formula.clone())
         .map_err(|placed| {
             let (at, error) = *placed;
             Invalid::new(at.trim_start_matches('.'), error.to_string())
         })?;
-    if let Some(description) = &fact.description {
-        if description.chars().count() > LONGEST_TEXT {
-            return Err(Invalid::new(
-                "description",
-                format!("it is longer than {LONGEST_TEXT} characters"),
-            ));
-        }
+    described(fact.description.as_deref())
+}
+
+/// What is wrong with a fact's description, if anything.
+fn described(description: Option<&str>) -> Result<(), Invalid> {
+    match description {
+        Some(d) if d.chars().count() > LONGEST_TEXT => Err(Invalid::new(
+            "description",
+            format!("it is longer than {LONGEST_TEXT} characters"),
+        )),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+/// Checks `fact` as one an owner declares, whose other facts are `others`
+/// and whose shared facts are `shared`: its subject, its name — no field,
+/// relation or defined fact of its subject, and no other fact of the
+/// owner's or shared fact of its subject has it — its value and its
+/// description. Parts are of the fact: `name`, `value.list`,
+/// `value.description`.
+pub(crate) fn owner_fact(
+    facts: &Facts,
+    fact: &OwnerFact,
+    others: &[OwnerFact],
+    shared: &[SharedFact],
+) -> Result<(), Invalid> {
+    if facts.catalog().subject(&fact.subject).is_none() {
+        return Err(Invalid::new(
+            "subject",
+            format!("no subject is named `{}`", fact.subject),
+        ));
+    }
+    let same = |subject: &str, name: &str| subject == fact.subject && name == fact.name;
+    let taken = if others.iter().any(|o| same(&o.subject, &o.name)) {
+        Some("another fact of the owner's")
+    } else if shared.iter().any(|s| same(&s.subject, &s.name)) {
+        Some("a shared fact")
+    } else {
+        None
+    };
+    if let Some(taken) = taken {
+        return Err(Invalid::new(
+            "name",
+            format!("{taken} is named `{}` already", fact.name),
+        ));
+    }
+    described(fact.value.description.as_deref()).map_err(|e| e.within("value"))?;
+    facts
+        .clone()
+        .define_keyed_at(&fact.subject, &fact.name, fact.value.clone(), true)
+        .map_err(|placed| {
+            let (at, error) = *placed;
+            Invalid::new(at.trim_start_matches('.'), error.to_string())
+        })
 }
 
 /// Checks `saving` — each shared fact it creates or changes, then its rule
@@ -305,7 +400,7 @@ pub(crate) fn saving(
 ) -> Result<Vec<SharedFact>, Invalid> {
     let mut after = shared.to_vec();
     for (i, fact) in saving.create.iter().enumerate() {
-        shared_fact(facts, fact, &after).map_err(|e| e.within(&format!("create[{i}]")))?;
+        shared_fact(facts, fact, &after, false).map_err(|e| e.within(&format!("create[{i}]")))?;
         after.push(fact.clone());
     }
     for (i, fact) in saving.update.iter().enumerate() {
@@ -329,7 +424,7 @@ pub(crate) fn saving(
         }
         let mut others = after.clone();
         others.remove(at);
-        shared_fact(facts, fact, &others).map_err(|e| e.within(&format!("update[{i}]")))?;
+        shared_fact(facts, fact, &others, true).map_err(|e| e.within(&format!("update[{i}]")))?;
         after[at] = fact.clone();
     }
     // A fact the rule had keeps a shared fact's name only when the shared
@@ -1149,10 +1244,10 @@ mod tests {
     fn a_shared_fact_is_checked_against_the_catalogue_and_the_other_shared_facts() {
         let facts = facts();
         let refused = |fact: SharedFact, others: &[SharedFact]| {
-            let invalid = shared_fact(&facts, &fact, others).unwrap_err();
+            let invalid = shared_fact(&facts, &fact, others, false).unwrap_err();
             (invalid.part().to_owned(), invalid.reason().to_owned())
         };
-        assert!(shared_fact(&facts, &spent(), &[]).is_ok());
+        assert!(shared_fact(&facts, &spent(), &[], false).is_ok());
         let on = |subject: &str, name: &str| {
             SharedFact::new(
                 subject,
@@ -1190,7 +1285,7 @@ mod tests {
             crate::Aggregation::count("orders_by_customer").into(),
         )
         .unwrap();
-        let invalid = shared_fact(&app, &on("customers", "orders"), &[]).unwrap_err();
+        let invalid = shared_fact(&app, &on("customers", "orders"), &[], false).unwrap_err();
         assert_eq!(invalid.part(), "name");
     }
 

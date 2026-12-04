@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import listing from './contract/fixtures/listing.js'
+import ownedListing from './contract/fixtures/owned_listing.js'
 import conditions from './contract/fixtures/conditions.js'
 import rules from './contract/fixtures/rules.js'
 import { factAt } from './catalogue.js'
@@ -122,5 +123,23 @@ describe('a condition', () => {
     expect(of('name')).toContain('starts_with')
     expect(of('birthday')).toEqual(['older_than', 'within_last', 'before', 'after'])
     expect(operatorsOf({ valueType: null, values: [], nullable: false })).toEqual([])
+  })
+
+  it('offers an owner’s fact as a field of its type, a list’s options its values', () => {
+    const at = (path: string, subject = 'customers') => factAt(ownedListing, subject, path)!
+    expect(at('tier')).toMatchObject({ kind: 'keyed', fieldType: 'enum', values: ['gold', 'silver'] })
+    expect(operatorsOf(at('tier'))).toEqual(['eq', 'ne', 'in', 'not_in', 'is_null', 'is_not_null'])
+    expect(operatorsOf(at('visits'))).toEqual(['eq', 'ne', 'gt', 'ge', 'lt', 'le', 'is_null', 'is_not_null'])
+    expect(operatorsOf(at('joined'))).toEqual([
+      'older_than',
+      'within_last',
+      'before',
+      'after',
+      'is_null',
+      'is_not_null',
+    ])
+    expect(operatorsOf(at('trusted'))).toEqual(['is_true', 'is_false', 'is_null', 'is_not_null'])
+    expect(operatorsOf(at('customer.code', 'orders'))).toContain('starts_with')
+    expect(at('express', 'orders')).toMatchObject({ kind: 'keyed', valueType: 'bool' })
   })
 })

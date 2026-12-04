@@ -532,6 +532,7 @@ pub fn magic_automations::engine::Builder::history(self, impl magic_automations:
 pub fn magic_automations::engine::Builder::lease(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::most_moments(self, usize) -> Self
 pub fn magic_automations::engine::Builder::notifier(self, impl magic_automations::engine::Notifier + 'static) -> Self
+pub fn magic_automations::engine::Builder::owner_facts(self, impl magic_automations::engine::OwnerFacts + 'static) -> Self
 pub fn magic_automations::engine::Builder::poll(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::retries(self, u16, core::time::Duration, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::session(self, impl magic_automations::engine::Session + 'static) -> Self
@@ -780,10 +781,14 @@ pub async fn magic_automations::engine::Engine::backtest(&self, magic_automation
 impl magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::builder(sqlx_postgres::PgPool, magic_automations::Facts) -> magic_automations::engine::Builder
 pub fn magic_automations::engine::Engine::check(&self, &magic_automations::engine::Definition) -> core::result::Result<(), magic_automations::engine::Invalid>
-pub fn magic_automations::engine::Engine::check_saving(&self, &magic_automations::engine::Saving, &[magic_automations::engine::SharedFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Invalid>
-pub fn magic_automations::engine::Engine::check_shared(&self, &magic_automations::engine::SharedFact, &[magic_automations::engine::SharedFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
-pub fn magic_automations::engine::Engine::check_with(&self, &magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_owner_fact(&self, &magic_automations::engine::OwnerFact, &[magic_automations::engine::OwnerFact], &[magic_automations::engine::SharedFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_saving(&self, &magic_automations::engine::Saving, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_shared(&self, &magic_automations::engine::SharedFact, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_with(&self, &magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<(), magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::facts(&self) -> alloc::rcs::arc::Arc<magic_automations::Facts>
+pub fn magic_automations::engine::Engine::facts_for(&self, &[magic_automations::engine::OwnerFact]) -> magic_automations::Facts
+pub async fn magic_automations::engine::Engine::listing(&self, &str) -> core::result::Result<magic_automations::Listing, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::owner_facts(&self, &mut sqlx_postgres::connection::PgConnection, &str) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::OwnerFact>, magic_automations::engine::Error>
 pub fn magic_automations::engine::Engine::set_facts(&self, magic_automations::Facts)
 pub async fn magic_automations::engine::Engine::start(&self) -> core::result::Result<magic_automations::engine::Running, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
@@ -1308,6 +1313,30 @@ impl core::marker::Unpin for magic_automations::engine::Origin
 impl core::marker::UnsafeUnpin for magic_automations::engine::Origin
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Origin
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Origin
+#[non_exhaustive] pub struct magic_automations::engine::OwnerFact
+pub magic_automations::engine::OwnerFact::name: alloc::string::String
+pub magic_automations::engine::OwnerFact::subject: alloc::string::String
+pub magic_automations::engine::OwnerFact::value: magic_automations::KeyedValue
+impl magic_automations::engine::OwnerFact
+pub fn magic_automations::engine::OwnerFact::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, magic_automations::KeyedValue) -> Self
+impl core::clone::Clone for magic_automations::engine::OwnerFact
+pub fn magic_automations::engine::OwnerFact::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::OwnerFact
+pub fn magic_automations::engine::OwnerFact::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::OwnerFact
+pub fn magic_automations::engine::OwnerFact::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::OwnerFact
+impl serde_core::ser::Serialize for magic_automations::engine::OwnerFact
+pub fn magic_automations::engine::OwnerFact::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::OwnerFact
+pub fn magic_automations::engine::OwnerFact::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::OwnerFact
+impl core::marker::Send for magic_automations::engine::OwnerFact
+impl core::marker::Sync for magic_automations::engine::OwnerFact
+impl core::marker::Unpin for magic_automations::engine::OwnerFact
+impl core::marker::UnsafeUnpin for magic_automations::engine::OwnerFact
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::OwnerFact
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::OwnerFact
 #[non_exhaustive] pub struct magic_automations::engine::Question
 pub magic_automations::engine::Question::facts: alloc::collections::btree::map::BTreeMap<alloc::string::String, magic_automations::Value>
 pub magic_automations::engine::Question::fields: alloc::vec::Vec<alloc::string::String>
@@ -1697,6 +1726,8 @@ pub fn magic_automations::engine::History::events<'life0, 'life1, 'async_trait>(
 pub fn magic_automations::engine::History::table_at(&self, &magic_automations::Subject) -> core::option::Option<alloc::string::String>
 pub trait magic_automations::engine::Notifier: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Notifier::notify<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Notice) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait magic_automations::engine::OwnerFacts: core::marker::Send + core::marker::Sync
+pub fn magic_automations::engine::OwnerFacts::facts<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::OwnerFact>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub trait magic_automations::engine::Session: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Session::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl magic_automations::engine::Session for magic_automations::engine::AsRole
@@ -1785,6 +1816,9 @@ pub magic_automations::DefinitionError::Input
 pub magic_automations::DefinitionError::Input::cause: alloc::boxed::Box<magic_automations::Cause>
 pub magic_automations::DefinitionError::Input::input: alloc::string::String
 pub magic_automations::DefinitionError::InvalidName(alloc::string::String)
+pub magic_automations::DefinitionError::KeyType
+pub magic_automations::DefinitionError::KeyType::column: alloc::string::String
+pub magic_automations::DefinitionError::KeyType::key: alloc::string::String
 pub magic_automations::DefinitionError::List
 pub magic_automations::DefinitionError::List::cause: magic_automations::PathError
 pub magic_automations::DefinitionError::List::list: alloc::string::String
@@ -1795,12 +1829,16 @@ pub magic_automations::DefinitionError::MissingTime(alloc::string::String)
 pub magic_automations::DefinitionError::NameTaken
 pub magic_automations::DefinitionError::NameTaken::name: alloc::string::String
 pub magic_automations::DefinitionError::NameTaken::subject: alloc::string::String
+pub magic_automations::DefinitionError::NotAColumn
+pub magic_automations::DefinitionError::NotAColumn::column: alloc::string::String
+pub magic_automations::DefinitionError::NotAColumn::list: alloc::string::String
 pub magic_automations::DefinitionError::NotAList(alloc::string::String)
 pub magic_automations::DefinitionError::NotANumber
 pub magic_automations::DefinitionError::NotANumber::function: magic_automations::Function
 pub magic_automations::DefinitionError::NotANumber::list: alloc::string::String
 pub magic_automations::DefinitionError::NotANumber::ty: magic_automations::ValueType
 pub magic_automations::DefinitionError::NotFinite(f64)
+pub magic_automations::DefinitionError::NotOwnList(alloc::string::String)
 pub magic_automations::DefinitionError::TimeType(alloc::string::String)
 pub magic_automations::DefinitionError::UnexpectedField(alloc::string::String)
 pub magic_automations::DefinitionError::UnknownSubject(alloc::string::String)
@@ -1862,6 +1900,7 @@ impl !core::panic::unwind_safe::UnwindSafe for magic_automations::Error
 #[non_exhaustive] pub enum magic_automations::FactKind
 pub magic_automations::FactKind::Calculated
 pub magic_automations::FactKind::Field
+pub magic_automations::FactKind::Keyed
 pub magic_automations::FactKind::Registered
 impl core::clone::Clone for magic_automations::FactKind
 pub fn magic_automations::FactKind::clone(&self) -> Self
@@ -2066,6 +2105,32 @@ impl core::marker::Unpin for magic_automations::Function
 impl core::marker::UnsafeUnpin for magic_automations::Function
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Function
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Function
+#[non_exhaustive] pub enum magic_automations::KeyedType
+pub magic_automations::KeyedType::Boolean
+pub magic_automations::KeyedType::Date
+pub magic_automations::KeyedType::Decimal
+pub magic_automations::KeyedType::Integer
+pub magic_automations::KeyedType::List(alloc::vec::Vec<alloc::string::String>)
+pub magic_automations::KeyedType::Text
+impl core::clone::Clone for magic_automations::KeyedType
+pub fn magic_automations::KeyedType::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::KeyedType
+impl core::cmp::PartialEq for magic_automations::KeyedType
+pub fn magic_automations::KeyedType::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::KeyedType
+pub fn magic_automations::KeyedType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::KeyedType
+impl serde_core::ser::Serialize for magic_automations::KeyedType
+pub fn magic_automations::KeyedType::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::KeyedType
+pub fn magic_automations::KeyedType::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::KeyedType
+impl core::marker::Send for magic_automations::KeyedType
+impl core::marker::Sync for magic_automations::KeyedType
+impl core::marker::Unpin for magic_automations::KeyedType
+impl core::marker::UnsafeUnpin for magic_automations::KeyedType
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::KeyedType
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::KeyedType
 #[non_exhaustive] pub enum magic_automations::PathError
 pub magic_automations::PathError::Empty
 pub magic_automations::PathError::Empty::path: alloc::string::String
@@ -2389,6 +2454,7 @@ pub struct magic_automations::Facts
 impl magic_automations::Facts
 pub fn magic_automations::Facts::catalog(&self) -> &magic_automations::Catalog
 pub fn magic_automations::Facts::define(&mut self, &str, &str, magic_automations::Formula) -> core::result::Result<(), magic_automations::DefinitionError>
+pub fn magic_automations::Facts::define_keyed(&mut self, &str, &str, magic_automations::KeyedValue) -> core::result::Result<(), magic_automations::DefinitionError>
 pub fn magic_automations::Facts::defined(&self, &str, &str) -> core::option::Option<magic_automations::ValueType>
 pub fn magic_automations::Facts::new(magic_automations::Catalog) -> Self
 pub fn magic_automations::Facts::register_fact<F>(&mut self, &str, &str, magic_automations::ValueType, &[&str], F) -> core::result::Result<(), magic_automations::DefinitionError> where F: core::ops::function::Fn(&[magic_automations::Value]) -> magic_automations::Value + core::marker::Send + core::marker::Sync + 'static
@@ -2452,6 +2518,34 @@ impl core::marker::Unpin for magic_automations::Introspection
 impl core::marker::UnsafeUnpin for magic_automations::Introspection
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Introspection
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Introspection
+#[non_exhaustive] pub struct magic_automations::KeyedValue
+pub magic_automations::KeyedValue::description: core::option::Option<alloc::string::String>
+pub magic_automations::KeyedValue::key: alloc::string::String
+pub magic_automations::KeyedValue::key_column: alloc::string::String
+pub magic_automations::KeyedValue::list: alloc::string::String
+pub magic_automations::KeyedValue::ty: magic_automations::KeyedType
+pub magic_automations::KeyedValue::value_column: alloc::string::String
+impl magic_automations::KeyedValue
+pub fn magic_automations::KeyedValue::description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::KeyedValue::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, magic_automations::KeyedType) -> Self
+impl core::clone::Clone for magic_automations::KeyedValue
+pub fn magic_automations::KeyedValue::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::KeyedValue
+pub fn magic_automations::KeyedValue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::KeyedValue
+pub fn magic_automations::KeyedValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::KeyedValue
+impl serde_core::ser::Serialize for magic_automations::KeyedValue
+pub fn magic_automations::KeyedValue::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::KeyedValue
+pub fn magic_automations::KeyedValue::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::KeyedValue
+impl core::marker::Send for magic_automations::KeyedValue
+impl core::marker::Sync for magic_automations::KeyedValue
+impl core::marker::Unpin for magic_automations::KeyedValue
+impl core::marker::UnsafeUnpin for magic_automations::KeyedValue
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::KeyedValue
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::KeyedValue
 #[non_exhaustive] pub struct magic_automations::ListedFact
 pub magic_automations::ListedFact::description: core::option::Option<alloc::string::String>
 pub magic_automations::ListedFact::field_type: core::option::Option<magic_automations::FieldKind>

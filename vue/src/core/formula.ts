@@ -120,13 +120,16 @@ export function walkList(
 
 /** The fields of a row of `element`, its own and those of the rows its
  * many-to-one relations reach, as far as `depth`: what a calculated fact's
- * field, time and filter name. A defined fact is none of them. */
+ * field, time and filter name — the database reads them, keyed values
+ * among them. A calculated or computed fact is none of them. */
 export function rowFieldsOf(listing: Listing, element: string, depth = 2): FactOption[] {
-  return factsOf(listing, element, { depth }).filter((f) => f.kind === 'field')
+  return factsOf(listing, element, { depth }).filter((f) => f.kind === 'field' || f.kind === 'keyed')
 }
 
-/** Whether a field is a moment a window and `last` go by. */
-export const isTime = (f: FactOption) => f.fieldType === 'timestamp' || f.fieldType === 'date'
+/** Whether a field is a moment a window and `last` go by: a column, never a
+ * keyed value. */
+export const isTime = (f: FactOption) =>
+  f.kind === 'field' && (f.fieldType === 'timestamp' || f.fieldType === 'date')
 
 /** The times a row of `list` is dated by: its timestamp and date fields. */
 export function timesOf(listing: Listing, subject: string, list: string, depth = 2): FactOption[] {

@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.9.0 — unreleased
+
+Facts an owner declares of its own: the fields a tenant adds to its
+records, kept as rows of a key/value list rather than columns, offered to
+its rules, its editor and its AI drafts — and to no other owner's.
+
+- **`KeyedValue`** (`KeyedType`: text, integer, decimal, boolean, date, a
+  list of options) — a fact read by key from a related list: the row of
+  `list` — many-to-one relations, then one one-to-many relation, over a
+  foreign key or a reference a view declares — whose `key_column` is
+  `key`, its `value_column` read as the type declared; nullable.
+  **`Facts::define_keyed`** defines one, checked against the catalogue:
+  the list, both columns, the key a value of its column's type
+  (`DefinitionError::NotOwnList`, `DefinitionError::NotAColumn`,
+  `DefinitionError::KeyType`). A condition reads it as a field of its type,
+  a list's options its values; it is a parameterized correlated subquery
+  of the statement, so a condition over it, an aggregation's `field` and
+  an aggregation's `filter` that name it are computed in the database. It
+  is no aggregation's `time`.
+- **The stored text is read as the type in SQL, and a text that is not one
+  is null**, never an error of the statement: one bad value does not stop
+  a sweep. An integer is `[+-]digits` within a bigint, a decimal a number
+  with an exponent of two digits at most, a boolean `true`/`false`,
+  `t`/`f`, `yes`/`no`, `y`/`n`, `on`/`off`, `1`/`0`, a date `YYYY-MM-DD` of
+  the calendar (midnight UTC, as a date field). Of two rows with the key,
+  the one last in the list's primary key is read.
+- **`OwnerFact`** (a subject, a name, a `KeyedValue`) and the
+  **`OwnerFacts`** trait, `Builder::owner_facts`: the engine asks for an
+  owner's wherever it checks, saves (`Engine::create`, `edit`,
+  `create_in`, `edit_in`, `rename_shared_in`, through their transaction),
+  runs, sweeps, follows up, backtests and describes for that owner, and
+  reads its rules with them alone. A fact no longer declared is no fact: a
+  rule that names it is refused at `condition` naming it, and its runs
+  fail saying so, without a retry.
+- **Names**: an owner's fact with a field's, a relation's or a defined
+  fact's name of its subject is none, and of two of one subject and name
+  the first is read; **`Engine::check_owner_fact`** says so, and refuses
+  another of the owner's facts' and a shared fact's name of its subject,
+  for an application to ask before it keeps a field (`name`, `value.list`,
+  `value.key`…). A shared fact of its subject and name takes its place —
+  even one that does not check; no shared fact is created with an owner's
+  fact's name (`create[i].name`), one changed keeps its place — and so does
+  a fact of a rule's own, which is not saved with one's name
+  (`facts[i].name`) unless the version it follows had it already. A fact
+  whose formula reads a name another took the place of is checked against
+  what took it.
+- **`Engine::listing(owner)`**: the catalogue's facts and the owner's
+  (`FactKind::Keyed`, typed, described, a list's options its `values`),
+  but one a shared fact takes the place of — what an editor lists for that
+  owner. **`Engine::owner_facts`** reads an owner's through a connection or
+  the transaction that saves; **`Engine::facts_for`** is the facts an
+  owner's rules are read with, for `Definition::shared_uses` and
+  `rename_shared`.
+- **`Engine::describe`** tells the AI the owner's facts — names, types,
+  descriptions, a list's options — among the facts of their subjects, and
+  checks the draft with them.
+- **Breaking:** `Engine::check_with`, `Engine::check_shared` and
+  `Engine::check_saving` take the owner's facts (`&[OwnerFact]`) after its
+  shared facts; `&[]` for an owner that declares none. `check_shared`
+  refuses a shared fact an owner's fact has the name of, as one made; a
+  change of one that takes such a fact's place is checked with
+  `check_saving` (`update`).
+- **`magic_automations_vue`**: a fact of kind `keyed` is offered in every
+  picker as a field of its subject; a list's options are the values a
+  condition picks; a calculated fact aggregates it and filters by it, and
+  never goes by it as a window's time (`rowFieldsOf`, `isTime`). The
+  catalogue names the kind «Custom» (`facts.kind.keyed`).
+
 ## 0.8.0 — 2026-12-04
 
 Shared calculated facts: a calculated fact made inside a rule is the

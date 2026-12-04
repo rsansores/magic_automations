@@ -12,7 +12,8 @@
 //! ([`ActionExecutor`]), its notices ([`Notifier`]), its documents
 //! ([`Documents`]), its owners' channels ([`Channels`], over
 //! [`magic_channels`]), the facts its owners share among their rules
-//! ([`SharedFacts`]) and its past ([`History`]).
+//! ([`SharedFacts`]), the facts each owner declares of its own
+//! ([`OwnerFacts`]) and its past ([`History`]).
 //!
 //! ```no_run
 //! use magic_automations::engine::{self, Action, Definition, Engine, Trigger};
@@ -70,7 +71,7 @@ mod contract_tests;
 pub use backtest::{Backtest, Firing};
 pub use check::Invalid;
 pub use definition::{
-    Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
+    Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, OwnerFact,
     QuietHours, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay, TimeOfDayError, Trigger,
     Variable,
 };
@@ -79,8 +80,8 @@ pub use describe::{
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
-    DraftReply, DraftRequest, Execution, Failure, History, Notice, Notifier, Origin, Question,
-    Reply, Session, SharedFacts,
+    DraftReply, DraftRequest, Execution, Failure, History, Notice, Notifier, Origin, OwnerFacts,
+    Question, Reply, Session, SharedFacts,
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState};
@@ -88,7 +89,7 @@ pub use log::{Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome,
 pub use schema::{install, migration, SCHEMA_VERSION};
 
 use crate::value::rfc3339 as moment;
-use crate::Facts;
+use crate::{Facts, Listing};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::fmt;
@@ -319,6 +320,7 @@ struct Inner {
     channels: Arc<dyn Channels>,
     history: Option<Arc<dyn History>>,
     shared: Option<Arc<dyn SharedFacts>>,
+    owned: Option<Arc<dyn OwnerFacts>>,
     clock: Arc<Clock>,
     settings: Settings,
 }
@@ -367,6 +369,7 @@ pub struct Builder {
     channels: Option<Arc<dyn Channels>>,
     history: Option<Arc<dyn History>>,
     shared: Option<Arc<dyn SharedFacts>>,
+    owned: Option<Arc<dyn OwnerFacts>>,
     clock: Option<Arc<Clock>>,
     settings: Settings,
 }
@@ -394,6 +397,7 @@ impl Engine {
             channels: None,
             history: None,
             shared: None,
+            owned: None,
             clock: None,
             settings: Settings::default(),
         }
@@ -413,22 +417,23 @@ impl Engine {
 
     /// Checks `definition` as a rule is checked before it is saved: its
     /// subject, trigger, conditions, guards, and every `{{…}}` of its
-    /// actions. It knows no shared fact: a rule that names one is checked
-    /// with [`Engine::check_with`].
+    /// actions. It knows no shared fact and no owner's fact: a rule that
+    /// names one is checked with [`Engine::check_with`].
     ///
     /// # Errors
     ///
     /// [`Invalid`], naming the part of the rule and what is wrong.
     pub fn check(&self, definition: &Definition) -> Result<(), Invalid> {
-        self.check_with(definition, &[], None)
+        self.check_with(definition, &[], &[], None)
     }
 
-    /// [`Engine::check`], with `shared`, the owner's shared facts, as
+    /// [`Engine::check`], with `shared`, the owner's shared facts, and
+    /// `owned`, the facts it declares ([`Engine::owner_facts`]), as
     /// [`Engine::create`] and [`Engine::edit`] check a rule: a fact of its
-    /// own may not have a shared fact's name, unless `previous`, the
-    /// version it is saved after, had that fact already. What checks each
-    /// rule that names a shared fact against that fact changed, before the
-    /// change is stored.
+    /// own may not have a shared fact's or an owner's fact's name, unless
+    /// `previous`, the version it is saved after, had that fact already.
+    /// What checks each rule that names a shared fact against that fact
+    /// changed, before the change is stored.
     ///
     /// # Errors
     ///
@@ -437,11 +442,12 @@ impl Engine {
         &self,
         definition: &Definition,
         shared: &[SharedFact],
+        owned: &[OwnerFact],
         previous: Option<&Definition>,
     ) -> Result<(), Invalid> {
         check::check(
             definition,
-            &self.facts(),
+            &self.facts_for(owned),
             shared,
             check::Mode::Save(previous),
             self.0.executor.as_deref(),
@@ -450,9 +456,10 @@ impl Engine {
     }
 
     /// Checks `fact` as a shared fact of an owner whose other shared facts
-    /// are `others` — one made, or one changed, `others` without it: its
-    /// subject; its name, which no other shared fact and no field, relation
-    /// or fact of its subject has; its formula, as
+    /// are `others` — one made, or one renamed, `others` without it — and
+    /// who declares `owned`: its subject; its name, which no other shared
+    /// fact and no field, relation or fact of its subject — an owner's
+    /// fact included — has; its formula, as
     /// [`Facts::define`](crate::Facts::define) checks one; and its
     /// description.
     ///
@@ -462,7 +469,7 @@ impl Engine {
     /// # fn f(engine: &Engine, shared: Vec<SharedFact>) {
     /// let renamed = SharedFact::new("customers", "spent_month", Aggregation::sum("orders_by_customer", "total").into());
     /// let others: Vec<SharedFact> = shared.into_iter().filter(|s| s.name != "spent_30d").collect();
-    /// if let Err(refused) = engine.check_shared(&renamed, &others) {
+    /// if let Err(refused) = engine.check_shared(&renamed, &others, &[]) {
     ///     println!("{}: {}", refused.part(), refused.reason()); // `name`, `formula.aggregate.list`…
     /// }
     /// # }
@@ -472,16 +479,49 @@ impl Engine {
     ///
     /// [`Invalid`], naming the part of the fact (`name`,
     /// `formula.aggregate.list`) and what is wrong.
-    pub fn check_shared(&self, fact: &SharedFact, others: &[SharedFact]) -> Result<(), Invalid> {
-        check::shared_fact(&self.facts(), fact, others)
+    pub fn check_shared(
+        &self,
+        fact: &SharedFact,
+        others: &[SharedFact],
+        owned: &[OwnerFact],
+    ) -> Result<(), Invalid> {
+        check::shared_fact(&self.facts_for(owned), fact, others, false)
+    }
+
+    /// Checks `fact` as one an owner declares — what an application asks
+    /// before it keeps a field an owner adds or changes — against the
+    /// catalogue, `others`, the other facts the owner declares (`fact`'s
+    /// earlier self left out), and `shared`, the owner's shared facts: its
+    /// subject; its name, which no field, relation or defined fact of its
+    /// subject, no other fact of the owner's of its subject and no shared
+    /// fact of its subject has; its list, many-to-one relations then one
+    /// one-to-many from the subject; its key and value columns, columns of
+    /// a row of the list; its key, a value of the key column's type; and
+    /// its description. An owner's fact that does not check is none
+    /// wherever the engine reads it, and of two of one subject and name the
+    /// engine reads the first [`OwnerFacts::facts`] gives.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part of the fact (`name`, `value.list`,
+    /// `value.key`) and what is wrong.
+    pub fn check_owner_fact(
+        &self,
+        fact: &OwnerFact,
+        others: &[OwnerFact],
+        shared: &[SharedFact],
+    ) -> Result<(), Invalid> {
+        check::owner_fact(&self.facts(), fact, others, shared)
     }
 
     /// Checks what an editor saves: each shared fact it creates or
     /// changes ([`Engine::check_shared`]), then its rule as
     /// [`Engine::check`] does, with the owner's `shared` facts as they will
-    /// be once it is saved. A fact of the rule's own may not have a shared
-    /// fact's name, unless `previous` — the version the rule is saved
-    /// after, when it is edited — had that fact already. Answers the
+    /// be once it is saved and the facts it declares, `owned`. A fact of
+    /// the rule's own may not have a shared fact's or an owner's fact's
+    /// name, unless `previous` — the version the rule is saved after, when
+    /// it is edited — had that fact already; a shared fact created may not
+    /// have an owner's fact's, and one changed takes its place. Answers the
     /// owner's shared facts once it is saved: the application stores what
     /// `saving` makes and changes, and saves the rule with them, in one
     /// transaction ([`Engine::create_in`], [`Engine::edit_in`]). A shared
@@ -497,11 +537,12 @@ impl Engine {
         &self,
         saving: &Saving,
         shared: &[SharedFact],
+        owned: &[OwnerFact],
         previous: Option<&Definition>,
     ) -> Result<Vec<SharedFact>, Invalid> {
         check::saving(
             saving,
-            &self.facts(),
+            &self.facts_for(owned),
             shared,
             previous,
             self.0.executor.as_deref(),
@@ -530,6 +571,65 @@ impl Engine {
             }
             None => Ok(Vec::new()),
         }
+    }
+
+    /// The facts `owner` declares, as the application's [`OwnerFacts`]
+    /// says, read through `conn` — the transaction a rule is saved in, or
+    /// a connection of the engine's pool; none without one. What an
+    /// application hands [`Engine::check_saving`] and
+    /// [`Engine::check_with`], read in the transaction it saves in.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failure`] when they cannot be read.
+    pub async fn owner_facts(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Vec<OwnerFact>, Error> {
+        match &self.0.owned {
+            Some(owned) => owned.facts(conn, owner).await.map_err(Error::Failure),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The same, through a connection of the pool.
+    pub(crate) async fn owned_now(&self, owner: &str) -> Result<Vec<OwnerFact>, Error> {
+        match &self.0.owned {
+            Some(_) => {
+                self.owner_facts(&mut *self.pool().acquire().await?, owner)
+                    .await
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The facts rules are checked and read against, with `owned`, the
+    /// facts an owner declares, each that checks: what that owner's rules
+    /// are read with, and what [`Definition::shared_uses`] and
+    /// [`Definition::rename_shared`] are given for them.
+    pub fn facts_for(&self, owned: &[OwnerFact]) -> Facts {
+        check::owned(&self.facts(), owned)
+    }
+
+    /// What an editor lists for `owner` to pick from: every subject, and
+    /// the facts of each — the catalogue's, and those `owner` declares
+    /// ([`OwnerFacts`]), each that checks, but one a shared fact of its
+    /// subject and name takes the place of. No other owner's are in it. The
+    /// owner's shared facts are the application's to list beside it, as it
+    /// keeps them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failure`] when the owner's facts, or its shared facts,
+    /// cannot be read.
+    pub async fn listing(&self, owner: &str) -> Result<Listing, Error> {
+        let mut conn = self.pool().acquire().await?;
+        let owned = self.owner_facts(&mut conn, owner).await?;
+        let shared = self.shared_of(&mut conn, owner).await?;
+        let mut facts = self.facts_for(&owned);
+        check::give_way(&mut facts, &shared, None);
+        Ok(facts.listing())
     }
 
     fn now(&self) -> SystemTime {
@@ -694,6 +794,15 @@ impl Builder {
         self
     }
 
+    /// The facts each owner declares of its own, read wherever the engine
+    /// checks, saves, runs, sweeps, backtests, describes or lists for an
+    /// owner.
+    #[must_use]
+    pub fn owner_facts(mut self, owned: impl OwnerFacts + 'static) -> Self {
+        self.owned = Some(Arc::new(owned));
+        self
+    }
+
     /// The clock every moment is read from: the system's by default.
     #[must_use]
     pub fn clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
@@ -752,6 +861,7 @@ impl Builder {
             channels: self.channels.unwrap_or_else(|| Arc::new(NoChannels)),
             history: self.history,
             shared: self.shared,
+            owned: self.owned,
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
             settings: self.settings,
         }))

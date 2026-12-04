@@ -363,8 +363,10 @@ pub enum MissingKind {
 
 impl Engine {
     /// Drafts a rule of `owner` from `description`, a person's words: the
-    /// AI is told the facts, `vocabulary` and the shape of a rule — the
-    /// schema, never a row — and its answer is checked as
+    /// AI is told the facts — the catalogue's and those `owner` declares
+    /// ([`OwnerFacts`](super::OwnerFacts)), no other owner's — `vocabulary`
+    /// and the shape of a rule — the schema, never a row — and its answer
+    /// is checked as
     /// [`Engine::check`] checks a rule, and against `vocabulary`. Whatever
     /// fails is taken out of the draft and said in [`Drafted::missing`],
     /// with what the AI says the description leaves out. The draft is not
@@ -379,7 +381,8 @@ impl Engine {
     ///
     /// [`Error::Description`] for an empty description, or one longer than
     /// 4 000 characters; [`Error::Failure`] when the engine has no AI, the
-    /// AI fails, or it answers anything but a JSON object.
+    /// AI fails, it answers anything but a JSON object, or the owner's
+    /// facts cannot be read.
     pub async fn describe(
         &self,
         owner: &str,
@@ -399,7 +402,7 @@ impl Engine {
                 "a rule is described to the AI, and the engine has no AI",
             ))
         })?;
-        let facts = self.facts();
+        let facts = self.facts_for(&self.owned_now(owner).await?);
         let listing = check::with_shared(None, &facts, &vocabulary.shared).listing();
         let request = DraftRequest {
             owner: owner.to_owned(),
@@ -434,7 +437,7 @@ Answer with JSON that matches the schema you are given: `definition`, the rule, 
 
 A rule is about one subject, a table of the application; each run is about rows of it. Its parts, in order:
 1. `trigger`, what sets it off: `{{"on": "event", "types": [...], "key": "subject"}}` (an event of the listed types, naming the row in its subject), `{{"on": "sweep", "schedule": "daily 09:00"}}` (a look at every row on a schedule, firing when the condition becomes true of a row: `every 15m`, `daily 09:00 18:30`) or `{{"on": "manual"}}`.
-2. `condition`, a CEL expression over the subject's facts, or null for every row. Write clauses joined by `&&`: `status == "sent"`, `days_overdue >= 3`, `customer.balance > 500.0` (a decimal fact compares with a decimal: `500.0`), `district.name in ["North", "South"]`, `name.contains("x")`, `placed_at < now - duration("72h")`, `note != null`.
+2. `condition`, a CEL expression over the subject's facts, or null for every row. Write clauses joined by `&&`: `status == "sent"`, `days_overdue >= 3`, `customer.balance > 500.0` (a decimal fact compares with a decimal: `500.0`), `district.name in ["North", "South"]`, `name.contains("x")`, `placed_at < now - duration("72h")`, `note != null`. A fact whose `kind` is `keyed` is one the owner keeps of its own: name it as a field of its `value_type`, and where it lists `values`, compare it with those alone.
    When the condition needs what no listed fact is — how many, how much, the average, least, greatest or latest of the rows of a list (a relation whose `many` is true) — add a calculated fact to `facts` and name it in the condition as any fact: `{{"name": "events_24h", "formula": {{"aggregate": {{"function": "count", "list": "events_by_device", "filter": "type in [\"A\", \"B\"]", "window": "24h", "time": "recorded_at"}}}}}}`. `function` is `count` (no `field`), `sum` or `avg` (a number field), `min`, `max` or `last` (any field; `last` needs `time`); `list` is a path of relations to the rows; `field`, `time` and `filter`'s facts are fields of a row of the list (and of the rows its many-to-one relations reach); `filter` is clauses as a condition's; `window` is `<n>h`, `<n>d` (days, from midnight) or `<n>sw` (the same weekday of the last n weeks) and needs `time`, a timestamp or date field. A formula may also be `{{"number": 4}}` or arithmetic of two formulas: `{{"divide": [a, b]}}`, `add`, `subtract`, `multiply`. A name is letters, digits and `_`, no word CEL reserves and not `now`, and no fact of the subject or shared fact has it. The vocabulary's `shared` facts are calculated facts the owner has already, listed among the facts of their subject: where one says what the description needs, name it rather than add a fact that computes the same. At most {MOST_FACTS} facts, each of {MOST_TERMS} aggregations and numbers at most.
 3. `ask`, a yes-or-no question to an AI, asked only of the rows the condition holds of, or null. Only when the description needs judgement in words that no condition can make. `facts` lists every fact the question quotes as `{{{{path}}}}`: a fact it does not list it never sees, and quoting one is an error. `fields` names what a yes extracts, used later as `{{{{ai.<field>}}}}`. `threshold` is the least confidence, from 0 to 1, that fires.
 4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or a text), `execute` (one of the operations, its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.

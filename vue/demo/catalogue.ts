@@ -74,6 +74,13 @@ export const listing: Listing = {
         field('phone', 'text', 'A mobile number, in E.164.'),
         field('account_manager', 'text', 'Who looks after the account.'),
         field('last_message', 'text', 'The last thing the customer wrote to us.', { nullable: true }),
+        // A field this owner added to its customers, kept as a row of values:
+        // `Engine::listing` lists it for this owner alone.
+        field('segment', 'enum', 'The segment the owner puts the customer in.', {
+          kind: 'keyed',
+          values: ['retail', 'wholesale', 'public sector'],
+          nullable: true,
+        }),
         {
           name: 'balance',
           kind: 'calculated',

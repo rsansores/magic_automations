@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import aiLog from '../core/contract/fixtures/ai_log.js'
 import backtest from '../core/contract/fixtures/backtest.js'
 import listing from '../core/contract/fixtures/listing.js'
+import ownedListing from '../core/contract/fixtures/owned_listing.js'
 import log from '../core/contract/fixtures/log.js'
 import rules from '../core/contract/fixtures/rules.js'
 import drafted from '../core/contract/fixtures/drafted.js'
@@ -90,6 +91,22 @@ describe('the rule editor', () => {
     expect(text(html)).toContain('note')
     // The template's variables.
     expect(html).toContain('>order_note<')
+  })
+
+  it('offers an owner’s facts as fields, a list’s options as the values to pick', async () => {
+    const definition: Definition = {
+      subject: 'orders',
+      trigger: { on: 'manual' },
+      condition: "customer.tier == 'gold' && express == true",
+      guards: {},
+      actions: [{ do: 'notify', audience: 'managers', title: '{{customer.code}}', body: '-' }],
+      time_zone: 'UTC',
+    }
+    const html = await render(RuleEditor, { definition, catalogue: { ...catalogue, facts: ownedListing } })
+    expect(html).toContain('>customer.tier<')
+    expect(html).toContain('>customer.visits<')
+    expect(html).toContain('>silver<')
+    expect(html).toContain('>express<')
   })
 
   it('draws a rule’s calculated facts in “Only if”, each term of their formulas, before the conditions', async () => {
@@ -249,6 +266,9 @@ describe('the views', () => {
     expect(words).toContain('initials Computed text')
     expect(words).toContain('notes Field cannot be compared')
     expect(words).toContain('orders_by_customer → orders (a list)')
+    expect(text(await render(FactCatalogue, { listing: ownedListing }))).toContain(
+      'tier Custom text gold, silver The customer',
+    )
     const found = text(await render(FactCatalogue, { listing, query: 'placed' }))
     expect(found).toContain('placed_at')
     expect(found).not.toContain('district_id')

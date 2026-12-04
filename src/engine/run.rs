@@ -8,7 +8,8 @@ use super::log::{self, key_text, Place};
 use super::template::{self, Bindings};
 use super::{
     check, lease, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey, Failure,
-    Guard, Guards, Invalid, Origin, Question, Rule, RuleId, RunId, RunOutcome, SharedFact, Trigger,
+    Guard, Guards, Invalid, Origin, OwnerFact, Question, Rule, RuleId, RunId, RunOutcome,
+    SharedFact, Trigger,
 };
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
@@ -122,11 +123,13 @@ pub(crate) fn keys_of(definition: &Definition, event: &Event) -> Result<Vec<Vec<
     Ok(keys)
 }
 
-/// What a read is made with besides its rule: the owner's shared facts,
-/// and the rows as they were at the moment read when `past` is given — what
-/// [`History::table_at`](super::History::table_at) reads, by subject.
+/// What a read is made with besides its rule: the owner's shared facts and
+/// the facts it declares, and the rows as they were at the moment read when
+/// `past` is given — what [`History::table_at`](super::History::table_at)
+/// reads, by subject.
 pub(crate) struct Around<'a> {
     pub(crate) shared: &'a [SharedFact],
+    pub(crate) owned: &'a [OwnerFact],
     pub(crate) past: Option<&'a std::collections::BTreeMap<String, String>>,
 }
 
@@ -143,8 +146,10 @@ impl Engine {
         at: SystemTime,
     ) -> Result<Vec<Row>, Error> {
         let shared = self.shared_now(&rule.owner).await?;
+        let owned = self.owned_now(&rule.owner).await?;
         let around = Around {
             shared: &shared,
+            owned: &owned,
             past: None,
         };
         self.read_as_of(rule, definition, condition, scope, at, &around)
@@ -162,7 +167,7 @@ impl Engine {
         around: &Around<'_>,
     ) -> Result<Vec<Row>, Error> {
         let (shared, past) = (around.shared, around.past);
-        let facts = self.facts();
+        let facts = self.facts_for(around.owned);
         let (reads, facts) = check::check(
             definition,
             &facts,

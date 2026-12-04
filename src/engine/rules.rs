@@ -3,7 +3,9 @@
 
 use super::check;
 use super::jobs::{self, Cancel};
-use super::{time, Definition, Engine, Error, Invalid, Rule, RuleId, SharedFact, Trigger, Version};
+use super::{
+    time, Definition, Engine, Error, Invalid, OwnerFact, Rule, RuleId, SharedFact, Trigger, Version,
+};
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
 use sqlx::types::Json;
@@ -72,18 +74,18 @@ fn trigger_columns(definition: &Definition) -> (&'static str, Vec<String>) {
 
 impl Engine {
     /// Checks `definition`, saved after `previous` if it is an edit,
-    /// against the facts and its owner's `shared` facts, and against the
-    /// database, which must know its time zone.
+    /// against the facts and its owner's `shared` facts and `owned` facts,
+    /// and against the database, which must know its time zone.
     async fn checked(
         &self,
         conn: &mut PgConnection,
-        shared: &[SharedFact],
+        (shared, owned): (&[SharedFact], &[OwnerFact]),
         definition: &Definition,
         previous: Option<&Definition>,
     ) -> Result<(), Error> {
         check::check(
             definition,
-            &self.facts(),
+            &self.facts_for(owned),
             shared,
             check::Mode::Save(previous),
             self.0.executor.as_deref(),
@@ -111,14 +113,15 @@ impl Engine {
 
     /// Saves a new rule of `owner` named `name`, inactive, as its version 1,
     /// once checked, with the owner's shared facts
-    /// ([`SharedFacts`](super::SharedFacts)); `by` is who saved it, as the
+    /// ([`SharedFacts`](super::SharedFacts)) and the facts it declares
+    /// ([`OwnerFacts`](super::OwnerFacts)); `by` is who saved it, as the
     /// application names them.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
     /// for a name the owner has, [`Error::Failure`] when the shared facts
-    /// cannot be read.
+    /// or the owner's cannot be read.
     pub async fn create(
         &self,
         owner: &str,
@@ -140,7 +143,9 @@ impl Engine {
     /// application's, on the database that holds the engine's tables — and
     /// checked against `shared`, the owner's shared facts as they are once
     /// that transaction commits ([`Engine::check_saving`] answers them),
-    /// rather than as [`SharedFacts`](super::SharedFacts) says now. The
+    /// rather than as [`SharedFacts`](super::SharedFacts) says now, and
+    /// with the facts the owner declares, read through `conn`
+    /// ([`OwnerFacts`](super::OwnerFacts)). The
     /// application stores the shared facts a [`Saving`](super::Saving)
     /// makes or changes in the same transaction: a refusal stores neither.
     /// It reads the owner's shared facts once the transaction holds the
@@ -155,7 +160,9 @@ impl Engine {
     /// let mut tx = pool.begin().await?;
     /// engine.lock_owner(&mut tx, "acme").await?;
     /// // The application's own: the owner's shared facts, read in `tx`.
-    /// let after = engine.check_saving(&saving, &stored(&mut tx).await, None)?;
+    /// let shared = stored(&mut tx).await;
+    /// let owned = engine.owner_facts(&mut tx, "acme").await?;
+    /// let after = engine.check_saving(&saving, &shared, &owned, None)?;
     /// // The application's own: `saving.create` and `saving.update` stored in `tx`.
     /// let id = engine.create_in(&mut tx, "acme", "Big spenders", saving.definition, &after, None).await?;
     /// tx.commit().await?;
@@ -166,7 +173,8 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
-    /// for a name the owner has.
+    /// for a name the owner has, [`Error::Failure`] when the owner's facts
+    /// cannot be read.
     pub async fn create_in(
         &self,
         conn: &mut PgConnection,
@@ -181,7 +189,9 @@ impl Engine {
         }
         let now = clamped(self.now());
         self.lock_owner(&mut *conn, owner).await?;
-        self.checked(&mut *conn, shared, &definition, None).await?;
+        let owned = self.owner_facts(&mut *conn, owner).await?;
+        self.checked(&mut *conn, (shared, &owned), &definition, None)
+            .await?;
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
              VALUES ($1, $2, 1, $3) ON CONFLICT (owner, name) DO NOTHING RETURNING id",
@@ -227,14 +237,16 @@ impl Engine {
     }
 
     /// [`Engine::edit`], in the transaction `conn` is in and checked
-    /// against `shared`, read once the transaction holds the owner, as
-    /// [`Engine::create_in`] is: what an application saves with the shared
-    /// facts it stores. Nothing is committed here.
+    /// against `shared`, read once the transaction holds the owner, and the
+    /// facts the owner declares, as [`Engine::create_in`] is: what an
+    /// application saves with the shared facts it stores. Nothing is
+    /// committed here.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check,
-    /// [`Error::UnknownRule`].
+    /// [`Error::UnknownRule`], [`Error::Failure`] when the owner's facts
+    /// cannot be read.
     pub async fn edit_in(
         &self,
         conn: &mut PgConnection,
@@ -243,19 +255,33 @@ impl Engine {
         shared: &[SharedFact],
         by: Option<&str>,
     ) -> Result<(), Error> {
-        let now = clamped(self.now());
         let owner: Option<String> =
             sqlx::query_scalar("SELECT owner FROM magic_automations.rules WHERE id = $1")
                 .bind(rule.0)
                 .fetch_optional(&mut *conn)
                 .await?;
-        self.lock_owner(&mut *conn, &owner.ok_or(Error::UnknownRule(rule))?)
-            .await?;
+        let owner = owner.ok_or(Error::UnknownRule(rule))?;
+        self.lock_owner(&mut *conn, &owner).await?;
+        let owned = self.owner_facts(&mut *conn, &owner).await?;
+        self.edit_with(conn, rule, definition, (shared, &owned), by)
+            .await
+    }
+
+    /// [`Engine::edit_in`], the owner held and its facts read.
+    async fn edit_with(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+        definition: Definition,
+        owner: (&[SharedFact], &[OwnerFact]),
+        by: Option<&str>,
+    ) -> Result<(), Error> {
+        let now = clamped(self.now());
         let previous = locked(&mut *conn, "r.id = $1", rule.0)
             .await?
             .pop()
             .ok_or(Error::UnknownRule(rule))?;
-        self.checked(&mut *conn, shared, &definition, Some(&previous.definition))
+        self.checked(&mut *conn, owner, &definition, Some(&previous.definition))
             .await?;
         let version = previous.version + 1;
         insert_version(&mut *conn, rule.0, version, &definition, by, now).await?;
@@ -359,13 +385,15 @@ impl Engine {
         let mut after = shared.to_vec();
         let mut fact = after.remove(at);
         fact.name = to.to_owned();
-        self.check_shared(&fact, &after)?;
+        let owned = self.owner_facts(&mut *conn, owner).await?;
+        let facts = self.facts_for(&owned);
+        // Renamed to its own name, it keeps the place it had.
+        check::shared_fact(&facts, &fact, &after, from == to)?;
         after.push(fact.clone());
         if from == to {
             return Ok(Vec::new());
         }
         let rules = locked(&mut *conn, "r.owner = $1", owner).await?;
-        let facts = self.facts();
         let mut renamed = Vec::new();
         for rule in rules {
             let definition = &rule.definition;
@@ -390,7 +418,10 @@ impl Engine {
                 )));
             }
             let next = definition.rename_shared(&facts, shared, from, to);
-            match self.edit_in(&mut *conn, rule.id, next, &after, by).await {
+            match self
+                .edit_with(&mut *conn, rule.id, next, (&after, &owned), by)
+                .await
+            {
                 Err(Error::Invalid(invalid)) => return Err(blocked(invalid)),
                 other => other?,
             }

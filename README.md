@@ -630,7 +630,8 @@ async fn save(
     let mut tx = pool.begin().await?;
     engine.lock_owner(&mut tx, owner).await?;
     let shared = stored(&mut tx, owner).await; // the owner's, as kept
-    let after = engine.check_saving(&saving, &shared, editing.map(|(_, previous)| previous))?;
+    let owned = engine.owner_facts(&mut tx, owner).await?; // see "Facts an owner declares"
+    let after = engine.check_saving(&saving, &shared, &owned, editing.map(|(_, previous)| previous))?;
     // The application's own: `saving.create` inserted and `saving.update`
     // updated in its shared facts, in `tx`.
     let id = match editing {
@@ -647,7 +648,7 @@ async fn save(
 
 A shared fact changed changes the other rules that name it too: before
 storing the change, the application may check each of them with
-`Engine::check_with(definition, &after, Some(definition))`, and refuse a
+`Engine::check_with(definition, &after, &owned, Some(definition))`, and refuse a
 change that would break one.
 
 The rest is the application's, over two functions: `Definition::shared_uses`
@@ -668,6 +669,126 @@ A rule's own facts are in its definition, so they are archived and
 restored with it. `Engine::describe` is told the owner's shared facts
 (`Vocabulary::shared`): a fact the AI drafts is the rule's own, unless a
 shared one computes the same, which the draft names instead.
+
+### Facts an owner declares
+
+An application may let each of its owners — a tenant — add fields of its
+own to its records, kept as rows rather than columns: a table of
+definitions (a field's name, kind of record and type) and a table of
+values, a row per record and field, which no foreign key ties to the
+record it is of. Each such field is a fact of its subject for that owner
+alone: an `OwnerFact`, a subject, a name and a `KeyedValue` — the value
+of the row of a related list whose key column holds the field's key, read
+as the type declared. The application declares an owner's through
+`OwnerFacts`, and the engine asks for them wherever it checks, saves, runs,
+sweeps, backtests, describes or lists for that owner: no other owner's
+rule, listing or draft knows them, and two owners may each have a field of
+one name and another type.
+
+The values are read by the rule's session, under the policies of the role
+it reads as: a view per kind of record, its rows the session's tenant's and
+not archived, its reference to the record declared, is what the list walks.
+
+```sql
+CREATE VIEW customer_values WITH (security_barrier) AS
+SELECT id, entity_id AS customer_id, field_id, value FROM custom_values
+ WHERE entity_kind = 'customer' AND archived_at IS NULL
+   AND tenant_id = NULLIF(current_setting('app.tenant', true), '')::int;
+GRANT SELECT ON customer_values TO automations_reader;
+```
+
+```rust,no_run
+use async_trait::async_trait;
+use magic_automations::engine::{Failure, OwnerFact, OwnerFacts};
+use magic_automations::{Introspection, KeyedType, KeyedValue, View};
+
+// The view's reference, which the database does not hold: from a customer,
+// its values are the list `customer_values_by_customer`.
+let declared = Introspection::new().view(
+    View::new("customer_values")
+        .primary_key(&["id"])
+        .references(&["customer_id"], "customers", &["id"]),
+);
+# let _ = declared;
+
+struct Fields;
+
+#[async_trait]
+impl OwnerFacts for Fields {
+    async fn facts(&self, conn: &mut sqlx::PgConnection, owner: &str) -> Result<Vec<OwnerFact>, Failure> {
+        let rows: Vec<(i64, String, String, Vec<String>, Option<String>)> = sqlx::query_as(
+            "SELECT id, name, type, options, description FROM custom_fields \
+             WHERE tenant = $1 AND entity_kind = 'customer' AND archived_at IS NULL ORDER BY id",
+        )
+        .bind(owner)
+        .fetch_all(conn)
+        .await
+        .map_err(|e| Failure::transient(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, ty, options, description)| {
+                let ty = match ty.as_str() {
+                    "integer" => KeyedType::Integer,
+                    "float" => KeyedType::Decimal,
+                    "boolean" => KeyedType::Boolean,
+                    "date" => KeyedType::Date,
+                    "list" => KeyedType::List(options),
+                    _ => KeyedType::Text,
+                };
+                let mut value = KeyedValue::new("customer_values_by_customer", "field_id", id.to_string(), "value", ty);
+                value.description = description;
+                OwnerFact::new("customers", name, value)
+            })
+            .collect())
+    }
+}
+// Engine::builder(pool, facts).owner_facts(Fields).build()
+```
+
+Its list is many-to-one relations, if any, then one one-to-many relation:
+the subject's own rows of values, or those of a row it leads to. It is
+nullable — a record may have no row for the field.
+
+A rule names one as it names a field — `color == "red"`,
+`customer.color` from an order — in its condition, an aggregation's field
+or filter (`count` of the orders whose `express` is true), a question to
+the AI and its texts; a list's options are the values it compares with.
+It is read in SQL, a subquery of the list by the key: a condition over it
+is computed in the database. The stored text is read as the type declared,
+and a text that is not one of it — `four` for an integer, `2023-02-30` for
+a date — is null, never an error of the statement; a sweep goes on over
+the other rows. An integer is `[+-]digits`, a decimal a number with an
+exponent of two digits at most, a boolean `true`/`false`, `t`/`f`,
+`yes`/`no`, `y`/`n`, `on`/`off` or `1`/`0`, a date `YYYY-MM-DD`.
+
+A field archived is no longer declared, and no longer a fact: a rule that
+names it is refused when it is saved (`condition`, naming it), and fails its
+runs, saying so, without a retry; declared again, it runs as it did.
+
+An owner's fact has no field's, relation's or defined fact's name of its
+subject: one that has is none, and the field of that name is read. Of two
+of one subject and name, the first the application gives is read.
+`Engine::check_owner_fact` says so — and refuses another of the owner's
+facts' name of its subject, and a shared fact's — for an application to
+ask before it keeps a field. Where an owner's fact and a shared fact of its
+subject share a name — the shared one came first — the shared one is read,
+and no shared fact is made with an owner's fact's name. A fact of a rule's
+own takes the place of either, and is not saved with an owner's fact's
+name unless the version it follows had it before the owner's came. A fact
+whose formula reads a name another took the place of reads what took it:
+a filter by `express` that a shared fact `express` took the place of is a
+filter by a calculated fact, which no filter reads, so that fact is none
+and what names it is refused, saying so.
+
+`Engine::listing(owner)` is what an editor lists for an owner: the
+catalogue's facts and the owner's, each of kind `keyed`, typed as declared
+and described, a list's options its values. `Engine::facts_for(&owned)` is
+the facts an owner's rules are read with, for `Definition::shared_uses` and
+`Definition::rename_shared`; `Engine::check_saving` and
+`Engine::check_with` take the owner's facts as they take its shared ones,
+read in the transaction that saves (`Engine::owner_facts`). An application
+whose records keep such values for all its owners alike declares them once,
+`Facts::define_keyed`.
 
 ## Reading facts
 
@@ -941,6 +1062,12 @@ it does not set up, the application keeps behind that boundary:
 - `Query::fetch` runs on the executor the application gives it, and checks
   nothing: run it in a transaction as the automations' role
   (`SET LOCAL ROLE`).
+- An owner's facts (`OwnerFacts`) are its alone: the engine reads each rule,
+  listing and draft with its owner's and no other's, so no owner sees
+  another's field names, types or descriptions. Their values are read as
+  the rule's session, through the list the fact names: keep the values
+  table behind the same boundary as the records, and grant the role the
+  view over it, not the table.
 
 ```sql
 CREATE ROLE automations_reader NOLOGIN;      -- not SUPERUSER, not BYPASSRLS

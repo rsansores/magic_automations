@@ -2,7 +2,7 @@
 //! condition or a text can name on it, and the relations a path walks — as
 //! JSON, for an editor's pickers and a catalogue page.
 
-use crate::model::{Cardinality, FieldType};
+use crate::model::{Cardinality, Field, FieldType};
 use crate::{Facts, ValueType};
 use serde::Serialize;
 
@@ -49,13 +49,16 @@ pub struct ListedFact {
     /// The CEL type of its values; none for a field no condition can use
     /// (JSON, an array, another type).
     pub value_type: Option<ValueType>,
-    /// A field's type, as the catalogue reads it; none for a defined fact.
+    /// A field's type, as the catalogue reads it, and a keyed value's as
+    /// it is declared (a list's an enum); none for another defined fact.
     pub field_type: Option<FieldKind>,
-    /// An enum field's values, in the type's order; empty for any other.
+    /// An enum field's values, in the type's order, and a keyed list's
+    /// options; empty for any other.
     pub values: Vec<String>,
-    /// Whether it may be null: a field's column, or any defined fact.
+    /// Whether it may be null: a field's column, a keyed value as
+    /// declared, or any other defined fact.
     pub nullable: bool,
-    /// The column's comment, if any.
+    /// The column's comment, or a keyed value's description, if any.
     pub description: Option<String>,
 }
 
@@ -71,6 +74,11 @@ pub enum FactKind {
     Calculated,
     /// A fact a Rust function computes ([`Facts::register_fact`]).
     Registered,
+    /// A value read by key from a related list ([`Facts::define_keyed`]),
+    /// as an owner declares its own
+    /// ([`OwnerFacts`](crate::engine::OwnerFacts)): typed as a field, a
+    /// list's options its values.
+    Keyed,
 }
 
 /// A field's type, as the catalogue reads it ([`FieldType`](crate::FieldType),
@@ -139,53 +147,60 @@ impl Facts {
     /// Every subject, its facts and its relations, as a front end lists
     /// them: what an editor offers to pick, and what a catalogue page shows.
     pub fn listing(&self) -> Listing {
-        let subjects = self
-            .catalog()
-            .subjects()
-            .iter()
-            .map(|subject| {
-                let fields = subject.fields().iter().map(|f| ListedFact {
-                    name: f.name().to_owned(),
-                    kind: FactKind::Field,
-                    value_type: ValueType::of(f.ty()),
-                    field_type: Some(f.ty().into()),
-                    values: match f.ty() {
-                        FieldType::Enum { values, .. } => values.clone(),
-                        _ => Vec::new(),
-                    },
-                    nullable: f.nullable(),
-                    description: f.description().map(str::to_owned),
-                });
-                let defined =
-                    self.defined_on(subject.name())
-                        .into_iter()
-                        .map(|(name, kind, ty)| ListedFact {
-                            name,
-                            kind,
-                            value_type: Some(ty),
-                            field_type: None,
-                            values: Vec::new(),
-                            nullable: true,
-                            description: None,
-                        });
-                ListedSubject {
-                    name: subject.name().to_owned(),
-                    description: subject.description().map(str::to_owned),
-                    key: subject.primary_key().map(<[String]>::to_vec),
-                    facts: fields.chain(defined).collect(),
-                    relations: subject
-                        .relations()
-                        .iter()
-                        .map(|r| ListedRelation {
-                            name: r.name().to_owned(),
-                            target: r.target().to_owned(),
-                            many: r.cardinality() == Cardinality::OneToMany,
-                            description: r.description().map(str::to_owned),
-                        })
-                        .collect(),
-                }
-            })
-            .collect();
+        let subjects =
+            self.catalog()
+                .subjects()
+                .iter()
+                .map(|subject| {
+                    let fields = subject.fields().iter().map(|f| listed(f, FactKind::Field));
+                    let defined = self.defined_on(subject.name()).into_iter().map(
+                        |(name, kind, ty, field)| match field {
+                            Some(field) => listed(field, kind),
+                            None => ListedFact {
+                                name,
+                                kind,
+                                value_type: Some(ty),
+                                field_type: None,
+                                values: Vec::new(),
+                                nullable: true,
+                                description: None,
+                            },
+                        },
+                    );
+                    ListedSubject {
+                        name: subject.name().to_owned(),
+                        description: subject.description().map(str::to_owned),
+                        key: subject.primary_key().map(<[String]>::to_vec),
+                        facts: fields.chain(defined).collect(),
+                        relations: subject
+                            .relations()
+                            .iter()
+                            .map(|r| ListedRelation {
+                                name: r.name().to_owned(),
+                                target: r.target().to_owned(),
+                                many: r.cardinality() == Cardinality::OneToMany,
+                                description: r.description().map(str::to_owned),
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
         Listing { subjects }
+    }
+}
+
+/// A field, or a keyed value read as one, as a front end lists it.
+fn listed(field: &Field, kind: FactKind) -> ListedFact {
+    ListedFact {
+        name: field.name().to_owned(),
+        kind,
+        value_type: ValueType::of(field.ty()),
+        field_type: Some(field.ty().into()),
+        values: match field.ty() {
+            FieldType::Enum { values, .. } => values.clone(),
+            _ => Vec::new(),
+        },
+        nullable: field.nullable(),
+        description: field.description().map(str::to_owned),
     }
 }

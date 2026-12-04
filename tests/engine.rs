@@ -1981,12 +1981,17 @@ async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) 
     // Made from inside the rule and stored by the application, then the
     // rule saved.
     let saving = Saving::new(on_customers.clone()).create(spent_7d());
-    let after = shop.engine.check_saving(&saving, &[], None).unwrap();
+    let after = shop.engine.check_saving(&saving, &[], &[], None).unwrap();
     shop.shared.keep("acme", after);
     let big = active(&shop, "Big week", on_customers.clone()).await;
     assert!(shop
         .engine
-        .check_saving(&Saving::new(rule.clone()), &shop.shared.of("acme"), None)
+        .check_saving(
+            &Saving::new(rule.clone()),
+            &shop.shared.of("acme"),
+            &[],
+            None
+        )
         .is_ok());
     assert_eq!(
         on_customers.shared_uses(&shop.engine.facts(), &shop.shared.of("acme")),
@@ -1999,11 +2004,14 @@ async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) 
     text.formula = Aggregation::last("orders_by_customer", "status")
         .by("placed_at")
         .into();
-    let refused = shop.engine.check_with(&rule, &[text], None).unwrap_err();
+    let refused = shop
+        .engine
+        .check_with(&rule, &[text], &[], None)
+        .unwrap_err();
     assert_eq!(refused.part(), "condition");
     assert!(shop
         .engine
-        .check_with(&rule, &shop.shared.of("acme"), Some(&rule))
+        .check_with(&rule, &shop.shared.of("acme"), &[], Some(&rule))
         .is_ok());
     // Another owner shares nothing of that name.
     match shop
@@ -2027,6 +2035,7 @@ async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) 
         .check_saving(
             &Saving::new(on_customers.clone()).update(month),
             &shop.shared.of("acme"),
+            &[],
             Some(&on_customers),
         )
         .unwrap();
@@ -2042,7 +2051,7 @@ async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) 
     assert_eq!(renamed.condition.as_deref(), Some("spent_month > 5.0"));
     let mut fact = shared[0].clone();
     fact.name = "spent_month".into();
-    shop.engine.check_shared(&fact, &[]).unwrap();
+    shop.engine.check_shared(&fact, &[], &[]).unwrap();
     shop.shared.keep("acme", vec![fact]);
     // Until it is, the rule names what is not there, and its run says so.
     let run = shop
@@ -2074,7 +2083,7 @@ async fn a_rules_own_fact_takes_the_place_of_a_shared_fact_of_its_name(pool: PgP
     // called does not hold a shared fact back.
     let after = shop
         .engine
-        .check_saving(&Saving::new(on_spent()).create(spent_7d()), &[], None)
+        .check_saving(&Saving::new(on_spent()).create(spent_7d()), &[], &[], None)
         .unwrap();
     shop.shared.keep("acme", after);
     assert_eq!(ran_for_ann(&shop, rule.id, "r-1").await, (true, json!(1)));
@@ -2161,7 +2170,7 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         let (engine, pool, rule) = (engine.clone(), pool.clone(), rule.clone());
         async move {
             let saving = Saving::new(rule).create(spent_7d());
-            let after = engine.check_saving(&saving, &[], None)?;
+            let after = engine.check_saving(&saving, &[], &[], None)?;
             let mut tx = pool.begin().await?;
             for fact in &saving.create {
                 keep(&mut tx, "acme", fact).await;
@@ -2339,7 +2348,7 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
             engine.lock_owner(&mut tx, "acme").await?;
             let stored = Kept.shared(&mut tx, "acme").await.unwrap();
             let after =
-                engine.check_saving(&Saving::new(stale.clone()), &stored, Some(&previous))?;
+                engine.check_saving(&Saving::new(stale.clone()), &stored, &[], Some(&previous))?;
             engine.edit_in(&mut tx, id, stale, &after, None).await?;
             tx.commit().await?;
             Ok::<_, Error>(())

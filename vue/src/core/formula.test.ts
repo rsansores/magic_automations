@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import aggregations from './contract/fixtures/aggregations.js'
 import listing from './contract/fixtures/listing.js'
+import ownedAggregations from './contract/fixtures/owned_aggregations.js'
+import ownedListing from './contract/fixtures/owned_listing.js'
 import type { Definition, Formula } from './contract/types.js'
 import { factAt } from './catalogue.js'
 import {
@@ -28,7 +30,10 @@ import {
 
 const sorted = (list: string[]) => [...list].sort()
 
-describe('what a calculated fact aggregates', () => {
+describe.each([
+  ['the catalogue', listing, aggregations],
+  ["an owner's facts", ownedListing, ownedAggregations],
+])('what a calculated fact aggregates, of %s', (_, listing, aggregations) => {
   const subjects = [...new Set(aggregations.map((a) => a.subject))]
 
   it('is offered as the crate takes it: every list whose last relation leads to many rows', () => {

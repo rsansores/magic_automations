@@ -1,5 +1,5 @@
 use super::{Interval, Invalid};
-use crate::Formula;
+use crate::{Formula, KeyedValue};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -256,6 +256,58 @@ impl SharedFact {
     pub fn rules(mut self, rules: u32) -> Self {
         self.rules = Some(rules);
         self
+    }
+}
+
+/// A fact an owner declares of its own: a value each row of a subject has
+/// for that owner alone — a field a tenant adds to its records, kept as
+/// rows of a key/value list rather than as a column — read by key and
+/// typed as declared ([`KeyedValue`]). The application declares each
+/// owner's through [`OwnerFacts`](super::OwnerFacts), and the engine reads
+/// every rule of the owner with them: no other owner's rule, listing or
+/// draft knows them, and two owners may each have a fact of one name and
+/// another type.
+///
+/// A rule names one as it names a field: `color` on its subject,
+/// `customer.color` through a relation, in a condition, an aggregation's
+/// field or filter, a question to the AI or a text. Its name is no field's,
+/// relation's or defined fact's of its subject: one that is is none
+/// ([`Engine::check_owner_fact`](super::Engine::check_owner_fact) says so).
+/// A shared fact of its subject and name, and a fact of a rule's own, take
+/// its place, as a fact of a rule's own takes a shared fact's.
+///
+/// ```
+/// use magic_automations::engine::OwnerFact;
+/// use magic_automations::{KeyedType, KeyedValue};
+///
+/// let color = OwnerFact::new(
+///     "customers",
+///     "color",
+///     KeyedValue::new("customer_values_by_customer", "field_id", "7", "value", KeyedType::Text),
+/// );
+/// # let _ = color;
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OwnerFact {
+    /// The subject it is a fact of.
+    pub subject: String,
+    /// Its name: an ASCII letter or `_`, then letters, digits and `_`, and
+    /// no word CEL reserves or `now`.
+    pub name: String,
+    /// Where its value is read, and as what.
+    pub value: KeyedValue,
+}
+
+impl OwnerFact {
+    /// The fact `name` of `subject`, read as `value` says.
+    pub fn new(subject: impl Into<String>, name: impl Into<String>, value: KeyedValue) -> Self {
+        OwnerFact {
+            subject: subject.into(),
+            name: name.into(),
+            value,
+        }
     }
 }
 
