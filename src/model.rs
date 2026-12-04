@@ -1,5 +1,5 @@
-/// A table of the introspected schemas, whether the role can read it or not:
-/// what [`Conventions`](crate::Conventions) are asked about.
+/// A table or view of the introspected schemas, whether the role can read
+/// it or not: what [`Conventions`](crate::Conventions) are asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
     pub(crate) schema: String,
@@ -7,6 +7,7 @@ pub struct Table {
     pub(crate) description: Option<String>,
     pub(crate) triggers: Vec<Trigger>,
     pub(crate) subject: bool,
+    pub(crate) view: bool,
 }
 
 impl Table {
@@ -20,9 +21,14 @@ impl Table {
         &self.name
     }
 
-    /// Its comment (`COMMENT ON TABLE`), if any.
+    /// Its comment (`COMMENT ON TABLE`, `COMMENT ON VIEW`), if any.
     pub fn description(&self) -> Option<&str> {
         self.description.as_deref()
+    }
+
+    /// Whether it is a view, rather than an ordinary or partitioned table.
+    pub fn is_view(&self) -> bool {
+        self.view
     }
 
     /// The triggers declared on it, by name, constraint triggers the
@@ -63,8 +69,8 @@ impl Trigger {
     }
 }
 
-/// A table the role can read: what a condition can be about, and what a
-/// fact path starts from or walks through.
+/// A table or view the role can read: what a condition can be about, and
+/// what a fact path starts from or walks through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
     pub(crate) schema: String,
@@ -92,7 +98,8 @@ impl Subject {
     }
 
     /// Its primary key's columns, in the key's order: what names one of its
-    /// rows. None when it has none, or the role cannot read all of them.
+    /// rows. None when it has none, or the role cannot read all of them. A
+    /// view's is the one declared ([`View::primary_key`](crate::View::primary_key)).
     pub fn primary_key(&self) -> Option<&[String]> {
         self.primary_key.as_deref()
     }
@@ -197,19 +204,30 @@ pub enum Cardinality {
     OneToMany,
 }
 
-/// A way from one [`Subject`] to another: a foreign key, walked from the
-/// table that holds it ([`Cardinality::ManyToOne`]) or from the table it
-/// references ([`Cardinality::OneToMany`]).
+/// A way from one [`Subject`] to another: a foreign key — or a reference a
+/// view declares ([`View::references`](crate::View::references)) — walked
+/// from the subject that holds it ([`Cardinality::ManyToOne`]) or from the
+/// one it references ([`Cardinality::OneToMany`]).
 ///
-/// A relation's name comes from its own key alone, so a change elsewhere in
-/// the schema never renames it: a many-to-one relation is named after its
-/// column without `_id` (`customer_id` → `customer`), or after its
-/// constraint when the key is not one such column; the one-to-many relation
-/// back is `<the holder>_by_<that name>` (`orders_by_customer`). A relation
-/// whose name another field or relation of the subject has too, or that is
-/// no name a fact path can say, is left out, and the linter reports it
-/// ([`Finding::NameTaken`](crate::Finding::NameTaken),
-/// [`Finding::InvalidName`](crate::Finding::InvalidName)).
+/// A relation's name comes from its own key: a many-to-one relation is
+/// named after its column without `_id` (`customer_id` → `customer`); a
+/// column the key shares by name with the referenced one — the tenant's,
+/// in a composite key `(tenant_id, customer_id)` to `(tenant_id, id)` — is
+/// not counted, and where every column is shared, the tenant's alone is
+/// not, when it was said
+/// ([`Introspection::tenant_column`](crate::Introspection::tenant_column)).
+/// A key that leaves not one such column is named after its constraint.
+/// The one-to-many relation back is `<the holder>_by_<that name>`
+/// (`orders_by_customer`).
+///
+/// Each of the two is named on its own subject. A name another field or
+/// relation of the subject has too
+/// ([`Finding::NameTaken`](crate::Finding::NameTaken)), or that is no name
+/// a fact path can say
+/// ([`Finding::InvalidName`](crate::Finding::InvalidName)), is given up
+/// for the constraint's: `orders_customer_id_fkey` beside a column
+/// `customer`, while `orders_by_customer` back keeps its name. A relation
+/// whose constraint's name is taken too, or is no name, is left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relation {
     pub(crate) name: String,
@@ -247,7 +265,8 @@ impl Relation {
         &self.target_columns
     }
 
-    /// The foreign key's constraint name.
+    /// The foreign key's constraint name; a view's reference's, the one
+    /// declared or `<view>_<columns>_fkey`.
     pub fn constraint(&self) -> &str {
         &self.constraint
     }

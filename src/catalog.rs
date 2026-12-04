@@ -2,12 +2,15 @@ use crate::model::{Cardinality, Field, FieldType, Relation, Subject, Table, Trig
 use crate::{Error, Finding};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// The facts an application offers its automations: every table of the
-/// introspected schemas, and the subjects among them — the tables the role
-/// can read, with the columns it can read and the relations between them.
+/// The facts an application offers its automations: every table and view
+/// of the introspected schemas, and the subjects among them — the ones the
+/// role can read, with the columns it can read and the relations between
+/// them.
 ///
 /// Built by [`Catalog::introspect`] from the database itself: its tables,
-/// columns, types, comments, foreign keys and what the role is granted.
+/// views, columns, types, comments, foreign keys and what the role is
+/// granted; a view's keys, which the database does not hold, are declared
+/// ([`Catalog::introspect_with`], [`View`](crate::View)).
 /// Which rows the role sees of a subject is row-level security's to decide,
 /// when a fact is read; the catalogue says what can be asked, not of whom.
 /// A table, column or relation whose name a fact path cannot say is left
@@ -31,7 +34,8 @@ impl Catalog {
         &self.subjects
     }
 
-    /// The subject named `name`, if the role can read a table so named.
+    /// The subject named `name`, if the role can read a table or view so
+    /// named.
     pub fn subject(&self, name: &str) -> Option<&Subject> {
         self.subjects
             .binary_search_by(|s| s.name.as_str().cmp(name))
@@ -39,8 +43,8 @@ impl Catalog {
             .map(|i| &self.subjects[i])
     }
 
-    /// Every table of the introspected schemas, subjects or not, in schema
-    /// and name order.
+    /// Every table and view of the introspected schemas, subjects or not, in
+    /// schema and name order.
     pub fn tables(&self) -> &[Table] {
         &self.tables
     }
@@ -53,6 +57,8 @@ pub(crate) struct Raw {
     pub(crate) columns: Vec<RawColumn>,
     pub(crate) foreign_keys: Vec<RawForeignKey>,
     pub(crate) triggers: Vec<RawTrigger>,
+    /// The column that names a row's tenant, if one was said.
+    pub(crate) tenant: Option<String>,
 }
 
 #[derive(Debug)]
@@ -63,6 +69,11 @@ pub(crate) struct RawTable {
     pub(crate) description: Option<String>,
     pub(crate) readable: bool,
     pub(crate) primary_key: Vec<String>,
+    /// The columns of each unique key, the primary key's among them.
+    pub(crate) unique_keys: Vec<Vec<String>>,
+    pub(crate) view: bool,
+    /// A view that is `security_barrier` or `security_invoker`.
+    pub(crate) guarded: bool,
 }
 
 #[derive(Debug)]
@@ -138,6 +149,36 @@ fn described(comment: Option<String>) -> Option<String> {
     comment.filter(|c| !c.trim().is_empty())
 }
 
+/// A relation and the name it falls back to when its own is taken.
+struct Candidate {
+    subject: i64,
+    fallback: String,
+    relation: Relation,
+}
+
+/// The name a foreign key's many-to-one relation reads as: its one column
+/// without `_id`, a column the key shares by name with the table it
+/// references — a tenant's, carried by a composite key — not counted, or
+/// where every column is shared, the tenant's alone. None when that leaves
+/// not one such column.
+fn readable_name<'k>(key: &'k RawForeignKey, tenant: Option<&str>) -> Option<&'k str> {
+    let pairs = || key.columns.iter().zip(&key.target_columns);
+    let mut own: Vec<&String> = pairs().filter(|(c, t)| c != t).map(|(c, _)| c).collect();
+    if own.is_empty() {
+        own = pairs()
+            .filter(|(c, _)| Some(c.as_str()) != tenant)
+            .map(|(c, _)| c)
+            .collect();
+    }
+    if own.is_empty() {
+        own = key.columns.iter().collect();
+    }
+    match own.as_slice() {
+        [column] => column.strip_suffix("_id").filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
 pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
     let mut findings = BTreeSet::new();
     let invalid = |schema: &str, table: &str, name: &str| Finding::InvalidName {
@@ -157,6 +198,12 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
             return Err(Error::DuplicateSubject {
                 name: t.name.clone(),
                 schemas: [first.schema.clone(), t.schema.clone()],
+            });
+        }
+        if t.view && !t.guarded {
+            findings.insert(Finding::UnguardedView {
+                schema: t.schema.clone(),
+                view: t.name.clone(),
             });
         }
         subjects.insert(
@@ -213,7 +260,7 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
         }
     }
 
-    let mut relations: Vec<(i64, Relation)> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     for k in raw
         .foreign_keys
         .iter()
@@ -228,16 +275,12 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
                 columns: k.columns.clone(),
             });
         }
-        let forward = match k.columns.as_slice() {
-            [column] => column.strip_suffix("_id").filter(|s| !s.is_empty()),
-            _ => None,
-        }
-        .unwrap_or(&k.name)
-        .to_owned();
+        let forward = readable_name(k, raw.tenant.as_deref()).unwrap_or(&k.name);
         let description = described(k.description.clone());
-        relations.push((
-            k.target,
-            Relation {
+        candidates.push(Candidate {
+            subject: k.target,
+            fallback: format!("{}_by_{}", holder.name, k.name),
+            relation: Relation {
                 name: format!("{}_by_{forward}", holder.name),
                 cardinality: Cardinality::OneToMany,
                 target: holder.name.clone(),
@@ -246,11 +289,12 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
                 constraint: k.name.clone(),
                 description: description.clone(),
             },
-        ));
-        relations.push((
-            k.table,
-            Relation {
-                name: forward,
+        });
+        candidates.push(Candidate {
+            subject: k.table,
+            fallback: k.name.clone(),
+            relation: Relation {
+                name: forward.to_owned(),
                 cardinality: Cardinality::ManyToOne,
                 target: target.name.clone(),
                 columns: k.columns.clone(),
@@ -258,31 +302,67 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
                 constraint: k.name.clone(),
                 description,
             },
-        ));
+        });
     }
 
-    let mut uses: HashMap<(i64, &str), usize> = HashMap::new();
-    for (id, s) in &subjects {
-        for f in &s.fields {
-            *uses.entry((*id, f.name.as_str())).or_default() += 1;
-        }
+    // A relation takes its readable name when no field or other relation of
+    // its subject has it, and else its constraint's; one that has neither
+    // to itself is left out. A readable name kept is never displaced by a
+    // constraint's.
+    let fields: HashSet<(i64, &str)> = subjects
+        .iter()
+        .flat_map(|(id, s)| s.fields.iter().map(move |f| (*id, f.name.as_str())))
+        .collect();
+    let mut uses: HashMap<(i64, String), usize> = HashMap::new();
+    for c in &candidates {
+        *uses
+            .entry((c.subject, c.relation.name.clone()))
+            .or_default() += 1;
     }
-    for (id, r) in &relations {
-        *uses.entry((*id, r.name.as_str())).or_default() += 1;
-    }
-    let mut kept = Vec::with_capacity(relations.len());
-    for (id, r) in &relations {
-        let subject = &subjects[id];
-        if !is_name(&r.name) {
-            findings.insert(invalid(&subject.schema, &subject.name, &r.name));
-        } else if uses[&(*id, r.name.as_str())] > 1 {
+    let free = |id: i64, name: &str, uses: &HashMap<(i64, String), usize>| {
+        !fields.contains(&(id, name)) && uses[&(id, name.to_owned())] == 1
+    };
+    let mut kept: Vec<(i64, Relation)> = Vec::with_capacity(candidates.len());
+    let mut fallbacks: Vec<Candidate> = Vec::new();
+    for c in candidates {
+        let subject = &subjects[&c.subject];
+        let name = &c.relation.name;
+        if !is_name(name) {
+            findings.insert(invalid(&subject.schema, &subject.name, name));
+        } else if free(c.subject, name, &uses) {
+            kept.push((c.subject, c.relation));
+            continue;
+        } else {
             findings.insert(Finding::NameTaken {
                 schema: subject.schema.clone(),
                 table: subject.name.clone(),
-                name: r.name.clone(),
+                name: name.clone(),
             });
+        }
+        if c.fallback != c.relation.name {
+            fallbacks.push(c);
+        }
+    }
+    let mut uses: HashMap<(i64, String), usize> = HashMap::new();
+    for (id, r) in &kept {
+        *uses.entry((*id, r.name.clone())).or_default() += 1;
+    }
+    for c in &fallbacks {
+        *uses.entry((c.subject, c.fallback.clone())).or_default() += 1;
+    }
+    for mut c in fallbacks {
+        let subject = &subjects[&c.subject];
+        if !is_name(&c.fallback) {
+            findings.insert(invalid(&subject.schema, &subject.name, &c.fallback));
+        } else if free(c.subject, &c.fallback, &uses) {
+            c.relation.name = c.fallback;
+            kept.push((c.subject, c.relation));
         } else {
-            kept.push((*id, r.clone()));
+            findings.insert(Finding::NameTaken {
+                schema: subject.schema.clone(),
+                table: subject.name.clone(),
+                name: c.fallback,
+            });
         }
     }
     for (id, r) in kept {
@@ -312,6 +392,7 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
             description: described(t.description.clone()),
             triggers: triggers.remove(&t.id).unwrap_or_default(),
             subject: t.readable && is_name(&t.name),
+            view: t.view,
         })
         .collect();
     tables.sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
@@ -336,6 +417,9 @@ pub(crate) mod tests {
             description: Some(format!("The {name}.")),
             readable,
             primary_key: vec!["id".into()],
+            unique_keys: vec![vec!["id".into()]],
+            view: false,
+            guarded: false,
         }
     }
 
@@ -411,6 +495,7 @@ pub(crate) mod tests {
                 key("transfers_destination_id_fkey", 4, 1, "destination_id"),
             ],
             triggers: Vec::new(),
+            tenant: None,
         };
         build("automations", raw).expect("a catalogue")
     }
@@ -479,6 +564,7 @@ pub(crate) mod tests {
                 .collect(),
             foreign_keys,
             triggers: Vec::new(),
+            tenant: None,
         }
     }
 
@@ -501,11 +587,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_relation_whose_name_a_field_has_is_left_out_and_found() {
+    fn a_relation_whose_name_a_field_has_is_named_after_its_constraint_and_found() {
         let catalog = build("r", pair(&["id", "b_id", "b"], Vec::new())).unwrap();
         let a = catalog.subject("a").unwrap();
         assert!(a.relation("b").is_none());
         assert!(a.field("b").is_some());
+        assert_eq!(a.relation("a_b_id_fkey").unwrap().target(), "b");
         assert!(catalog.subject("b").unwrap().relation("a_by_b").is_some());
         assert_eq!(
             catalog.findings,
@@ -515,6 +602,149 @@ pub(crate) mod tests {
                 name: "b".into(),
             }]
         );
+    }
+
+    /// `agents` refers to `users` by a key that carries the tenant.
+    fn tenanted(keys: Vec<RawForeignKey>, agent_columns: &[&str]) -> Raw {
+        Raw {
+            tables: vec![table(1, "agents", true), table(2, "users", true)],
+            columns: agent_columns
+                .iter()
+                .map(|c| column(1, c, FieldType::Integer))
+                .chain(["tenant_id", "id", "user_id"].map(|c| column(2, c, FieldType::Integer)))
+                .collect(),
+            foreign_keys: keys,
+            triggers: Vec::new(),
+            tenant: None,
+        }
+    }
+
+    fn composite(name: &str, columns: &[&str], target_columns: &[&str]) -> RawForeignKey {
+        RawForeignKey {
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            target_columns: target_columns.iter().map(|c| (*c).to_owned()).collect(),
+            ..key(name, 1, 2, "")
+        }
+    }
+
+    #[test]
+    fn a_composite_key_is_named_after_its_column_the_target_does_not_share() {
+        use Cardinality::{ManyToOne, OneToMany};
+        let keys = vec![
+            composite(
+                "agents_responsible_user_id_fkey",
+                &["tenant_id", "responsible_user_id"],
+                &["tenant_id", "id"],
+            ),
+            composite(
+                "agents_user_ref",
+                &["user_id", "tenant_id"],
+                &["user_id", "tenant_id"],
+            ),
+        ];
+        let columns = ["tenant_id", "id", "responsible_user_id", "user_id"];
+        let catalog = build("r", tenanted(keys, &columns)).unwrap();
+        assert_eq!(
+            relations(&catalog, "agents"),
+            [
+                relation("agents_user_ref", ManyToOne, "users"),
+                relation("responsible_user", ManyToOne, "users"),
+            ]
+        );
+        assert_eq!(
+            relations(&catalog, "users"),
+            [
+                relation("agents_by_agents_user_ref", OneToMany, "agents"),
+                relation("agents_by_responsible_user", OneToMany, "agents"),
+            ]
+        );
+        assert!(catalog.findings.is_empty(), "{:?}", catalog.findings);
+    }
+
+    #[test]
+    fn two_relations_of_one_name_are_both_named_after_their_constraints() {
+        let keys = vec![
+            composite(
+                "agents_tenant_id_user_id_fkey",
+                &["tenant_id", "user_id"],
+                &["tenant_id", "id"],
+            ),
+            composite("agents_user_id_fkey", &["user_id"], &["id"]),
+        ];
+        let catalog = build("r", tenanted(keys, &["tenant_id", "id", "user_id"])).unwrap();
+        let names =
+            |s: &str| -> Vec<String> { relations(&catalog, s).into_iter().map(|r| r.0).collect() };
+        assert_eq!(
+            names("agents"),
+            ["agents_tenant_id_user_id_fkey", "agents_user_id_fkey"]
+        );
+        assert_eq!(
+            names("users"),
+            [
+                "agents_by_agents_tenant_id_user_id_fkey",
+                "agents_by_agents_user_id_fkey"
+            ]
+        );
+        let keys: Vec<String> = catalog.findings.iter().map(Finding::key).collect();
+        assert_eq!(
+            keys,
+            [
+                "name-taken:public.agents.user",
+                "name-taken:public.users.agents_by_user"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_relation_whose_constraints_name_is_taken_too_is_left_out() {
+        let keys = vec![composite("agents_user_id_fkey", &["user_id"], &["id"])];
+        let columns = ["id", "user_id", "user", "agents_user_id_fkey"];
+        let catalog = build("r", tenanted(keys, &columns)).unwrap();
+        assert!(catalog.subject("agents").unwrap().relations().is_empty());
+        assert!(catalog
+            .subject("users")
+            .unwrap()
+            .relation("agents_by_user")
+            .is_some());
+        let keys: Vec<String> = catalog.findings.iter().map(Finding::key).collect();
+        assert_eq!(
+            keys,
+            [
+                "name-taken:public.agents.agents_user_id_fkey",
+                "name-taken:public.agents.user"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_readable_view_neither_barrier_nor_invoker_is_found() {
+        let view = |id, name: &str, guarded| RawTable {
+            view: true,
+            guarded,
+            primary_key: Vec::new(),
+            ..table(id, name, true)
+        };
+        let raw = Raw {
+            tables: vec![
+                view(1, "guarded", true),
+                view(2, "open", false),
+                RawTable {
+                    readable: false,
+                    ..view(3, "hidden", false)
+                },
+            ],
+            ..Raw::default()
+        };
+        let catalog = build("r", raw).unwrap();
+        assert_eq!(
+            catalog.findings,
+            [Finding::UnguardedView {
+                schema: "public".into(),
+                view: "open".into(),
+            }]
+        );
+        assert!(catalog.tables().iter().all(Table::is_view));
+        assert_eq!(catalog.subject("open").unwrap().primary_key(), None);
     }
 
     #[test]
@@ -568,7 +798,47 @@ pub(crate) mod tests {
         let err = build("r", raw).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "two readable tables are named orders, in the schemas one and two: introspect one of them"
+            "two readable tables or views are named orders, in the schemas one and two: introspect one of them"
         );
+    }
+
+    #[test]
+    fn a_key_whose_columns_are_all_shared_counts_all_but_the_tenants() {
+        let keys = || {
+            vec![composite(
+                "agents_tenant_id_user_id_fkey",
+                &["tenant_id", "user_id"],
+                &["tenant_id", "user_id"],
+            )]
+        };
+        let columns = ["tenant_id", "id", "user_id"];
+        let names = |catalog: &Catalog| -> Vec<String> {
+            relations(catalog, "agents")
+                .into_iter()
+                .map(|r| r.0)
+                .collect()
+        };
+        let unsaid = build("r", tenanted(keys(), &columns)).unwrap();
+        assert_eq!(names(&unsaid), ["agents_tenant_id_user_id_fkey"]);
+        let raw = Raw {
+            tenant: Some("tenant_id".into()),
+            ..tenanted(keys(), &columns)
+        };
+        assert_eq!(names(&build("r", raw).unwrap()), ["user"]);
+    }
+
+    #[test]
+    fn a_readable_name_no_path_can_say_falls_back_to_the_constraint() {
+        let keys = vec![composite("agents_in_fkey", &["in_id"], &["id"])];
+        let catalog = build("r", tenanted(keys, &["id", "in_id"])).unwrap();
+        let agents = catalog.subject("agents").unwrap();
+        assert_eq!(agents.relation("agents_in_fkey").unwrap().target(), "users");
+        assert!(catalog
+            .subject("users")
+            .unwrap()
+            .relation("agents_by_in")
+            .is_some());
+        let keys: Vec<String> = catalog.findings.iter().map(Finding::key).collect();
+        assert_eq!(keys, ["invalid-name:public.agents.in"]);
     }
 }

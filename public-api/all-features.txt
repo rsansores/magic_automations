@@ -1729,6 +1729,9 @@ pub magic_automations::Error::Database(sqlx_core::error::Error)
 pub magic_automations::Error::DuplicateSubject
 pub magic_automations::Error::DuplicateSubject::name: alloc::string::String
 pub magic_automations::Error::DuplicateSubject::schemas: [alloc::string::String; 2]
+pub magic_automations::Error::InvalidView
+pub magic_automations::Error::InvalidView::reason: alloc::string::String
+pub magic_automations::Error::InvalidView::view: alloc::string::String
 pub magic_automations::Error::KeyLength
 pub magic_automations::Error::KeyLength::expected: usize
 pub magic_automations::Error::KeyLength::got: usize
@@ -1853,6 +1856,9 @@ pub magic_automations::Finding::UndescribedColumn
 pub magic_automations::Finding::UndescribedColumn::column: alloc::string::String
 pub magic_automations::Finding::UndescribedColumn::schema: alloc::string::String
 pub magic_automations::Finding::UndescribedColumn::table: alloc::string::String
+pub magic_automations::Finding::UnguardedView
+pub magic_automations::Finding::UnguardedView::schema: alloc::string::String
+pub magic_automations::Finding::UnguardedView::view: alloc::string::String
 pub magic_automations::Finding::UnindexedForeignKey
 pub magic_automations::Finding::UnindexedForeignKey::columns: alloc::vec::Vec<alloc::string::String>
 pub magic_automations::Finding::UnindexedForeignKey::constraint: alloc::string::String
@@ -2207,6 +2213,7 @@ pub struct magic_automations::Catalog
 impl magic_automations::Catalog
 pub async fn magic_automations::Catalog::introspect(&sqlx_postgres::PgPool, &str) -> core::result::Result<magic_automations::Catalog, magic_automations::Error>
 pub async fn magic_automations::Catalog::introspect_in(&sqlx_postgres::PgPool, &str, &[&str]) -> core::result::Result<magic_automations::Catalog, magic_automations::Error>
+pub async fn magic_automations::Catalog::introspect_with(&sqlx_postgres::PgPool, &str, &magic_automations::Introspection) -> core::result::Result<magic_automations::Catalog, magic_automations::Error>
 impl magic_automations::Catalog
 pub fn magic_automations::Catalog::lint(&self, &dyn magic_automations::Conventions) -> magic_automations::Report
 impl magic_automations::Catalog
@@ -2318,6 +2325,29 @@ impl core::marker::Unpin for magic_automations::Field
 impl core::marker::UnsafeUnpin for magic_automations::Field
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Field
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Field
+pub struct magic_automations::Introspection
+impl magic_automations::Introspection
+pub fn magic_automations::Introspection::new() -> Self
+pub fn magic_automations::Introspection::schemas(self, &[&str]) -> Self
+pub fn magic_automations::Introspection::tenant_column(self, &str) -> Self
+pub fn magic_automations::Introspection::view(self, magic_automations::View) -> Self
+impl core::clone::Clone for magic_automations::Introspection
+pub fn magic_automations::Introspection::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::Introspection
+impl core::cmp::PartialEq for magic_automations::Introspection
+pub fn magic_automations::Introspection::eq(&self, &Self) -> bool
+impl core::default::Default for magic_automations::Introspection
+pub fn magic_automations::Introspection::default() -> Self
+impl core::fmt::Debug for magic_automations::Introspection
+pub fn magic_automations::Introspection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::Introspection
+impl core::marker::Freeze for magic_automations::Introspection
+impl core::marker::Send for magic_automations::Introspection
+impl core::marker::Sync for magic_automations::Introspection
+impl core::marker::Unpin for magic_automations::Introspection
+impl core::marker::UnsafeUnpin for magic_automations::Introspection
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Introspection
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Introspection
 #[non_exhaustive] pub struct magic_automations::ListedFact
 pub magic_automations::ListedFact::description: core::option::Option<alloc::string::String>
 pub magic_automations::ListedFact::field_type: core::option::Option<magic_automations::FieldKind>
@@ -2565,6 +2595,7 @@ pub struct magic_automations::Table
 impl magic_automations::Table
 pub fn magic_automations::Table::description(&self) -> core::option::Option<&str>
 pub fn magic_automations::Table::is_subject(&self) -> bool
+pub fn magic_automations::Table::is_view(&self) -> bool
 pub fn magic_automations::Table::name(&self) -> &str
 pub fn magic_automations::Table::schema(&self) -> &str
 pub fn magic_automations::Table::triggers(&self) -> &[magic_automations::Trigger]
@@ -2622,6 +2653,26 @@ impl core::marker::Unpin for magic_automations::Trigger
 impl core::marker::UnsafeUnpin for magic_automations::Trigger
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Trigger
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Trigger
+pub struct magic_automations::View
+impl magic_automations::View
+pub fn magic_automations::View::new(&str) -> Self
+pub fn magic_automations::View::primary_key(self, &[&str]) -> Self
+pub fn magic_automations::View::references(self, &[&str], &str, &[&str]) -> Self
+impl core::clone::Clone for magic_automations::View
+pub fn magic_automations::View::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::View
+impl core::cmp::PartialEq for magic_automations::View
+pub fn magic_automations::View::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::View
+pub fn magic_automations::View::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::View
+impl core::marker::Freeze for magic_automations::View
+impl core::marker::Send for magic_automations::View
+impl core::marker::Sync for magic_automations::View
+impl core::marker::Unpin for magic_automations::View
+impl core::marker::UnsafeUnpin for magic_automations::View
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::View
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::View
 pub struct magic_automations::Walk<'a>
 impl<'a> magic_automations::Walk<'a>
 pub fn magic_automations::Walk<'a>::hops(&self) -> &[&'a magic_automations::Relation]

@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+Views in the catalogue, and relations over keys that carry a tenant named
+after their column. A minor version and not a patch: relation names
+change, and the catalogue of a schema that has views changes with them
+(see the breaking entries).
+
+- **Breaking: a composite foreign key that carries a tenant is named after
+  its other column.** A column the key shares by name with the table it
+  references is not counted, so `FOREIGN KEY (tenant_id,
+  responsible_user_id) REFERENCES users (tenant_id, id)` is
+  `responsible_user`, and `users.agents_by_responsible_user` back; until
+  0.4 both were named after the constraint
+  (`agents_tenant_id_responsible_user_id_fkey`,
+  `agents_by_agents_tenant_id_responsible_user_id_fkey`). A key whose
+  columns all share their names, or that leaves more than one, is named
+  after its constraint still, unless `Introspection::tenant_column` names
+  the tenant's (below). A rule or a calculated fact whose path walks
+  such a relation by its old name fails its check, naming the segment;
+  `Relation::constraint` is the old name, to rewrite the paths by. No alias
+  is kept: two names for one relation would be two in every picker and
+  every sentence a rule reads as.
+- **A relation whose name is taken is named after its
+  constraint.** A relation whose name a field or another relation of its
+  subject has too was left out; it is now named after its constraint
+  (`orders_customer_id_fkey`; the relation back is named on its own
+  subject, and keeps `orders_by_customer` unless that is taken too), and
+  left out only when that name is taken too or is no name. So is a name
+  no fact path can say. `Finding::NameTaken` and `Finding::InvalidName`
+  are reported as before, for the name given up.
+- **Breaking: views are subjects.** `Catalog::introspect` reads the views
+  of the schemas as it reads tables: one the role can read is a subject,
+  and every one is a `Table` (`Table::is_view`, new). A schema with views
+  the role can read has new subjects and, in its lint, their columns'
+  `UndescribedColumn` and `UnguardedView` findings; a view and a table of
+  one name in two schemas are `Error::DuplicateSubject`, whose message
+  now says "tables or views". Materialized views, which no row-level
+  security applies to, and an extension's views are left out; a
+  TimescaleDB continuous aggregate is a view to PostgreSQL, and is read as
+  one.
+- **`Catalog::introspect_with`**, with an **`Introspection`**: the schemas,
+  and the keys of the views, which the database does not hold — a
+  **`View`**'s primary key, and its references to tables or views, each a
+  relation both ways named as a foreign key's is. An aggregation over a
+  view's rows related to a subject — a count of a device's events of some
+  types in 24 hours — is a grouped subquery of the one statement, as over
+  a table. A reference names a key of the target: a table's primary key
+  or a unique key, as a foreign key may, or a view's declared primary
+  key. A declaration of what is no view the role can read, of a column it
+  cannot read, of a target it cannot read or by other columns than a key,
+  is `Error::InvalidView`, a new variant. `Catalog::introspect_in` is
+  `introspect_with` with its schemas, kept as the shorthand `introspect`
+  is. `Introspection::tenant_column` names the tenant's column for a key
+  whose columns are all shared by name with the ones it references
+  (`(tenant_id, user_id)` to `accounts (tenant_id, user_id)` is `user`).
+- **`Finding::UnguardedView`** (`unguarded-view:<schema>.<view>`): a view
+  the role can read that is neither `security_barrier` nor
+  `security_invoker`. Row-level security still decides what the role
+  reads and a role that bypasses it is still refused, but the tables under
+  a view are read as its owner unless it is `security_invoker`: a view
+  keeps the tenant boundary itself, over tables with policies as
+  `security_invoker`, or with a filter of its own as `security_barrier`.
+
 ## 0.4.0 — 2026-12-04
 
 A rule drafted by the AI from a person's words, in the crate and in the

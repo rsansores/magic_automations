@@ -42,11 +42,24 @@ pub enum Error {
         /// How many values the key has.
         got: usize,
     },
-    /// The role can read two tables of one name, in two of the schemas
-    /// introspected: a subject is named by its table alone.
-    #[error("two readable tables are named {name}, in the schemas {} and {}: introspect one of them", schemas[0], schemas[1])]
+    /// A view's keys were declared ([`View`](crate::View)) so that they
+    /// cannot be: no view of the schemas introspected is so named, or the
+    /// role cannot read it; a column is repeated, or not one the role can
+    /// read; the subject referenced is not there, or the columns referenced
+    /// are no key of it; or the view is declared twice, or two of its
+    /// references are from the same columns.
+    #[error("the keys declared of the view `{view}`: {reason}")]
+    InvalidView {
+        /// The view, as declared.
+        view: String,
+        /// What is wrong with the declaration.
+        reason: String,
+    },
+    /// The role can read two tables or views of one name, in two of the
+    /// schemas introspected: a subject is named by its table or view alone.
+    #[error("two readable tables or views are named {name}, in the schemas {} and {}: introspect one of them", schemas[0], schemas[1])]
     DuplicateSubject {
-        /// The name the two tables share.
+        /// The name the two share.
         name: String,
         /// The schemas they are in.
         schemas: [String; 2],
