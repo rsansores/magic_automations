@@ -1949,6 +1949,15 @@ mod tests {
             [("", MissingKind::Refused), ("facts", MissingKind::Refused)]
         );
         assert!(missing[0].detail.contains("`notes`, `actions[0]`"));
+
+        let mut answer = json!({"definition": {"subject": "orders", "actions": []}});
+        for i in 0..10 {
+            answer[format!("k{i}")] = json!(i);
+        }
+        let (_, missing) = settled(answer);
+        let said = &missing.iter().find(|m| m.part.is_empty()).unwrap().detail;
+        assert!(said.contains("`k7`, 2 more,"), "{said}");
+        assert!(!said.contains("`k8`"), "{said}");
     }
 
     #[test]
