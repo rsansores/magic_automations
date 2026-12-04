@@ -43,7 +43,7 @@ The two are released together, at one version.
   question (*"is this customer still silent about when they will pay?"*),
   but only for the rows that already match the condition and that no limit
   holds back. It is told the facts the rule lists and those its question
-  quotes, nothing else of the row. Its answer, its confidence and what it
+  quotes. Its answer, its confidence and what it
   cost are in the log.
 - **Test it before you switch it on.** A backtest replays a rule over the
   past — *it would have fired 30 times, for these 30 invoices, last month*
@@ -65,7 +65,7 @@ The two are released together, at one version.
   what keeps the schema from serving automations.
 
 <p>
-  <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/rules.png" alt="The list of rules: each one's name, whether it asks the AI, when it runs, how often it fired in the last 30 days, and whether it is active, halted or inactive" width="49%">
+  <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/rules.png" alt="The list of rules: each one's name, whether it asks the AI, when it runs, how often it would have fired in the last 30 days, and whether it is active, halted or inactive" width="49%">
   <img src="https://raw.githubusercontent.com/rsansores/magic_automations/main/docs/run-log.png" alt="One run's log: for each invoice, the facts read, whether the condition held, the AI's answer and confidence, and what became of each action" width="49%">
 </p>
 
@@ -90,8 +90,8 @@ The two are released together, at one version.
 
 What your app provides: the database role, and small traits for what only
 it can do — the AI, its writes, its notices, its documents, its message
-channels, and its past, for backtests. Rules are stored in your database, in a schema of the crate's
-own (`magic_automations`), one version per edit.
+channels, and its past, for backtests. Rules are stored in your database,
+in a schema of the crate's own (`magic_automations`), one version per edit.
 
 ## Getting started
 

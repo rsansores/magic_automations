@@ -119,7 +119,7 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
         >
           <template #activity="{ row }">
             <span v-if="activity.has(row.id)" class="demo-activity">
-              {{ activity.get(row.id) }} times in the last 30 days
+              would have fired {{ activity.get(row.id) }} times in the last 30 days
             </span>
             <span v-else class="demo-muted">—</span>
           </template>
