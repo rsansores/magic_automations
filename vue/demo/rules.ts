@@ -179,7 +179,7 @@ export const rules: Rule[] = [
           },
         },
       ],
-      condition: 'late_invoices >= 2',
+      condition: 'late_invoices >= 2 && paid_90d < 5000.0',
       guards: { cooldown: '30d' },
       actions: [
         {

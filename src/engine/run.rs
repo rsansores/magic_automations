@@ -8,7 +8,7 @@ use super::log::{self, key_text, Place};
 use super::template::{self, Bindings};
 use super::{
     check, lease, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey, Failure,
-    Guard, Guards, Invalid, Origin, Question, Rule, RuleId, RunId, RunOutcome, Trigger,
+    Guard, Guards, Invalid, Origin, Question, Rule, RuleId, RunId, RunOutcome, SharedFact, Trigger,
 };
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
@@ -122,6 +122,14 @@ pub(crate) fn keys_of(definition: &Definition, event: &Event) -> Result<Vec<Vec<
     Ok(keys)
 }
 
+/// What a read is made with besides its rule: the owner's shared facts,
+/// and the rows as they were at the moment read when `past` is given — what
+/// [`History::table_at`](super::History::table_at) reads, by subject.
+pub(crate) struct Around<'a> {
+    pub(crate) shared: &'a [SharedFact],
+    pub(crate) past: Option<&'a std::collections::BTreeMap<String, String>>,
+}
+
 impl Engine {
     /// The facts of the rows of `scope` of `rule`'s subject at `at`, as its
     /// session reads them: those `definition` reads, and those `condition`
@@ -134,12 +142,16 @@ impl Engine {
         scope: &Scope,
         at: SystemTime,
     ) -> Result<Vec<Row>, Error> {
-        self.read_as_of(rule, definition, condition, scope, at, None)
+        let shared = self.shared_now(&rule.owner).await?;
+        let around = Around {
+            shared: &shared,
+            past: None,
+        };
+        self.read_as_of(rule, definition, condition, scope, at, &around)
             .await
     }
 
-    /// The same, the rows as they were at `at` when `past` is given: what
-    /// [`History::table_at`](super::History::table_at) reads.
+    /// The same, `around` as given.
     pub(crate) async fn read_as_of(
         &self,
         rule: &Rule,
@@ -147,10 +159,17 @@ impl Engine {
         condition: Option<&str>,
         scope: &Scope,
         at: SystemTime,
-        past: Option<&std::collections::BTreeMap<String, String>>,
+        around: &Around<'_>,
     ) -> Result<Vec<Row>, Error> {
+        let (shared, past) = (around.shared, around.past);
         let facts = self.facts();
-        let (reads, facts) = check::check(definition, &facts, self.0.executor.as_deref())?;
+        let (reads, facts) = check::check(
+            definition,
+            &facts,
+            shared,
+            check::Mode::Run,
+            self.0.executor.as_deref(),
+        )?;
         let mut query = facts
             .query(&definition.subject)
             .map_err(|e| Invalid::new("subject", e.to_string()))?;

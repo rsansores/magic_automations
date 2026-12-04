@@ -5,9 +5,18 @@
 //
 // The facts are the crate's (`Facts::listing`). The rest is the host's: the
 // crate knows no event type, operation, document or audience of the
-// application, so the host lists them in the same answer, as it knows them.
+// application, nor the facts its owners share among their rules, so the
+// host lists them in the same answer, as it knows them.
 
-import type { FactKind, FieldKind, Listing, ListedFact, ListedSubject, ValueType } from './contract/types.js'
+import type {
+  FactKind,
+  FieldKind,
+  Listing,
+  ListedFact,
+  ListedSubject,
+  SharedFact,
+  ValueType,
+} from './contract/types.js'
 
 /** An event type a rule can listen to. */
 export interface EventType {
@@ -78,6 +87,11 @@ export interface Catalogue {
   /** The channels the owner has set: an editor offers no other. None offers
    * all three. */
   channels?: ('email' | 'whatsapp' | 'chat')[]
+  /** The calculated facts the owner shares among its rules, as the host
+   * keeps them, each with how many rules name it (`rules`): offered beside
+   * the fields of their subject in every rule, and changed or made from
+   * inside one. */
+  shared?: SharedFact[]
 }
 
 /** A fact a path reaches from a subject. */

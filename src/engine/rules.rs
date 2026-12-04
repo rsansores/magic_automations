@@ -1,8 +1,9 @@
 //! Rules and their versions, as data: saving a rule checks it, editing one
 //! saves a version, and the switches that start and stop it.
 
+use super::check;
 use super::jobs::{self, Cancel};
-use super::{time, Definition, Engine, Error, Invalid, Rule, RuleId, Trigger, Version};
+use super::{time, Definition, Engine, Error, Invalid, Rule, RuleId, SharedFact, Trigger, Version};
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
 use sqlx::types::Json;
@@ -39,6 +40,27 @@ impl From<RuleRow> for Rule {
     }
 }
 
+/// Locks the rules of `which` (`r.id = $1`, `r.owner = $1`) for the
+/// transaction `conn` is in, then reads them as they are once locked: a
+/// lock taken by a join would read the version a concurrent edit replaced,
+/// and drop the rule.
+async fn locked<B>(conn: &mut PgConnection, which: &str, bind: B) -> Result<Vec<Rule>, sqlx::Error>
+where
+    B: for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Clone + Send,
+{
+    sqlx::query(&format!(
+        "SELECT r.id FROM magic_automations.rules r WHERE {which} ORDER BY r.id FOR UPDATE"
+    ))
+    .bind(bind.clone())
+    .execute(&mut *conn)
+    .await?;
+    let rows: Vec<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE {which} ORDER BY r.id"))
+        .bind(bind)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows.into_iter().map(Rule::from).collect())
+}
+
 /// What a version's row says of its trigger, for the engine to find it.
 fn trigger_columns(definition: &Definition) -> (&'static str, Vec<String>) {
     match &definition.trigger {
@@ -49,10 +71,23 @@ fn trigger_columns(definition: &Definition) -> (&'static str, Vec<String>) {
 }
 
 impl Engine {
-    /// Checks `definition` against the facts and against the database, which
-    /// must know its time zone.
-    async fn checked(&self, conn: &mut PgConnection, definition: &Definition) -> Result<(), Error> {
-        self.check(definition)?;
+    /// Checks `definition`, saved after `previous` if it is an edit,
+    /// against the facts and its owner's `shared` facts, and against the
+    /// database, which must know its time zone.
+    async fn checked(
+        &self,
+        conn: &mut PgConnection,
+        shared: &[SharedFact],
+        definition: &Definition,
+        previous: Option<&Definition>,
+    ) -> Result<(), Error> {
+        check::check(
+            definition,
+            &self.facts(),
+            shared,
+            check::Mode::Save(previous),
+            self.0.executor.as_deref(),
+        )?;
         let (zone, offset) = crate::query::time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
         if !offset {
@@ -75,12 +110,15 @@ impl Engine {
     }
 
     /// Saves a new rule of `owner` named `name`, inactive, as its version 1,
-    /// once checked; `by` is who saved it, as the application names them.
+    /// once checked, with the owner's shared facts
+    /// ([`SharedFacts`](super::SharedFacts)); `by` is who saved it, as the
+    /// application names them.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
-    /// for a name the owner has.
+    /// for a name the owner has, [`Error::Failure`] when the shared facts
+    /// cannot be read.
     pub async fn create(
         &self,
         owner: &str,
@@ -88,12 +126,62 @@ impl Engine {
         definition: Definition,
         by: Option<&str>,
     ) -> Result<Rule, Error> {
+        let mut tx = self.pool().begin().await?;
+        self.lock_owner(&mut tx, owner).await?;
+        let shared = self.shared_of(&mut tx, owner).await?;
+        let id = self
+            .create_in(&mut tx, owner, name, definition, &shared, by)
+            .await?;
+        tx.commit().await?;
+        self.rule(id).await
+    }
+
+    /// [`Engine::create`], in the transaction `conn` is in — one of the
+    /// application's, on the database that holds the engine's tables — and
+    /// checked against `shared`, the owner's shared facts as they are once
+    /// that transaction commits ([`Engine::check_saving`] answers them),
+    /// rather than as [`SharedFacts`](super::SharedFacts) says now. The
+    /// application stores the shared facts a [`Saving`](super::Saving)
+    /// makes or changes in the same transaction: a refusal stores neither.
+    /// It reads the owner's shared facts once the transaction holds the
+    /// owner ([`Engine::lock_owner`]), so that no rename or other save of
+    /// the owner's comes between that read and this save. Nothing is
+    /// committed here.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, Error, RuleId, Saving, SharedFact};
+    /// # async fn stored(tx: &mut sqlx::PgConnection) -> Vec<SharedFact> { Vec::new() }
+    /// # async fn save(engine: &Engine, pool: &sqlx::PgPool, saving: Saving) -> Result<RuleId, Error> {
+    /// let mut tx = pool.begin().await?;
+    /// engine.lock_owner(&mut tx, "acme").await?;
+    /// // The application's own: the owner's shared facts, read in `tx`.
+    /// let after = engine.check_saving(&saving, &stored(&mut tx).await, None)?;
+    /// // The application's own: `saving.create` and `saving.update` stored in `tx`.
+    /// let id = engine.create_in(&mut tx, "acme", "Big spenders", saving.definition, &after, None).await?;
+    /// tx.commit().await?;
+    /// # Ok(id)
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
+    /// for a name the owner has.
+    pub async fn create_in(
+        &self,
+        conn: &mut PgConnection,
+        owner: &str,
+        name: &str,
+        definition: Definition,
+        shared: &[SharedFact],
+        by: Option<&str>,
+    ) -> Result<RuleId, Error> {
         if name.trim().is_empty() {
             return Err(Invalid::new("name", "a rule has a name").into());
         }
         let now = clamped(self.now());
-        let mut tx = self.pool().begin().await?;
-        self.checked(&mut tx, &definition).await?;
+        self.lock_owner(&mut *conn, owner).await?;
+        self.checked(&mut *conn, shared, &definition, None).await?;
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
              VALUES ($1, $2, 1, $3) ON CONFLICT (owner, name) DO NOTHING RETURNING id",
@@ -101,47 +189,77 @@ impl Engine {
         .bind(owner)
         .bind(name)
         .bind(now)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
         let id = id.ok_or_else(|| Error::NameTaken {
             owner: owner.to_owned(),
             name: name.to_owned(),
         })?;
-        insert_version(&mut tx, id, 1, &definition, by, now).await?;
-        tx.commit().await?;
-        self.rule(RuleId(id)).await
+        insert_version(conn, id, 1, &definition, by, now).await?;
+        Ok(RuleId(id))
     }
 
-    /// Saves `definition` as the rule's next version, once checked: what
-    /// fires from now on is it, and every run says which version ran.
+    /// Saves `definition` as the rule's next version, once checked, with
+    /// its owner's shared facts — a fact of its own keeps a shared fact's
+    /// name it had before that one came: what fires from now on is it, and
+    /// every run says which version ran.
     /// Its follow-ups and approvals that wait, of the versions before, are
     /// cancelled, each logged; its other jobs run as their version said.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check,
-    /// [`Error::UnknownRule`].
+    /// [`Error::UnknownRule`], [`Error::Failure`] when the shared facts
+    /// cannot be read.
     pub async fn edit(
         &self,
         rule: RuleId,
         definition: Definition,
         by: Option<&str>,
     ) -> Result<Rule, Error> {
-        let now = clamped(self.now());
+        let owner = self.rule(rule).await?.owner;
         let mut tx = self.pool().begin().await?;
-        self.checked(&mut tx, &definition).await?;
-        let previous: Option<(i32, Json<Definition>)> = sqlx::query_as(
-            "SELECT r.version, v.definition FROM magic_automations.rules r \
-             JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version \
-             WHERE r.id = $1 FOR UPDATE OF r",
-        )
-        .bind(rule.0)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (version, previous) = previous.ok_or(Error::UnknownRule(rule))?;
-        let version = version + 1;
-        insert_version(&mut tx, rule.0, version, &definition, by, now).await?;
-        let next = first_tick(&mut tx, &definition, self.now()).await?;
+        self.lock_owner(&mut tx, &owner).await?;
+        let shared = self.shared_of(&mut tx, &owner).await?;
+        self.edit_in(&mut tx, rule, definition, &shared, by).await?;
+        tx.commit().await?;
+        self.rule(rule).await
+    }
+
+    /// [`Engine::edit`], in the transaction `conn` is in and checked
+    /// against `shared`, read once the transaction holds the owner, as
+    /// [`Engine::create_in`] is: what an application saves with the shared
+    /// facts it stores. Nothing is committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a rule that does not check,
+    /// [`Error::UnknownRule`].
+    pub async fn edit_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+        definition: Definition,
+        shared: &[SharedFact],
+        by: Option<&str>,
+    ) -> Result<(), Error> {
+        let now = clamped(self.now());
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT owner FROM magic_automations.rules WHERE id = $1")
+                .bind(rule.0)
+                .fetch_optional(&mut *conn)
+                .await?;
+        self.lock_owner(&mut *conn, &owner.ok_or(Error::UnknownRule(rule))?)
+            .await?;
+        let previous = locked(&mut *conn, "r.id = $1", rule.0)
+            .await?
+            .pop()
+            .ok_or(Error::UnknownRule(rule))?;
+        self.checked(&mut *conn, shared, &definition, Some(&previous.definition))
+            .await?;
+        let version = previous.version + 1;
+        insert_version(&mut *conn, rule.0, version, &definition, by, now).await?;
+        let next = first_tick(&mut *conn, &definition, self.now()).await?;
         sqlx::query(
             "UPDATE magic_automations.rules \
              SET version = $2, next_tick = CASE WHEN active THEN $3 END WHERE id = $1",
@@ -149,25 +267,136 @@ impl Engine {
         .bind(rule.0)
         .bind(version)
         .bind(next)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
         // What a sweep found held of another subject holds of no row of this one.
-        if previous.0.subject != definition.subject {
+        if previous.definition.subject != definition.subject {
             sqlx::query("DELETE FROM magic_automations.holding WHERE rule_id = $1")
                 .bind(rule.0)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
         }
         jobs::cancel(
-            &mut tx,
+            conn,
             rule,
             Cancel::Waiting,
             "a new version of the rule",
             self.now(),
         )
         .await?;
-        tx.commit().await?;
-        self.rule(rule).await
+        Ok(())
+    }
+
+    /// Holds `owner` for the transaction `conn` is in, until it ends: every
+    /// save of the owner's rules ([`Engine::create_in`],
+    /// [`Engine::edit_in`], [`Engine::rename_shared_in`], and
+    /// [`Engine::create`] and [`Engine::edit`] in theirs) holds it first,
+    /// so one waits for another. An application takes it before it reads
+    /// its owner's shared facts to save a rule, and before it changes or
+    /// removes one — an archive counts the rules that use the fact once it
+    /// holds it — so that what it read is what is there when it writes.
+    /// Taken again in the same transaction, it is held already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn lock_owner(&self, conn: &mut PgConnection, owner: &str) -> Result<(), Error> {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtext('magic_automations.owner'), hashtext($1))",
+        )
+        .bind(owner)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Renames `owner`'s shared fact `from` to `to`, in every rule of the
+    /// owner that names it, each a new version
+    /// ([`Definition::rename_shared`]), in the transaction `conn` is in —
+    /// the application's, which renames the shared fact where it keeps it,
+    /// so that the fact and its rules are renamed together or not at all.
+    /// `shared` are the owner's shared facts before the rename, read once
+    /// the transaction holds the owner ([`Engine::lock_owner`]); while it
+    /// does, no other save of the owner's comes between, so no rule is left
+    /// out of the rename or saved after it naming the old name. Says the
+    /// rules renamed. Nothing is committed here.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, Error, SharedFact};
+    /// # async fn stored(tx: &mut sqlx::PgConnection) -> Vec<SharedFact> { Vec::new() }
+    /// # async fn rename(engine: &Engine, pool: &sqlx::PgPool) -> Result<(), Error> {
+    /// let mut tx = pool.begin().await?;
+    /// engine.lock_owner(&mut tx, "acme").await?;
+    /// let shared = stored(&mut tx).await;
+    /// // The application's own: its shared fact `spent_30d` named `spent_month`, in `tx`.
+    /// engine.rename_shared_in(&mut tx, "acme", &shared, "spent_30d", "spent_month", None).await?;
+    /// tx.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when no shared fact is named `from`, or the fact
+    /// renamed does not check ([`Engine::check_shared`]: `name`);
+    /// [`Error::Renaming`] when a rule that names it would not check
+    /// renamed: a fact of its own is named `to`, or something else of it
+    /// no longer checks.
+    pub async fn rename_shared_in(
+        &self,
+        conn: &mut PgConnection,
+        owner: &str,
+        shared: &[SharedFact],
+        from: &str,
+        to: &str,
+        by: Option<&str>,
+    ) -> Result<Vec<RuleId>, Error> {
+        self.lock_owner(&mut *conn, owner).await?;
+        let at = shared
+            .iter()
+            .position(|s| s.name == from)
+            .ok_or_else(|| Invalid::new("name", format!("no shared fact is named `{from}`")))?;
+        let mut after = shared.to_vec();
+        let mut fact = after.remove(at);
+        fact.name = to.to_owned();
+        self.check_shared(&fact, &after)?;
+        after.push(fact.clone());
+        if from == to {
+            return Ok(Vec::new());
+        }
+        let rules = locked(&mut *conn, "r.owner = $1", owner).await?;
+        let facts = self.facts();
+        let mut renamed = Vec::new();
+        for rule in rules {
+            let definition = &rule.definition;
+            if !definition
+                .shared_uses(&facts, shared)
+                .iter()
+                .any(|n| n == from)
+            {
+                continue;
+            }
+            let blocked = |invalid| Error::Renaming {
+                rule: rule.id,
+                invalid,
+            };
+            if let Some(i) = (fact.subject == definition.subject)
+                .then(|| definition.facts.iter().position(|f| f.name == to))
+                .flatten()
+            {
+                return Err(blocked(Invalid::new(
+                    format!("facts[{i}].name"),
+                    format!("a fact of the rule's own is named `{to}`"),
+                )));
+            }
+            let next = definition.rename_shared(&facts, shared, from, to);
+            match self.edit_in(&mut *conn, rule.id, next, &after, by).await {
+                Err(Error::Invalid(invalid)) => return Err(blocked(invalid)),
+                other => other?,
+            }
+            renamed.push(rule.id);
+        }
+        Ok(renamed)
     }
 
     /// Starts the rule: its triggers run it, a sweep from its next tick.
@@ -178,12 +407,10 @@ impl Engine {
     pub async fn activate(&self, rule: RuleId) -> Result<(), Error> {
         let now = self.now();
         let mut tx = self.pool().begin().await?;
-        let row: Option<RuleRow> =
-            sqlx::query_as(&format!("{RULE} WHERE r.id = $1 FOR UPDATE OF r"))
-                .bind(rule.0)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let current = row.map(Rule::from).ok_or(Error::UnknownRule(rule))?;
+        let current = locked(&mut tx, "r.id = $1", rule.0)
+            .await?
+            .pop()
+            .ok_or(Error::UnknownRule(rule))?;
         if current.active {
             return Ok(());
         }

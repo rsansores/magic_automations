@@ -11,7 +11,8 @@
 //! trait: how a rule reads ([`Session`]), the AI ([`Ai`]), its writes
 //! ([`ActionExecutor`]), its notices ([`Notifier`]), its documents
 //! ([`Documents`]), its owners' channels ([`Channels`], over
-//! [`magic_channels`]) and its past ([`History`]).
+//! [`magic_channels`]), the facts its owners share among their rules
+//! ([`SharedFacts`]) and its past ([`History`]).
 //!
 //! ```no_run
 //! use magic_automations::engine::{self, Action, Definition, Engine, Trigger};
@@ -61,6 +62,7 @@ mod run;
 mod schema;
 mod template;
 mod time;
+mod uses;
 
 #[cfg(test)]
 mod contract_tests;
@@ -69,7 +71,8 @@ pub use backtest::{Backtest, Firing};
 pub use check::Invalid;
 pub use definition::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
-    QuietHours, Schedule, ScheduleError, TimeOfDay, TimeOfDayError, Trigger, Variable,
+    QuietHours, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay, TimeOfDayError, Trigger,
+    Variable,
 };
 pub use describe::{
     Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation, Vocabulary,
@@ -77,7 +80,7 @@ pub use describe::{
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
     DraftReply, DraftRequest, Execution, Failure, History, Notice, Notifier, Origin, Question,
-    Reply, Session,
+    Reply, Session, SharedFacts,
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState};
@@ -280,6 +283,16 @@ pub enum Error {
     /// A description cannot be drafted from: empty, or too long.
     #[error("description: {0}")]
     Description(String),
+    /// A shared fact cannot be renamed: a rule that names it would not
+    /// check renamed — its own fact has the new name, or it no longer
+    /// checks for another reason, which `invalid` says.
+    #[error("rule {rule} keeps the shared fact from being renamed: {invalid}")]
+    Renaming {
+        /// The rule.
+        rule: RuleId,
+        /// What is wrong with it, renamed.
+        invalid: Invalid,
+    },
 }
 
 /// The engine. Cheap to clone: every clone is the same engine.
@@ -305,6 +318,7 @@ struct Inner {
     documents: Option<Arc<dyn Documents>>,
     channels: Arc<dyn Channels>,
     history: Option<Arc<dyn History>>,
+    shared: Option<Arc<dyn SharedFacts>>,
     clock: Arc<Clock>,
     settings: Settings,
 }
@@ -352,6 +366,7 @@ pub struct Builder {
     documents: Option<Arc<dyn Documents>>,
     channels: Option<Arc<dyn Channels>>,
     history: Option<Arc<dyn History>>,
+    shared: Option<Arc<dyn SharedFacts>>,
     clock: Option<Arc<Clock>>,
     settings: Settings,
 }
@@ -378,6 +393,7 @@ impl Engine {
             documents: None,
             channels: None,
             history: None,
+            shared: None,
             clock: None,
             settings: Settings::default(),
         }
@@ -397,13 +413,123 @@ impl Engine {
 
     /// Checks `definition` as a rule is checked before it is saved: its
     /// subject, trigger, conditions, guards, and every `{{…}}` of its
-    /// actions.
+    /// actions. It knows no shared fact: a rule that names one is checked
+    /// with [`Engine::check_with`].
     ///
     /// # Errors
     ///
     /// [`Invalid`], naming the part of the rule and what is wrong.
     pub fn check(&self, definition: &Definition) -> Result<(), Invalid> {
-        check::check(definition, &self.facts(), self.0.executor.as_deref()).map(drop)
+        self.check_with(definition, &[], None)
+    }
+
+    /// [`Engine::check`], with `shared`, the owner's shared facts, as
+    /// [`Engine::create`] and [`Engine::edit`] check a rule: a fact of its
+    /// own may not have a shared fact's name, unless `previous`, the
+    /// version it is saved after, had that fact already. What checks each
+    /// rule that names a shared fact against that fact changed, before the
+    /// change is stored.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part of the rule and what is wrong.
+    pub fn check_with(
+        &self,
+        definition: &Definition,
+        shared: &[SharedFact],
+        previous: Option<&Definition>,
+    ) -> Result<(), Invalid> {
+        check::check(
+            definition,
+            &self.facts(),
+            shared,
+            check::Mode::Save(previous),
+            self.0.executor.as_deref(),
+        )
+        .map(drop)
+    }
+
+    /// Checks `fact` as a shared fact of an owner whose other shared facts
+    /// are `others` — one made, or one changed, `others` without it: its
+    /// subject; its name, which no other shared fact and no field, relation
+    /// or fact of its subject has; its formula, as
+    /// [`Facts::define`](crate::Facts::define) checks one; and its
+    /// description.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, SharedFact};
+    /// # use magic_automations::Aggregation;
+    /// # fn f(engine: &Engine, shared: Vec<SharedFact>) {
+    /// let renamed = SharedFact::new("customers", "spent_month", Aggregation::sum("orders_by_customer", "total").into());
+    /// let others: Vec<SharedFact> = shared.into_iter().filter(|s| s.name != "spent_30d").collect();
+    /// if let Err(refused) = engine.check_shared(&renamed, &others) {
+    ///     println!("{}: {}", refused.part(), refused.reason()); // `name`, `formula.aggregate.list`…
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part of the fact (`name`,
+    /// `formula.aggregate.list`) and what is wrong.
+    pub fn check_shared(&self, fact: &SharedFact, others: &[SharedFact]) -> Result<(), Invalid> {
+        check::shared_fact(&self.facts(), fact, others)
+    }
+
+    /// Checks what an editor saves: each shared fact it creates or
+    /// changes ([`Engine::check_shared`]), then its rule as
+    /// [`Engine::check`] does, with the owner's `shared` facts as they will
+    /// be once it is saved. A fact of the rule's own may not have a shared
+    /// fact's name, unless `previous` — the version the rule is saved
+    /// after, when it is edited — had that fact already. Answers the
+    /// owner's shared facts once it is saved: the application stores what
+    /// `saving` makes and changes, and saves the rule with them, in one
+    /// transaction ([`Engine::create_in`], [`Engine::edit_in`]). A shared
+    /// fact changed keeps its subject; the other rules that name it are
+    /// not checked here, but each with [`Engine::check_with`].
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid`], naming the part of `saving` — `definition.condition`,
+    /// `create[0].name`, `update[0].formula.aggregate.window` — and what is
+    /// wrong.
+    pub fn check_saving(
+        &self,
+        saving: &Saving,
+        shared: &[SharedFact],
+        previous: Option<&Definition>,
+    ) -> Result<Vec<SharedFact>, Invalid> {
+        check::saving(
+            saving,
+            &self.facts(),
+            shared,
+            previous,
+            self.0.executor.as_deref(),
+        )
+    }
+
+    /// The facts `owner` shares, as the application's [`SharedFacts`]
+    /// says, read through `conn`; none without one.
+    pub(crate) async fn shared_of(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Vec<SharedFact>, Error> {
+        match &self.0.shared {
+            Some(shared) => shared.shared(conn, owner).await.map_err(Error::Failure),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The same, through a connection of the pool.
+    pub(crate) async fn shared_now(&self, owner: &str) -> Result<Vec<SharedFact>, Error> {
+        match &self.0.shared {
+            Some(_) => {
+                self.shared_of(&mut *self.pool().acquire().await?, owner)
+                    .await
+            }
+            None => Ok(Vec::new()),
+        }
     }
 
     fn now(&self) -> SystemTime {
@@ -560,6 +686,14 @@ impl Builder {
         self
     }
 
+    /// The facts each owner shares among its rules, read when a rule is
+    /// saved and each time one runs.
+    #[must_use]
+    pub fn shared_facts(mut self, shared: impl SharedFacts + 'static) -> Self {
+        self.shared = Some(Arc::new(shared));
+        self
+    }
+
     /// The clock every moment is read from: the system's by default.
     #[must_use]
     pub fn clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
@@ -617,6 +751,7 @@ impl Builder {
             documents: self.documents,
             channels: self.channels.unwrap_or_else(|| Arc::new(NoChannels)),
             history: self.history,
+            shared: self.shared,
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
             settings: self.settings,
         }))

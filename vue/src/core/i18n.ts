@@ -97,6 +97,29 @@ const en: MessageTable = {
   'calculated.term': 'Term',
   'calculated.term.aggregate': 'Related rows',
   'calculated.term.number': 'A number',
+  'calculated.share': 'Use it in other rules',
+  'calculated.shared': 'Used in other rules',
+  'calculated.changes_all': {
+    one: 'A change to it changes the other rule that uses it.',
+    other: 'A change to it changes the {n} other rules that use it.',
+  },
+  'calculated.discard': 'Discard the change',
+  'calculated.shared_title': 'Shared facts this rule uses',
+  'calculated.edit': 'Edit',
+  // Before a shared fact other rules use is changed: {n} is how many other
+  // rules use it, {count} how many do, this one included.
+  'calculated.shared_warning': {
+    one: 'This fact is used by {n} other rule, and the change applies to it too. Continue, or save it as a copy for this rule only?',
+    other:
+      'This fact is used by {n} other rules, and the change applies to all of them. Continue, or save it as a copy for this rule only?',
+  },
+  'calculated.shared_warning_all': {
+    one: 'This fact is used by {n} other rule, and the change applies to it too. Continue?',
+    other: 'This fact is used by {n} other rules, and the change applies to all of them. Continue?',
+  },
+  'calculated.change_all': 'Change it everywhere',
+  'calculated.copy': 'Save a copy for this rule only',
+  'calculated.cancel': 'Cancel',
   'function.count': 'How many',
   'function.sum': 'The sum of',
   'function.avg': 'The average of',
@@ -413,6 +436,7 @@ const en: MessageTable = {
   'problem.fact_name':
     '“{name}” is no name: letters, digits and _, not starting with a digit, and no reserved word such as now, in or null.',
   'problem.fact_name_taken': 'Another fact is named {name} already.',
+  'problem.shared_name_taken': 'A shared fact is named {name} already.',
   'problem.unknown_list': 'There is no list {list}.',
   'problem.not_a_list': '{list} is one row, not a list: pick a list.',
   'problem.count_field': 'A count counts rows: it takes no field.',

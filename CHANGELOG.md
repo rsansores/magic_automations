@@ -1,5 +1,92 @@
 # Changelog
 
+## 0.8.0 — unreleased
+
+Shared calculated facts: a calculated fact made inside a rule is the
+rule's alone, or used in every rule of its owner. The application keeps
+the shared ones, as it keeps everything else of its owners; the crate
+checks them, reads every rule with its owner's, finds and renames them in
+a rule, and the editor makes, shares, changes and copies them without
+leaving the rule.
+
+- **`SharedFact`** (a subject, a name, a `Formula`, a description, and the
+  number of rules that name it, for an editor) and the **`SharedFacts`**
+  trait, `Builder::shared_facts`: the engine asks for an owner's shared
+  facts — through a connection of its own, the transaction that saves a
+  rule when one does — when it saves one of its rules and each time one
+  runs, so a shared
+  fact changed changes every rule that names it from its next run — no new
+  version of any of them — and its backtests, which test the past with the
+  facts as they are now. A rule names one as it names any fact: `spent_30d`
+  on its subject, `customer.spent_30d` through a relation. One that no
+  longer checks is none, and a rule that names it fails its runs, saying so.
+- **A fact of a rule's own takes the place of a shared fact of its subject
+  and name** in that rule: when it runs, it is the one read. Saved, a fact
+  of a rule's own may not have a shared fact's name — refused at
+  `facts[i].name` — unless the version the rule follows had it already,
+  before the shared one came.
+- **`Saving`** — a rule, and the shared facts it creates and those it
+  changes, as an editor sends them — and **`Engine::check_saving`**, which
+  checks it whole against the owner's shared facts and answers them as they
+  will be once saved, each refusal at its part (`create[0].name`,
+  `update[0].subject`, `update[0].formula.aggregate.window`,
+  `definition.condition`); a shared fact changed keeps its subject.
+  **`Engine::check_shared`** checks one shared fact against the others: its
+  name unique among them, no field, relation or fact of its subject, its
+  formula as `Facts::define` checks one. `Saving::from_json` reads one
+  strictly.
+- **`Engine::create_in` and `Engine::edit_in`** save a rule in a
+  transaction of the application's, checked against the owner's shared
+  facts as they will be once it commits, read once the transaction holds
+  the owner (**`Engine::lock_owner`**, which every save and rename of the
+  owner's rules holds, so that none comes between what was read and what
+  is saved): the shared facts a saving makes or
+  changes, or a shared fact renamed and every rule that names it, are
+  stored with the rules or not at all. **`Engine::rename_shared_in`**
+  renames a shared fact in every rule of the owner that names it, the owner
+  held in that transaction, and refuses one that would not check
+  renamed — its own fact named so, say — naming it (`Error::Renaming`).
+  **`Engine::check_with`** checks a
+  rule with shared facts given — each other rule a shared fact changed
+  would change, say; `Engine::check` knows none.
+- **`Definition::shared_uses`** says which of an owner's shared facts a rule
+  names — in its condition, its question to the AI and the facts it is told,
+  its texts and its follow-ups' rechecks, each path read on its own, so a
+  condition that names something else since gone still says it — and
+  **`Definition::rename_shared`** renames one wherever it does: what an
+  application needs to say which rules use a shared fact, refuse to archive
+  one in use, and rename one.
+- **`Engine::describe`** is told the owner's shared facts
+  (`Vocabulary::shared`), among the facts of their subjects: a fact the AI
+  drafts whose formula a shared fact of its subject has already is left
+  out, the draft naming the shared one; one that has a shared fact's name
+  and another formula is named anew. A fact the AI drafts is the rule's own.
+- **A rule edited, or activated, while another transaction edits it** is
+  read as that transaction left it, once its lock is had: it was dropped
+  as no rule (`Error::UnknownRule`), the lock taken by a join that read
+  the version replaced.
+- **Breaking:** `DefinitionError::NameTaken` is a field's or a relation's
+  name; a defined fact's is the new `DefinitionError::FactTaken`, whose
+  reason says so — so a refusal tells a field from a fact.
+- **`magic_automations_vue`**: the catalogue lists the owner's shared facts
+  (`Catalogue.shared`), offered beside the fields in every picker, each
+  rule's own taking the place of one of its name. In "Only if", a fact made
+  in the rule is used in other rules once ticked; the shared facts the rule
+  names are listed, each changed for every rule that uses it — of the
+  rule's subject or of another its relations reach — the editor asking
+  first, when other rules use it (`others`), and offering a copy for this
+  rule alone, which the rule's conditions then name, when the fact is of
+  the rule's subject. A change that changes nothing is not sent. `useRuleEditor`
+  says what to save (`saving`, a `Saving`; `RuleEditor` emits `saving`) and
+  shows a refusal of it beside its fact, and has `factScope`, `setShared`,
+  `sharedNamed`, `others`, `canCopy`, `changeShared`, `copyShared`,
+  `changing`, `editShared`, `answerChange` and `listsAt`; a shared fact the catalogue
+  comes to hold as the editor made it leaves the rule's facts. The core
+  has `withSharedFacts`, `sharedUses`, `renameShared` and `renameUses`;
+  `problemsOf` takes the catalogue's shared facts and what is being shared
+  (`Sharing`). The archive of a rule's own facts is the rule's: they are
+  in its definition.
+
 ## 0.7.0 — 2026-12-04
 
 - **Breaking: a rule's JSON refuses a key it does not have.** Every shape

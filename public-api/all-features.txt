@@ -218,6 +218,9 @@ pub magic_automations::engine::Error::NameTaken::name: alloc::string::String
 pub magic_automations::engine::Error::NameTaken::owner: alloc::string::String
 pub magic_automations::engine::Error::NoHistory
 pub magic_automations::engine::Error::Period(alloc::string::String)
+pub magic_automations::engine::Error::Renaming
+pub magic_automations::engine::Error::Renaming::invalid: magic_automations::engine::Invalid
+pub magic_automations::engine::Error::Renaming::rule: magic_automations::engine::RuleId
 pub magic_automations::engine::Error::Schema(alloc::string::String)
 pub magic_automations::engine::Error::Sweeping(magic_automations::engine::RuleId)
 pub magic_automations::engine::Error::UnknownRule(magic_automations::engine::RuleId)
@@ -532,6 +535,7 @@ pub fn magic_automations::engine::Builder::notifier(self, impl magic_automations
 pub fn magic_automations::engine::Builder::poll(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::retries(self, u16, core::time::Duration, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::session(self, impl magic_automations::engine::Session + 'static) -> Self
+pub fn magic_automations::engine::Builder::shared_facts(self, impl magic_automations::engine::SharedFacts + 'static) -> Self
 impl core::fmt::Debug for magic_automations::engine::Builder
 pub fn magic_automations::engine::Builder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for magic_automations::engine::Builder
@@ -631,6 +635,9 @@ pub fn magic_automations::engine::Definition::from_json(serde_json::value::Value
 pub fn magic_automations::engine::Definition::guards(self, magic_automations::engine::Guards) -> Self
 pub fn magic_automations::engine::Definition::new(impl core::convert::Into<alloc::string::String>, magic_automations::engine::Trigger) -> Self
 pub fn magic_automations::engine::Definition::time_zone(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl magic_automations::engine::Definition
+pub fn magic_automations::engine::Definition::rename_shared(&self, &magic_automations::Facts, &[magic_automations::engine::SharedFact], &str, &str) -> magic_automations::engine::Definition
+pub fn magic_automations::engine::Definition::shared_uses(&self, &magic_automations::Facts, &[magic_automations::engine::SharedFact]) -> alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for magic_automations::engine::Definition
 pub fn magic_automations::engine::Definition::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::Definition
@@ -748,11 +755,15 @@ pub struct magic_automations::engine::Engine(_)
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::activate(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::create(&self, &str, &str, magic_automations::engine::Definition, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::create_in(&self, &mut sqlx_postgres::connection::PgConnection, &str, &str, magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&str>) -> core::result::Result<magic_automations::engine::RuleId, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::deactivate(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::edit(&self, magic_automations::engine::RuleId, magic_automations::engine::Definition, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::edit_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&str>) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::halt(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::halt_all(&self, bool) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::is_halted(&self) -> core::result::Result<bool, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::lock_owner(&self, &mut sqlx_postgres::connection::PgConnection, &str) -> core::result::Result<(), magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::rename_shared_in(&self, &mut sqlx_postgres::connection::PgConnection, &str, &[magic_automations::engine::SharedFact], &str, &str, core::option::Option<&str>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RuleId>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::resume(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::rule(&self, magic_automations::engine::RuleId) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::rules(&self, &str) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Rule>, magic_automations::engine::Error>
@@ -769,6 +780,9 @@ pub async fn magic_automations::engine::Engine::backtest(&self, magic_automation
 impl magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::builder(sqlx_postgres::PgPool, magic_automations::Facts) -> magic_automations::engine::Builder
 pub fn magic_automations::engine::Engine::check(&self, &magic_automations::engine::Definition) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_saving(&self, &magic_automations::engine::Saving, &[magic_automations::engine::SharedFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_shared(&self, &magic_automations::engine::SharedFact, &[magic_automations::engine::SharedFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::check_with(&self, &magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<(), magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::facts(&self) -> alloc::rcs::arc::Arc<magic_automations::Facts>
 pub fn magic_automations::engine::Engine::set_facts(&self, magic_automations::Facts)
 pub async fn magic_automations::engine::Engine::start(&self) -> core::result::Result<magic_automations::engine::Running, magic_automations::engine::Error>
@@ -1454,6 +1468,33 @@ impl core::marker::Unpin for magic_automations::engine::Running
 impl core::marker::UnsafeUnpin for magic_automations::engine::Running
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Running
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Running
+#[non_exhaustive] pub struct magic_automations::engine::Saving
+pub magic_automations::engine::Saving::create: alloc::vec::Vec<magic_automations::engine::SharedFact>
+pub magic_automations::engine::Saving::definition: magic_automations::engine::Definition
+pub magic_automations::engine::Saving::update: alloc::vec::Vec<magic_automations::engine::SharedFact>
+impl magic_automations::engine::Saving
+pub fn magic_automations::engine::Saving::create(self, magic_automations::engine::SharedFact) -> Self
+pub fn magic_automations::engine::Saving::from_json(serde_json::value::Value) -> core::result::Result<Self, magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Saving::new(magic_automations::engine::Definition) -> Self
+pub fn magic_automations::engine::Saving::update(self, magic_automations::engine::SharedFact) -> Self
+impl core::clone::Clone for magic_automations::engine::Saving
+pub fn magic_automations::engine::Saving::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::Saving
+pub fn magic_automations::engine::Saving::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Saving
+pub fn magic_automations::engine::Saving::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Saving
+impl serde_core::ser::Serialize for magic_automations::engine::Saving
+pub fn magic_automations::engine::Saving::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Saving
+pub fn magic_automations::engine::Saving::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::Saving
+impl core::marker::Send for magic_automations::engine::Saving
+impl core::marker::Sync for magic_automations::engine::Saving
+impl core::marker::Unpin for magic_automations::engine::Saving
+impl core::marker::UnsafeUnpin for magic_automations::engine::Saving
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Saving
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Saving
 pub struct magic_automations::engine::ScheduleError(_)
 impl core::clone::Clone for magic_automations::engine::ScheduleError
 pub fn magic_automations::engine::ScheduleError::clone(&self) -> Self
@@ -1473,6 +1514,34 @@ impl core::marker::Unpin for magic_automations::engine::ScheduleError
 impl core::marker::UnsafeUnpin for magic_automations::engine::ScheduleError
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::ScheduleError
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::ScheduleError
+#[non_exhaustive] pub struct magic_automations::engine::SharedFact
+pub magic_automations::engine::SharedFact::description: core::option::Option<alloc::string::String>
+pub magic_automations::engine::SharedFact::formula: magic_automations::Formula
+pub magic_automations::engine::SharedFact::name: alloc::string::String
+pub magic_automations::engine::SharedFact::rules: core::option::Option<u32>
+pub magic_automations::engine::SharedFact::subject: alloc::string::String
+impl magic_automations::engine::SharedFact
+pub fn magic_automations::engine::SharedFact::description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::SharedFact::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, magic_automations::Formula) -> Self
+pub fn magic_automations::engine::SharedFact::rules(self, u32) -> Self
+impl core::clone::Clone for magic_automations::engine::SharedFact
+pub fn magic_automations::engine::SharedFact::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::SharedFact
+pub fn magic_automations::engine::SharedFact::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::SharedFact
+pub fn magic_automations::engine::SharedFact::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::SharedFact
+impl serde_core::ser::Serialize for magic_automations::engine::SharedFact
+pub fn magic_automations::engine::SharedFact::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::SharedFact
+pub fn magic_automations::engine::SharedFact::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::SharedFact
+impl core::marker::Send for magic_automations::engine::SharedFact
+impl core::marker::Sync for magic_automations::engine::SharedFact
+impl core::marker::Unpin for magic_automations::engine::SharedFact
+impl core::marker::UnsafeUnpin for magic_automations::engine::SharedFact
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::SharedFact
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::SharedFact
 pub struct magic_automations::engine::TimeOfDay(_)
 impl magic_automations::engine::TimeOfDay
 pub fn magic_automations::engine::TimeOfDay::minutes(&self) -> u16
@@ -1579,6 +1648,7 @@ pub magic_automations::engine::Vocabulary::channels: core::option::Option<alloc:
 pub magic_automations::engine::Vocabulary::documents: alloc::vec::Vec<magic_automations::engine::Named>
 pub magic_automations::engine::Vocabulary::events: alloc::vec::Vec<magic_automations::engine::EventType>
 pub magic_automations::engine::Vocabulary::operations: alloc::vec::Vec<magic_automations::engine::Operation>
+pub magic_automations::engine::Vocabulary::shared: alloc::vec::Vec<magic_automations::engine::SharedFact>
 pub magic_automations::engine::Vocabulary::templates: alloc::vec::Vec<magic_automations::engine::MessageTemplate>
 impl magic_automations::engine::Vocabulary
 pub fn magic_automations::engine::Vocabulary::audience(self, magic_automations::engine::Named) -> Self
@@ -1586,6 +1656,7 @@ pub fn magic_automations::engine::Vocabulary::channels(self, impl core::iter::tr
 pub fn magic_automations::engine::Vocabulary::document(self, magic_automations::engine::Named) -> Self
 pub fn magic_automations::engine::Vocabulary::event(self, magic_automations::engine::EventType) -> Self
 pub fn magic_automations::engine::Vocabulary::operation(self, magic_automations::engine::Operation) -> Self
+pub fn magic_automations::engine::Vocabulary::shared(self, magic_automations::engine::SharedFact) -> Self
 pub fn magic_automations::engine::Vocabulary::template(self, magic_automations::engine::MessageTemplate) -> Self
 impl core::clone::Clone for magic_automations::engine::Vocabulary
 pub fn magic_automations::engine::Vocabulary::clone(&self) -> Self
@@ -1630,6 +1701,8 @@ pub trait magic_automations::engine::Session: core::marker::Send + core::marker:
 pub fn magic_automations::engine::Session::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl magic_automations::engine::Session for magic_automations::engine::AsRole
 pub fn magic_automations::engine::AsRole::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub trait magic_automations::engine::SharedFacts: core::marker::Send + core::marker::Sync
+pub fn magic_automations::engine::SharedFacts::shared<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub async fn magic_automations::engine::install(&sqlx_postgres::PgPool) -> core::result::Result<(), magic_automations::engine::Error>
 pub fn magic_automations::engine::migration(i32) -> core::option::Option<alloc::string::String>
 pub enum magic_automations::Cardinality
@@ -1698,6 +1771,9 @@ pub magic_automations::DefinitionError::Fact
 pub magic_automations::DefinitionError::Fact::cause: alloc::boxed::Box<magic_automations::Cause>
 pub magic_automations::DefinitionError::Fact::list: alloc::string::String
 pub magic_automations::DefinitionError::Fact::path: alloc::string::String
+pub magic_automations::DefinitionError::FactTaken
+pub magic_automations::DefinitionError::FactTaken::name: alloc::string::String
+pub magic_automations::DefinitionError::FactTaken::subject: alloc::string::String
 pub magic_automations::DefinitionError::FieldType
 pub magic_automations::DefinitionError::FieldType::field: alloc::string::String
 pub magic_automations::DefinitionError::FieldType::function: magic_automations::Function

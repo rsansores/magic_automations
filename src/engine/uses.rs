@@ -1,0 +1,385 @@
+//! The calculated facts a rule names, wherever it names them — its
+//! condition, its question to the AI and the facts it is told, every
+//! `{{…}}` of its actions, its follow-ups' rechecks — and those names
+//! rewritten: what an owner needs to know which rules use a shared fact,
+//! and to rename one.
+
+use super::check;
+use super::template::is_context;
+use super::{Definition, SharedFact};
+use crate::expr;
+use crate::facts::Target;
+use crate::model::Subject;
+use crate::Facts;
+use serde_json::Value;
+
+impl Definition {
+    /// The names of the facts of `shared` — the facts the rule's owner
+    /// shares — that the rule names, in the order of `shared`: in its
+    /// condition, its question to the AI and the facts it is told, the
+    /// `{{…}}` of its actions and its follow-ups' rechecks, a path from its
+    /// subject (`spent_30d`) or through its relations
+    /// (`customer.spent_30d`). A fact of its own names nothing shared, nor
+    /// does a text that does not check against `facts`.
+    ///
+    /// What an application counts to say how many rules use a shared fact,
+    /// which ones, and whether it may be archived.
+    ///
+    /// ```
+    /// use magic_automations::engine::{Action, Definition, SharedFact, Trigger};
+    /// use magic_automations::{Aggregation, Facts};
+    ///
+    /// # fn f(facts: &Facts) {
+    /// let shared = [SharedFact::new("customers", "spent", Aggregation::sum("orders_by_customer", "total").into())];
+    /// let rule = Definition::new("orders", Trigger::Manual).condition("customer.spent > 1000.0");
+    /// assert_eq!(rule.shared_uses(facts, &shared), ["spent"]);
+    /// # }
+    /// ```
+    pub fn shared_uses(&self, facts: &Facts, shared: &[SharedFact]) -> Vec<String> {
+        let mut named = Vec::new();
+        rewrite(self, facts, shared, |subject, name| {
+            if !self.owns(subject, name) {
+                named.push((subject.to_owned(), name.to_owned()));
+            }
+            None
+        });
+        shared
+            .iter()
+            .filter(|s| {
+                named
+                    .iter()
+                    .any(|(sub, n)| *sub == s.subject && *n == s.name)
+            })
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    /// The rule with every path that names the shared fact `from` — one
+    /// of `shared`, as the owner shares them before it is renamed — naming
+    /// it `to`, where [`Definition::shared_uses`] finds it: what an
+    /// application saves as a new version of each rule that uses a shared
+    /// fact it renames, with [`Engine::edit_in`](super::Engine::edit_in) in
+    /// the transaction that renames the shared fact. A fact of the rule's
+    /// own named `from` is not that fact, and what names it is left as it
+    /// is. `to` is written as it is: it is checked as the shared fact
+    /// renamed is ([`Engine::check_shared`](super::Engine::check_shared)).
+    ///
+    /// ```
+    /// use magic_automations::engine::{Definition, SharedFact, Trigger};
+    /// use magic_automations::{Aggregation, Facts};
+    ///
+    /// # fn f(facts: &Facts) {
+    /// let shared = [SharedFact::new("customers", "spent", Aggregation::sum("orders_by_customer", "total").into())];
+    /// let rule = Definition::new("orders", Trigger::Manual).condition("customer.spent > 1000.0");
+    /// let renamed = rule.rename_shared(facts, &shared, "spent", "spent_ever");
+    /// assert_eq!(renamed.condition.as_deref(), Some("customer.spent_ever > 1000.0"));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn rename_shared(
+        &self,
+        facts: &Facts,
+        shared: &[SharedFact],
+        from: &str,
+        to: &str,
+    ) -> Definition {
+        let Some(fact) = shared.iter().find(|s| s.name == from) else {
+            return self.clone();
+        };
+        rewrite(self, facts, shared, |subject, name| {
+            (subject == fact.subject && name == from && !self.owns(subject, name))
+                .then(|| to.to_owned())
+        })
+    }
+
+    /// Whether `name` of `subject` is a fact of the rule's own.
+    fn owns(&self, subject: &str, name: &str) -> bool {
+        subject == self.subject && self.facts.iter().any(|f| f.name == name)
+    }
+}
+
+/// `definition` with each path that names a calculated fact — its own, a
+/// shared one, or one of `facts` — named anew where `rename` says, given
+/// the subject the fact is of and its name.
+pub(crate) fn rewrite(
+    definition: &Definition,
+    facts: &Facts,
+    shared: &[SharedFact],
+    rename: impl FnMut(&str, &str) -> Option<String>,
+) -> Definition {
+    let context = check::context(definition, facts, shared);
+    let Some(root) = context.catalog().subject(&definition.subject) else {
+        return definition.clone();
+    };
+    let mut rewriter = Rewriter {
+        context: &context,
+        root,
+        rename,
+    };
+    let mut json = serde_json::to_value(definition).expect("a rule serializes");
+    if let Value::Object(parts) = &mut json {
+        for (key, value) in parts.iter_mut() {
+            match key.as_str() {
+                // A calculated fact's formula reads fields, never facts.
+                "facts" | "subject" | "trigger" | "guards" | "time_zone" => {}
+                "condition" => rewriter.condition(value),
+                _ => rewriter.walk(value),
+            }
+        }
+    }
+    serde_json::from_value(json).expect("a rule rewritten reads")
+}
+
+struct Rewriter<'a, F> {
+    context: &'a Facts,
+    root: &'a Subject,
+    rename: F,
+}
+
+impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
+    /// The new name of what `path` ends on, when it is a calculated fact
+    /// `rename` renames.
+    fn renamed(&mut self, path: &str) -> Option<String> {
+        let names: Vec<&str> = path.split('.').collect();
+        if names.iter().any(|n| n.is_empty()) {
+            return None;
+        }
+        let resolved = self.context.resolve_fact(self.root, &names, false).ok()?;
+        if !matches!(resolved.target, Target::Calculated(_)) {
+            return None;
+        }
+        let last = names[names.len() - 1];
+        (self.rename)(resolved.subject.name(), last)
+    }
+
+    /// `path` with its last segment `name`.
+    fn with_last(path: &str, name: &str) -> String {
+        match path.rsplit_once('.') {
+            Some((head, _)) => format!("{head}.{name}"),
+            None => name.to_owned(),
+        }
+    }
+
+    /// Every string under `value`, a part of a rule: a list of facts told
+    /// the AI (`facts`), a recheck, or a text and its `{{…}}` — and only
+    /// texts in an operation's input, whatever its keys.
+    fn walk(&mut self, value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map.iter_mut() {
+                    match (key.as_str(), inner) {
+                        ("input", inner) => self.texts(inner),
+                        ("recheck", inner) => self.condition(inner),
+                        ("facts", Value::Array(paths)) => {
+                            for path in paths.iter_mut() {
+                                if let Value::String(p) = path {
+                                    if let Some(name) = self.renamed(p) {
+                                        *p = Self::with_last(p, &name);
+                                    }
+                                }
+                            }
+                        }
+                        (_, inner) => self.walk(inner),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.walk(v)),
+            Value::String(text) => *text = self.text(text),
+            _ => {}
+        }
+    }
+
+    /// Every string under `value`, a text.
+    fn texts(&mut self, value: &mut Value) {
+        match value {
+            Value::Object(map) => map.values_mut().for_each(|v| self.texts(v)),
+            Value::Array(items) => items.iter_mut().for_each(|v| self.texts(v)),
+            Value::String(text) => *text = self.text(text),
+            _ => {}
+        }
+    }
+
+    /// `text` with each `{{path}}` that names a fact renamed.
+    fn text(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find("{{") {
+            let Some(close) = rest[open + 2..].find("}}") else {
+                break;
+            };
+            let inner = &rest[open + 2..open + 2 + close];
+            let path = inner.trim();
+            out.push_str(&rest[..open + 2]);
+            match (!is_context(path)).then(|| self.renamed(path)).flatten() {
+                Some(name) => out.push_str(&inner.replacen(path, &Self::with_last(path, &name), 1)),
+                None => out.push_str(inner),
+            }
+            out.push_str("}}");
+            rest = &rest[open + 2 + close + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// A condition, each path that names a fact renamed where it is
+    /// written: each path resolved on its own, so what else the condition
+    /// names — a fact since taken away — hides none of them. One that does
+    /// not parse is left as it is.
+    fn condition(&mut self, value: &mut Value) {
+        let Value::String(source) = value else {
+            return;
+        };
+        let Some(paths) = expr::paths_written(source) else {
+            return;
+        };
+        let mut chars: Vec<char> = source.chars().collect();
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for segments in paths {
+            let path: Vec<&str> = segments.iter().map(|(n, _)| n.as_str()).collect();
+            let Some(name) = self.renamed(&path.join(".")) else {
+                continue;
+            };
+            let (last, at) = &segments[segments.len() - 1];
+            let length = last.chars().count();
+            let written = chars
+                .get(*at..at + length)
+                .is_some_and(|w| w.iter().copied().eq(last.chars()));
+            if written {
+                edits.push((*at, length, name));
+            }
+        }
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        for (at, length, name) in edits {
+            chars.splice(at..at + length, name.chars());
+        }
+        *source = chars.into_iter().collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::tests::sample;
+    use crate::engine::{Action, AiCondition, CalculatedFact, Trigger};
+    use crate::{Aggregation, Window};
+
+    fn spent() -> SharedFact {
+        SharedFact::new(
+            "customers",
+            "spent",
+            Aggregation::sum("orders_by_customer", "total").into(),
+        )
+    }
+
+    fn paid() -> SharedFact {
+        SharedFact::new(
+            "customers",
+            "paid",
+            Aggregation::count("orders_by_customer")
+                .filter("status == 'paid'")
+                .into(),
+        )
+    }
+
+    fn notify(text: &str) -> Action {
+        Action::Notify {
+            audience: "sales".into(),
+            title: text.into(),
+            body: "-".into(),
+        }
+    }
+
+    fn everywhere(subject: &str, path: &str) -> Definition {
+        Definition::new(subject, Trigger::Manual)
+            .condition(format!(
+                "{path} != null && {path} > 10.0 && ({path} < 1000.0)"
+            ))
+            .ask(AiCondition::new(
+                format!("Is {{{{ {path} }}}} a lot?"),
+                [path],
+                0.5,
+            ))
+            .action(Action::FollowUp {
+                after: crate::engine::Interval::days(1),
+                recheck: Some(format!("{path}  >  20.0")),
+                then: vec![
+                    notify(&format!("{{{{{path}}}}} spent, {{{{name}}}}")),
+                    Action::Execute {
+                        operation: "hold".into(),
+                        input: serde_json::json!({"why": [format!("{{{{{path}}}}}")]}),
+                    },
+                    Action::Ask {
+                        question: "?".into(),
+                        facts: vec![path.into()],
+                        then: vec![],
+                    },
+                ],
+            })
+    }
+
+    #[test]
+    fn a_rule_says_which_shared_facts_it_names_wherever_it_names_them() {
+        let facts = Facts::new(sample());
+        let shared = [paid(), spent()];
+        let rule = everywhere("customers", "spent");
+        assert!(check::check(&rule, &facts, &shared, check::Mode::Run, None).is_ok());
+        assert_eq!(rule.shared_uses(&facts, &shared), ["spent"]);
+        let through = Definition::new("orders", Trigger::Manual)
+            .condition("customer.paid > 0")
+            .action(notify("{{customer.spent}}"));
+        assert_eq!(through.shared_uses(&facts, &shared), ["paid", "spent"]);
+        assert!(Definition::new("orders", Trigger::Manual)
+            .condition("total > 1.0")
+            .shared_uses(&facts, &shared)
+            .is_empty());
+        // A fact of its own of the same name is not the shared one.
+        let own = rule.clone().fact(CalculatedFact::new(
+            "spent",
+            Aggregation::count("orders_by_customer").into(),
+        ));
+        assert!(own.shared_uses(&facts, &shared).is_empty());
+    }
+
+    #[test]
+    fn a_shared_fact_renamed_is_renamed_wherever_a_rule_names_it() {
+        let facts = Facts::new(sample());
+        let shared = [paid(), spent()];
+        let renamed =
+            everywhere("customers", "spent").rename_shared(&facts, &shared, "spent", "spent_ever");
+        assert_eq!(renamed, everywhere("customers", "spent_ever"));
+        assert_eq!(renamed.shared_uses(&facts, &shared), Vec::<String>::new());
+        let through = everywhere("orders", "customer.spent").rename_shared(
+            &facts,
+            &shared,
+            "spent",
+            "spent_ever",
+        );
+        assert_eq!(through, everywhere("orders", "customer.spent_ever"));
+        // Another fact, a field and a string that says the name stay.
+        let others = Definition::new("customers", Trigger::Manual)
+            .condition("paid > 0 && name == 'spent' && spent>1.0")
+            .action(notify("spent: {{spent}} {{ai.spent}}"));
+        let renamed = others.rename_shared(&facts, &shared, "spent", "total_spent");
+        assert_eq!(
+            renamed.condition.as_deref(),
+            Some("paid > 0 && name == 'spent' && total_spent>1.0")
+        );
+        assert_eq!(
+            renamed.actions,
+            [notify("spent: {{total_spent}} {{ai.spent}}")]
+        );
+        // A fact of the rule's own of that name is its own.
+        let own = everywhere("customers", "spent").fact(CalculatedFact::new(
+            "spent",
+            Aggregation::sum("orders_by_customer", "total")
+                .within(Window::Days(7))
+                .by("placed_at")
+                .into(),
+        ));
+        assert_eq!(own.rename_shared(&facts, &shared, "spent", "x"), own);
+        // A shared fact of another name, or none, renames nothing.
+        let rule = everywhere("customers", "spent");
+        assert_eq!(rule.rename_shared(&facts, &shared, "nothing", "x"), rule);
+        assert_eq!(rule.rename_shared(&facts, &[], "spent", "x"), rule);
+    }
+}

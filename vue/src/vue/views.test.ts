@@ -1,4 +1,4 @@
-import { createSSRApp, h, type Component } from 'vue'
+import { createSSRApp, effectScope, h, type Component } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it } from 'vitest'
 import aiLog from '../core/contract/fixtures/ai_log.js'
@@ -7,7 +7,10 @@ import listing from '../core/contract/fixtures/listing.js'
 import log from '../core/contract/fixtures/log.js'
 import rules from '../core/contract/fixtures/rules.js'
 import drafted from '../core/contract/fixtures/drafted.js'
-import type { Drafted } from '../core/contract/types.js'
+import sharedFacts from '../core/contract/fixtures/shared.js'
+import type { Definition, Drafted } from '../core/contract/types.js'
+import CalculatedFacts from './CalculatedFacts.vue'
+import { useRuleEditor } from './useRuleEditor.js'
 import type { RuleEditor as Editor } from './useRuleEditor.js'
 import versions from '../core/contract/fixtures/versions.js'
 import type { Catalogue } from '../core/catalogue.js'
@@ -132,6 +135,42 @@ describe('the rule editor', () => {
       step.indexOf('class="ma-condition"', step.indexOf('ma-calculated-fact') + 1),
     )
     expect(step).not.toContain('role="alert"')
+  })
+
+  it('draws the shared facts a rule uses, and asks how to change one other rules use', async () => {
+    const definition = {
+      ...rules[2]!.definition,
+      condition: 'spent_30d > 100.0',
+      facts: [
+        { name: 'open_ever', formula: { aggregate: { function: 'count', list: 'orders_by_customer' } } },
+      ],
+    } as Definition
+    const withShared = { ...catalogue, shared: sharedFacts.shared }
+    const html = await render(RuleEditor, { definition, catalogue: withShared })
+    const words = text(html)
+    expect(words).toContain('Use it in other rules')
+    expect(words).toContain('Shared facts this rule uses')
+    expect(words).toContain('What the customer spent in the last 30 days.')
+    expect(html).toContain('data-fact="spent_30d"')
+    expect(html).toMatch(/class="ma-edit"/)
+    expect(words).not.toContain('Save a copy for this rule only')
+
+    const scope = effectScope()
+    const editor = scope.run(() =>
+      useRuleEditor({ definition: { ...definition, subject: 'customers' }, catalogue: withShared }),
+    )!
+    editor.editShared('spent_30d')
+    const asked = text(await render(CalculatedFacts, { editor }))
+    expect(asked).toContain(
+      'This fact is used by 1 other rule, and the change applies to it too. Continue, or save it as a copy for this rule only?',
+    )
+    expect(asked).toContain('Change it everywhere')
+    expect(asked).toContain('Save a copy for this rule only')
+    editor.answerChange('all')
+    const changing = await render(CalculatedFacts, { editor })
+    expect(text(changing)).toContain('A change to it changes the other rule that uses it.')
+    expect(changing).toMatch(/<input type="text" value="spent_30d" readonly/)
+    scope.stop()
   })
 
   it('takes the host’s words and names, and its slots', async () => {

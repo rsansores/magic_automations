@@ -11,11 +11,12 @@
 //     <template #aside="{ editor }"><RuleSentence :sentence="editor.sentence.value" /></template>
 //   </RuleEditor>
 //
-// It saves nothing: the host saves what `change` last said, and hands the
+// It saves nothing: the host saves what `saving` last said — the draft
+// `change` says, and the shared facts it makes or changes — and hands the
 // refusal back as `invalid`.
 import { watch } from 'vue'
 import type { Catalogue } from '../core/catalogue.js'
-import type { Definition, Invalid } from '../core/contract/types.js'
+import type { Definition, Invalid, Saving } from '../core/contract/types.js'
 import type { Messages } from '../core/i18n.js'
 import type { Names } from '../core/names.js'
 import AskStep from './AskStep.vue'
@@ -33,7 +34,7 @@ const props = defineProps<{
   messages?: Messages
   names?: Partial<Names>
 }>()
-const emit = defineEmits<{ change: [draft: Definition] }>()
+const emit = defineEmits<{ change: [draft: Definition]; saving: [saving: Saving] }>()
 
 const editor = useRuleEditor({
   definition: () => props.definition,
@@ -44,6 +45,7 @@ const editor = useRuleEditor({
   names: () => props.names,
 })
 watch(editor.draft, (draft) => emit('change', draft), { deep: true })
+watch(editor.saving, (saving) => emit('saving', saving), { deep: true })
 
 defineSlots<{
   describe?: (props: { editor: RuleEditor }) => unknown

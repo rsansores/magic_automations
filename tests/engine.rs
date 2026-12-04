@@ -11,7 +11,7 @@ use magic_automations::engine::{
     Content, Cost, Decision, Definition, Document, DocumentRequest, Documents, DraftReply,
     DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure, Guard,
     Guards, History, Interval, JobState, MissingKind, Named, Notice, Notifier, Outcome, Question,
-    QuietHours, Reply, RunOutcome, Trigger, Variable, Vocabulary,
+    QuietHours, Reply, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
@@ -284,6 +284,38 @@ impl History for Past {
     }
 }
 
+/// The facts each owner shares, as the application keeps them.
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<BTreeMap<String, Vec<SharedFact>>>>);
+
+#[async_trait]
+impl SharedFacts for Shared {
+    async fn shared(&self, _: &mut PgConnection, owner: &str) -> Result<Vec<SharedFact>, Failure> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(owner)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+impl Shared {
+    fn of(&self, owner: &str) -> Vec<SharedFact> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(owner)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn keep(&self, owner: &str, facts: Vec<SharedFact>) {
+        self.0.lock().unwrap().insert(owner.to_owned(), facts);
+    }
+}
+
 struct Shop {
     pool: PgPool,
     engine: Engine,
@@ -292,6 +324,7 @@ struct Shop {
     outbox: Outbox,
     oracle: Oracle,
     writes: Writes,
+    shared: Shared,
 }
 
 /// A role of the whole server with `attributes`, made once.
@@ -343,6 +376,7 @@ async fn shop(pool: PgPool) -> Shop {
         outbox: Outbox::default(),
         oracle: Oracle::default(),
         writes: Writes::default(),
+        shared: Shared::default(),
     };
     shop.engine = shop.another(pool, clock).await;
     shop
@@ -361,6 +395,7 @@ impl Shop {
             .executor(self.writes.clone())
             .documents(Statements)
             .history(Past)
+            .shared_facts(self.shared.clone())
             .retries(3, Duration::from_secs(30), Duration::from_secs(60))
             .build()
     }
@@ -1872,6 +1907,504 @@ async fn a_rules_own_calculated_fact_is_read_as_any_other_fact(pool: PgPool) {
     }
 }
 
+/// What a customer spent in the last 7 days, as an owner shares it.
+fn spent_7d() -> SharedFact {
+    let week = Aggregation::sum("orders_by_customer", "total")
+        .within(Window::Days(7))
+        .by("placed_at");
+    SharedFact::new("customers", "spent_7d", week.into())
+}
+
+/// Ann's orders: one of 10 two days ago and one of 5 three weeks ago.
+async fn anns_orders(shop: &Shop) {
+    sqlx::raw_sql(
+        "INSERT INTO orders (id, customer_id, status, total, placed_at) VALUES
+             (gen_random_uuid(), 1, 'paid', 10, '2026-11-30 08:00Z'),
+             (gen_random_uuid(), 1, 'paid', 5, '2026-11-10 08:00Z');",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+}
+
+/// The facts read when a rule ran for Ann, and whether it fired.
+async fn ran_for_ann(
+    shop: &Shop,
+    rule: engine::RuleId,
+    request: &str,
+) -> (bool, serde_json::Value) {
+    let run = shop
+        .engine
+        .run(rule, vec![vec![Value::Int(1)]], request, None)
+        .await
+        .unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    let read = log
+        .iter()
+        .find_map(|e| match &e.entry {
+            Entry::Evaluated { facts, .. } => Some(facts.clone()),
+            _ => None,
+        })
+        .expect("Ann evaluated");
+    let fact = read
+        .iter()
+        .find(|(k, _)| k.ends_with("_7d"))
+        .map(|(_, v)| v.clone())
+        .unwrap_or(json!(null));
+    (fired(&log) == 1, fact)
+}
+
+#[sqlx::test]
+async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    let rule = Definition::new("orders", Trigger::Manual)
+        .condition("customer.spent_7d > 5.0")
+        .action(Action::Notify {
+            audience: "sales".into(),
+            title: "{{customer.name}} spent {{customer.spent_7d}}".into(),
+            body: "-".into(),
+        });
+    let on_customers = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(notify("{{name}} spent {{spent_7d}}"));
+
+    // Not shared yet, it is no fact.
+    match shop
+        .engine
+        .create("acme", "Big week", on_customers.clone(), None)
+        .await
+    {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "condition"),
+        other => panic!("{other:?}"),
+    }
+    // Made from inside the rule and stored by the application, then the
+    // rule saved.
+    let saving = Saving::new(on_customers.clone()).create(spent_7d());
+    let after = shop.engine.check_saving(&saving, &[], None).unwrap();
+    shop.shared.keep("acme", after);
+    let big = active(&shop, "Big week", on_customers.clone()).await;
+    assert!(shop
+        .engine
+        .check_saving(&Saving::new(rule.clone()), &shop.shared.of("acme"), None)
+        .is_ok());
+    assert_eq!(
+        on_customers.shared_uses(&shop.engine.facts(), &shop.shared.of("acme")),
+        ["spent_7d"]
+    );
+    assert_eq!(ran_for_ann(&shop, big.id, "r-1").await, (true, json!(10.0)));
+    // A change to the shared fact is checked against each other rule that
+    // names it: a text no number compares with.
+    let mut text = spent_7d();
+    text.formula = Aggregation::last("orders_by_customer", "status")
+        .by("placed_at")
+        .into();
+    let refused = shop.engine.check_with(&rule, &[text], None).unwrap_err();
+    assert_eq!(refused.part(), "condition");
+    assert!(shop
+        .engine
+        .check_with(&rule, &shop.shared.of("acme"), Some(&rule))
+        .is_ok());
+    // Another owner shares nothing of that name.
+    match shop
+        .engine
+        .create("other", "Big week", on_customers.clone(), None)
+        .await
+    {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "condition"),
+        other => panic!("{other:?}"),
+    }
+
+    // Changed, it changes every rule that names it from its next run: a
+    // month, Ann's 15.
+    let mut month = spent_7d();
+    month.formula = Aggregation::sum("orders_by_customer", "total")
+        .within(Window::Days(30))
+        .by("placed_at")
+        .into();
+    let after = shop
+        .engine
+        .check_saving(
+            &Saving::new(on_customers.clone()).update(month),
+            &shop.shared.of("acme"),
+            Some(&on_customers),
+        )
+        .unwrap();
+    shop.shared.keep("acme", after);
+    assert_eq!(ran_for_ann(&shop, big.id, "r-2").await, (true, json!(15.0)));
+    assert_eq!(shop.engine.rule(big.id).await.unwrap().version, 1);
+
+    // Renamed, the application rewrites each rule that names it.
+    let shared = shop.shared.of("acme");
+    let renamed =
+        big.definition
+            .rename_shared(&shop.engine.facts(), &shared, "spent_7d", "spent_month");
+    assert_eq!(renamed.condition.as_deref(), Some("spent_month > 5.0"));
+    let mut fact = shared[0].clone();
+    fact.name = "spent_month".into();
+    shop.engine.check_shared(&fact, &[]).unwrap();
+    shop.shared.keep("acme", vec![fact]);
+    // Until it is, the rule names what is not there, and its run says so.
+    let run = shop
+        .engine
+        .run(big.id, vec![vec![Value::Int(1)]], "r-3", None)
+        .await
+        .unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert!(matches!(outcome(&log).2, RunOutcome::Failed { .. }));
+    shop.engine.edit(big.id, renamed, None).await.unwrap();
+    let (fires, _) = ran_for_ann(&shop, big.id, "r-4").await;
+    assert!(fires);
+}
+
+#[sqlx::test]
+async fn a_rules_own_fact_takes_the_place_of_a_shared_fact_of_its_name(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    // The rule's own: how many orders in 7 days. Ann has 1.
+    let count = Aggregation::count("orders_by_customer")
+        .within(Window::Days(7))
+        .by("placed_at");
+    let own = Definition::new("customers", Trigger::Manual)
+        .fact(CalculatedFact::new("spent_7d", count.into()))
+        .condition("spent_7d == 1")
+        .action(notify("{{name}}"));
+    let rule = active(&shop, "One order", own.clone()).await;
+    // Shared later, under the same name: what another rule's own fact is
+    // called does not hold a shared fact back.
+    let after = shop
+        .engine
+        .check_saving(&Saving::new(on_spent()).create(spent_7d()), &[], None)
+        .unwrap();
+    shop.shared.keep("acme", after);
+    assert_eq!(ran_for_ann(&shop, rule.id, "r-1").await, (true, json!(1)));
+    assert!(own
+        .shared_uses(&shop.engine.facts(), &shop.shared.of("acme"))
+        .is_empty());
+    // Edited, it keeps it, as its version had it before the shared one came.
+    shop.engine.edit(rule.id, own.clone(), None).await.unwrap();
+    // A new rule may not name a fact of its own as a shared one is named.
+    match shop.engine.create("acme", "Another", own, None).await {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "facts[0].name"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The owners' shared facts kept in the application's own table.
+struct Kept;
+
+#[async_trait]
+impl SharedFacts for Kept {
+    async fn shared(
+        &self,
+        conn: &mut PgConnection,
+        owner: &str,
+    ) -> Result<Vec<SharedFact>, Failure> {
+        let rows: Vec<(
+            String,
+            String,
+            sqlx::types::Json<magic_automations::Formula>,
+        )> = sqlx::query_as("SELECT subject, name, formula FROM shared_facts WHERE owner = $1")
+            .bind(owner)
+            .fetch_all(conn)
+            .await
+            .map_err(|e| Failure::transient(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(subject, name, formula)| SharedFact::new(subject, name, formula.0))
+            .collect())
+    }
+}
+
+async fn keep(conn: &mut PgConnection, owner: &str, fact: &SharedFact) {
+    sqlx::query(
+        "INSERT INTO shared_facts (owner, subject, name, formula) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (owner, name) DO UPDATE SET formula = EXCLUDED.formula",
+    )
+    .bind(owner)
+    .bind(&fact.subject)
+    .bind(&fact.name)
+    .bind(sqlx::types::Json(&fact.formula))
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test]
+async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    anns_orders(&shop).await;
+    sqlx::raw_sql(
+        "CREATE TABLE shared_facts (owner text, name text, subject text NOT NULL, \
+         formula jsonb NOT NULL, PRIMARY KEY (owner, name))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let engine = Engine::builder(pool.clone(), facts)
+        .shared_facts(Kept)
+        .notifier(shop.notices.clone())
+        .build();
+    let stored = |owner: &'static str| {
+        let pool = pool.clone();
+        async move {
+            Kept.shared(&mut pool.acquire().await.unwrap(), owner)
+                .await
+                .unwrap()
+        }
+    };
+    let rule = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(notify("{{name}}"));
+    let save = |name: &'static str| {
+        let (engine, pool, rule) = (engine.clone(), pool.clone(), rule.clone());
+        async move {
+            let saving = Saving::new(rule).create(spent_7d());
+            let after = engine.check_saving(&saving, &[], None)?;
+            let mut tx = pool.begin().await?;
+            for fact in &saving.create {
+                keep(&mut tx, "acme", fact).await;
+            }
+            let id = engine
+                .create_in(&mut tx, "acme", name, saving.definition, &after, None)
+                .await?;
+            tx.commit().await?;
+            Ok::<_, Error>(id)
+        }
+    };
+    let taken = engine.create("acme", "Taken", on_spent(), None).await;
+    assert!(matches!(taken, Err(Error::Invalid(_))), "not shared yet");
+    engine
+        .create(
+            "acme",
+            "Taken",
+            Definition::new("customers", Trigger::Manual).action(notify("x")),
+            None,
+        )
+        .await
+        .unwrap();
+    // Refused for its name: the shared fact it made is not stored either.
+    assert!(matches!(save("Taken").await, Err(Error::NameTaken { .. })));
+    assert!(stored("acme").await.is_empty());
+    let id = save("Big week").await.unwrap();
+    assert_eq!(stored("acme").await, [spent_7d()]);
+    engine.activate(id).await.unwrap();
+
+    // Renamed: the shared fact and every rule that names it, in one go.
+    let other = engine
+        .create("acme", "Also", on_spent(), None)
+        .await
+        .unwrap();
+    let shared = stored("acme").await;
+    let rename = |to: &'static str| {
+        let (engine, pool) = (engine.clone(), pool.clone());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            engine.lock_owner(&mut tx, "acme").await?;
+            let shared = Kept.shared(&mut tx, "acme").await.unwrap();
+            sqlx::query(
+                "UPDATE shared_facts SET name = $1 WHERE owner = 'acme' AND name = 'spent_7d'",
+            )
+            .bind(to)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let renamed = engine
+                .rename_shared_in(&mut tx, "acme", &shared, "spent_7d", to, None)
+                .await?;
+            tx.commit().await.unwrap();
+            Ok::<_, Error>(renamed)
+        }
+    };
+    // Not to a name a fact of a rule that names it has: that rule would read
+    // its own fact where it read the shared one.
+    let week = Aggregation::count("orders_by_customer")
+        .within(Window::Days(7))
+        .by("placed_at");
+    let own = Definition::new("customers", Trigger::Manual)
+        .fact(CalculatedFact::new("orders_week", week.into()))
+        .condition("spent_7d > 5.0 && orders_week > 0")
+        .action(notify("{{name}}"));
+    let blocking = engine.create("acme", "Own", own, None).await.unwrap();
+    match rename("orders_week").await {
+        Err(Error::Renaming { rule, invalid }) => {
+            assert_eq!((rule, invalid.part()), (blocking.id, "facts[0].name"))
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(stored("acme").await, [spent_7d()]);
+    // Nor to a name that is no name.
+    assert!(matches!(rename("spent week").await, Err(Error::Invalid(i)) if i.part() == "name"));
+    // A rule that no longer checks, for another reason, keeps it from being
+    // renamed, and says so.
+    sqlx::raw_sql(
+        "ALTER TABLE customers ADD COLUMN nickname text; \
+         GRANT SELECT ON customers TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reread = || async { Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()) };
+    engine.set_facts(reread().await);
+    let mut nicknamed = on_spent();
+    nicknamed.condition = Some("spent_7d > 0.0 && nickname != null".into());
+    let broken = engine
+        .create("acme", "Nicknamed", nicknamed, None)
+        .await
+        .unwrap();
+    sqlx::raw_sql("ALTER TABLE customers DROP COLUMN nickname")
+        .execute(&pool)
+        .await
+        .unwrap();
+    engine.set_facts(reread().await);
+    match rename("spent_week").await {
+        Err(Error::Renaming { rule, invalid }) => {
+            assert_eq!((rule, invalid.part()), (broken.id, "condition"))
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut fixed = on_spent();
+    fixed.condition = Some("spent_7d > 0.0".into());
+    engine.edit(broken.id, fixed, None).await.unwrap();
+    // A rule edited while the rename waits for it is renamed as it is then.
+    let mut edited = on_spent();
+    edited.condition = Some("spent_7d > 1.0".into());
+    let mut editing = pool.begin().await.unwrap();
+    engine
+        .edit_in(&mut editing, other.id, edited, &shared, None)
+        .await
+        .unwrap();
+    let renaming = tokio::spawn(rename("spent_week"));
+    waiting(&pool).await;
+    assert!(!renaming.is_finished(), "the rename waits for the edit");
+    editing.commit().await.unwrap();
+    let renamed = renaming.await.unwrap().unwrap();
+    assert_eq!(renamed, [id, other.id, blocking.id, broken.id]);
+    assert_eq!(
+        engine
+            .rule(other.id)
+            .await
+            .unwrap()
+            .definition
+            .condition
+            .as_deref(),
+        Some("spent_week > 1.0")
+    );
+    let first = engine.rule(id).await.unwrap();
+    assert_eq!(
+        first.definition.condition.as_deref(),
+        Some("spent_week > 5.0")
+    );
+    assert_eq!(first.version, 2);
+    assert_eq!(engine.rule(other.id).await.unwrap().version, 3);
+    // To the name it has, it renames nothing.
+    let shared = stored("acme").await;
+    let mut tx = pool.begin().await.unwrap();
+    let same = engine
+        .rename_shared_in(&mut tx, "acme", &shared, "spent_week", "spent_week", None)
+        .await
+        .unwrap();
+    assert!(same.is_empty());
+    tx.commit().await.unwrap();
+    assert_eq!(engine.rule(id).await.unwrap().version, 2);
+
+    // A save that comes while a rename is under way reads the shared facts
+    // once the rename is done: an editor still naming the old name is
+    // refused, not saved over the rename.
+    let mut renaming = pool.begin().await.unwrap();
+    engine.lock_owner(&mut renaming, "acme").await.unwrap();
+    sqlx::query("UPDATE shared_facts SET name = 'spent_month' WHERE owner = 'acme'")
+        .execute(&mut *renaming)
+        .await
+        .unwrap();
+    engine
+        .rename_shared_in(
+            &mut renaming,
+            "acme",
+            &shared,
+            "spent_week",
+            "spent_month",
+            None,
+        )
+        .await
+        .unwrap();
+    let previous = engine.rule(id).await.unwrap().definition;
+    let saving = {
+        let (engine, pool) = (engine.clone(), pool.clone());
+        let mut stale = previous.clone();
+        stale.condition = Some("spent_week > 2.0".into());
+        tokio::spawn(async move {
+            let mut tx = pool.begin().await?;
+            engine.lock_owner(&mut tx, "acme").await?;
+            let stored = Kept.shared(&mut tx, "acme").await.unwrap();
+            let after =
+                engine.check_saving(&Saving::new(stale.clone()), &stored, Some(&previous))?;
+            engine.edit_in(&mut tx, id, stale, &after, None).await?;
+            tx.commit().await?;
+            Ok::<_, Error>(())
+        })
+    };
+    waiting(&pool).await;
+    renaming.commit().await.unwrap();
+    match saving.await.unwrap() {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "definition.condition"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        engine
+            .rule(id)
+            .await
+            .unwrap()
+            .definition
+            .condition
+            .as_deref(),
+        Some("spent_month > 5.0")
+    );
+    // The shared facts are read through the save's own connection: one is
+    // enough.
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let lone = Engine::builder(one, engine.facts().as_ref().clone())
+        .shared_facts(Kept)
+        .build();
+    let mut month = on_spent();
+    month.condition = Some("spent_month > 0.0".into());
+    lone.create("acme", "Alone", month, None).await.unwrap();
+    let run = engine
+        .run(id, vec![vec![Value::Int(1)]], "r-1", None)
+        .await
+        .unwrap();
+    assert_eq!(outcome(&engine.log(run).await.unwrap()).1, 1);
+}
+
+/// Until another transaction of the database waits for a lock.
+async fn waiting(pool: &PgPool) {
+    loop {
+        let waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waits {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn on_spent() -> Definition {
+    Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 0.0")
+        .action(notify("{{name}}"))
+}
+
 // The schema.
 
 #[sqlx::test(migrations = false)]
@@ -2924,11 +3457,24 @@ async fn a_sweep_its_caller_stops_waiting_for_ends_all_the_same(pool: PgPool) {
     .await;
     shop.owes("Ann", 1).await;
     *shop.oracle.delay.lock().unwrap() = Duration::from_millis(500);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), shop.engine.sweep(rule.id))
+    // The caller stops waiting once the run has started, while the AI
+    // answers: however long the run took to start.
+    let sweep = shop.engine.sweep(rule.id);
+    let started = async {
+        while shop
+            .engine
+            .rule_log(rule.id, None, 1)
             .await
-            .is_err()
-    );
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = sweep => panic!("the sweep ended before the AI answered"),
+        () = started => {}
+    }
     let mut log = Vec::new();
     for _ in 0..500 {
         log = shop.engine.rule_log(rule.id, None, 20).await.unwrap();

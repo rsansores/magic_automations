@@ -106,10 +106,10 @@ const side = (i: 0 | 1) => [...props.path, i]
           :value="aggregate.list"
           @change="e.setList(index, path, ($event.target as HTMLSelectElement).value)"
         >
-          <option v-if="!e.lists.value.some((l) => l.path === aggregate!.list)" :value="aggregate.list">
+          <option v-if="!e.listsAt(index).some((l) => l.path === aggregate!.list)" :value="aggregate.list">
             {{ e.names.value.list(subject, aggregate.list) }}
           </option>
-          <option v-for="list in e.lists.value" :key="list.path" :value="list.path">
+          <option v-for="list in e.listsAt(index)" :key="list.path" :value="list.path">
             {{ e.names.value.list(subject, list.path) }}
           </option>
         </select>

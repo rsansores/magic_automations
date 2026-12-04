@@ -42,14 +42,16 @@ them.
 | the rules                      | `Engine::rules` → `Rule[]`                                                                                           |
 | a rule's versions              | `Engine::versions` → `Version[]`                                                                                     |
 | the facts                      | `Facts::listing` → `Listing`                                                                                         |
-| a save refused                 | `Engine::create` / `Engine::edit` → `Error::Invalid(Invalid)`: `{ "part", "reason" }`                                |
+| a save refused                 | `Engine::check_saving`, `Engine::create` / `Engine::edit` → `Invalid`: `{ "part", "reason" }`                        |
+| the owner's shared facts       | the host's own, each with how many rules name it (`Definition::shared_uses`) → `SharedFact[]` (`Catalogue.shared`)   |
 | a backtest                     | `Engine::backtest` → `Backtest`                                                                                      |
 | a run's log, a rule's log page | `Engine::log`, `Engine::rule_log` → `LogEntry[]`                                                                     |
 | a rule drafted from words      | `Engine::describe` → `Drafted`                                                                                       |
 | what an editor picks from      | the host's own: event types, operations and their input's JSON Schema, documents, audiences, templates (`Catalogue`) |
 
-A rule is saved as the `Definition` the editor holds, which the crate
-deserializes as it is.
+A rule is saved as the `Saving` the editor holds — the `Definition`, and
+the shared facts it creates or changes — which the crate deserializes as
+it is (`Saving::from_json`).
 
 The editor's pickers are filled from a `Catalogue`: the crate's facts, and
 what only the application knows.
@@ -72,6 +74,8 @@ const catalogue: Catalogue = {
   audiences: [{ name: 'sales' }],
   templates: [{ name: 'reminder', channel: 'whatsapp', variables: ['1', '2'] }],
   channels: ['email', 'whatsapp'],
+  // The owner's shared facts, as the host keeps them.
+  shared: [{ subject: 'customers', name: 'spent_30d', formula, description: 'Spent in 30 days', rules: 3 }],
 }
 ```
 
@@ -88,6 +92,7 @@ import { RuleEditor, RuleSentence, BacktestPanel, DescribeBox } from 'magic_auto
     :catalogue="catalogue"
     :invalid="refusal"
     @change="draft = $event"
+    @saving="saving = $event"
   >
     <template #describe="{ editor }">
       <DescribeBox :editor="editor" :describe="(text) => api.describe(text)" />
@@ -101,23 +106,24 @@ import { RuleEditor, RuleSentence, BacktestPanel, DescribeBox } from 'magic_auto
 </template>
 ```
 
-| View                                                                                                       | What it draws                                                                                                                                                                                                        |
-| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RuleList`                                                                                                 | a row per rule: name, subject, whether it asks the AI, when it runs, its state; slots `name`, `activity` (what it did lately, the host's), `state`, `empty`; emits `open`                                            |
-| `RuleEditor`                                                                                               | the five steps; slots `describe`, `when`, `only-if`, `ask`, `do`, `limits`, `runs-as`, `aside`, each given the `editor`; emits `change` with the draft                                                               |
-| `WhenStep`, `OnlyIfStep`, `AskStep`, `DoStep`, `LimitsStep`                                                | one step each, over a `useRuleEditor` state, for a host that lays the steps out itself                                                                                                                               |
-| `ActionList`, `ActionItem`, `ConditionClauses`, `TextField`, `IntervalInput`, `NumberInput`, `ProblemList` | the pieces the steps are made of                                                                                                                                                                                     |
-| `CalculatedFacts`, `FormulaTerm`                                                                           | the rule's own calculated facts, in "Only if" (its slot `facts`): each a name, and a formula of related rows — what is made of them, of which list and field, a filter of clauses, a window — numbers and arithmetic |
-| `RuleSentence`                                                                                             | the sentence a rule reads as, its when set apart                                                                                                                                                                     |
-| `RuleVersions`                                                                                             | a rule's versions, the latest first, each with the steps it changed; emits `select`                                                                                                                                  |
-| `BacktestPanel`                                                                                            | how often the rule would have fired, for which rows, and what each action would have done; runs it through `run`, or shows `backtest`                                                                                |
-| `RunLog`                                                                                                   | one run: what set it off, each row's facts, condition, AI answer and cost, guard, firing and jobs, and how it ended                                                                                                  |
-| `FactCatalogue`                                                                                            | each subject's facts, their kinds and types, and its relations; searched by `query`                                                                                                                                  |
-| `DescribeBox`                                                                                              | a box that asks the AI to write the steps: the person's words go to the host's `describe`, and the editor is filled with the draft, what it left missing marked beside each step; `v-model:text`                     |
+| View                                                                                                       | What it draws                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RuleList`                                                                                                 | a row per rule: name, subject, whether it asks the AI, when it runs, its state; slots `name`, `activity` (what it did lately, the host's), `state`, `empty`; emits `open`                                                                                                                                         |
+| `RuleEditor`                                                                                               | the five steps; slots `describe`, `when`, `only-if`, `ask`, `do`, `limits`, `runs-as`, `aside`, each given the `editor`; emits `change` with the draft                                                                                                                                                            |
+| `WhenStep`, `OnlyIfStep`, `AskStep`, `DoStep`, `LimitsStep`                                                | one step each, over a `useRuleEditor` state, for a host that lays the steps out itself                                                                                                                                                                                                                            |
+| `ActionList`, `ActionItem`, `ConditionClauses`, `TextField`, `IntervalInput`, `NumberInput`, `ProblemList` | the pieces the steps are made of                                                                                                                                                                                                                                                                                  |
+| `CalculatedFacts`, `FormulaTerm`                                                                           | the rule's calculated facts, in "Only if" (its slot `facts`): each a name, whether other rules use it, and a formula of related rows — what is made of them, of which list and field, a filter of clauses, a window — numbers and arithmetic; and the shared facts the rule names, each changed for all or copied |
+| `RuleSentence`                                                                                             | the sentence a rule reads as, its when set apart                                                                                                                                                                                                                                                                  |
+| `RuleVersions`                                                                                             | a rule's versions, the latest first, each with the steps it changed; emits `select`                                                                                                                                                                                                                               |
+| `BacktestPanel`                                                                                            | how often the rule would have fired, for which rows, and what each action would have done; runs it through `run`, or shows `backtest`                                                                                                                                                                             |
+| `RunLog`                                                                                                   | one run: what set it off, each row's facts, condition, AI answer and cost, guard, firing and jobs, and how it ended                                                                                                                                                                                               |
+| `FactCatalogue`                                                                                            | each subject's facts, their kinds and types, and its relations; searched by `query`                                                                                                                                                                                                                               |
+| `DescribeBox`                                                                                              | a box that asks the AI to write the steps: the person's words go to the host's `describe`, and the editor is filled with the draft, what it left missing marked beside each step; `v-model:text`                                                                                                                  |
 
-The editor saves nothing. It says the draft on every change; the host
-sends it, and hands the refusal back as `invalid`, which the editor shows
-beside the part it names (`actions[0].then[1].to`). A `definition` that
+The editor saves nothing. It says the draft on every change (`change`), and
+what to save (`saving`): the host sends that, and hands the refusal back
+as `invalid`, which the editor shows beside the part it names
+(`actions[0].then[1].to`, `create[0].name` beside the fact it made). A `definition` that
 says what the draft says starts nothing over, so a host may hand the draft
 back (a v-model); one that says something else — another version, the AI's
 proposal — does.
@@ -141,6 +147,38 @@ the subject at once, offered in the conditions with the type its formula
 has; renaming one renames what names it; the sentence says what it is.
 Each part the crate would refuse is shown beside it.
 
+### Shared facts
+
+A fact made in "Only if" is the rule's alone until the person ticks «Use it
+in other rules»: then it is sent apart, in `saving.create`, for the host to
+keep with its owner's shared facts, and the rule names it as it named it.
+Every picker offers the host's shared facts (`Catalogue.shared`) beside
+the fields of their subject, and the rule's own facts, never another
+rule's; one of the rule's own takes the place of a shared one of its name.
+The shared facts the rule names are listed under its own, those its
+relations reach too. Editing one that other rules use (`SharedFact.rules`,
+counted by the host) asks first — the change applies to every one of them,
+or, for a fact of the rule's subject, a copy is kept for this rule alone,
+which its conditions then name (`calculated.shared_warning`: `{n}` other
+rules, `{count}` with this one); editing one no other rule uses asks
+nothing. A change is sent in `saving.update`, the name kept: a shared fact
+is renamed where the host keeps it (`Engine::rename_shared_in` rewrites
+each rule). The host's API never asks: the screen does.
+
+How the host keeps them:
+
+1. Answer its owner's shared facts in the catalogue, each with how many
+   rules name it (`Definition::shared_uses` over the owner's rules).
+2. On save, in one transaction: hold the owner (`Engine::lock_owner`),
+   read its shared facts, call `Engine::check_saving`, store
+   `saving.create` and `saving.update`, and save the rule with
+   `Engine::create_in` or `Engine::edit_in`, given what `check_saving`
+   answered; hand a refusal back as `invalid`. Archive or rename a shared
+   fact holding the owner too.
+3. Give the engine the same facts (`SharedFacts`), which it reads at each
+   run. A shared fact the catalogue comes to hold as the editor made it is
+   the catalogue's, and leaves the rule's facts.
+
 A backtest tests the rule as it is saved: `BacktestPanel` takes the tested
 version's `definition`, and `run` takes the number of days back, the end of
 the period being the server's now. What it can find with
@@ -153,15 +191,15 @@ is made (`editor.problems`).
 Every view is a composable underneath, which a host calls in a component of
 its own and draws with its own pieces:
 
-| Composable                                          | What it gives                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `useRuleEditor({ definition, catalogue, invalid })` | the draft; each step's pickers (`subjects`, `facts`, `events`, `operations`, `inputOf`, `templates`…); every change a field asks for, made from what was typed (`setTrigger`, `setDailyTimes`, `setEvery`, `condition.setValue`, `setAskFields`, `setTemplate`, `setInputField`, `recheck(path)`, `setMost`, `add`, `move`…); a rule's calculated facts (`ownFacts`, `lists`, `addFact`, `renameFact`, `setFunction`, `setList`, `setWindow`, `filter(index, path)`, `combine`, `keepSide`…); `problems`, `problemAt`, `problemsIn`, `problemsLeft`; `fill` and `gaps`, an AI's draft and what it left missing; `sentence` |
-| `useCondition`                                      | a condition as clauses — fact, operator, value — and the CEL written from them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `useRuleList(rules, { query })`                     | the rows, searched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `useBacktest({ run, backtest, definition })`        | the result, its summary, `start`: `run(days)` through the host                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `useRunLog(entries)`                                | the run, and a sentence for each thing in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `useFactCatalogue(listing, { query })`              | the subjects, searched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `useDescribe({ describe, fill, current })`          | `text`, `busy`, `error`, the last `drafted`, `submit`: `describe(text)` through the host, the draft handed to `fill` (an editor's) — unless `current` changed meanwhile: then `stale`, and `fillAnyway`                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Composable                                          | What it gives                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `useRuleEditor({ definition, catalogue, invalid })` | the draft; each step's pickers (`subjects`, `facts`, `events`, `operations`, `inputOf`, `templates`…); every change a field asks for, made from what was typed (`setTrigger`, `setDailyTimes`, `setEvery`, `condition.setValue`, `setAskFields`, `setTemplate`, `setInputField`, `recheck(path)`, `setMost`, `add`, `move`…); a rule's calculated facts (`ownFacts`, `lists`, `addFact`, `renameFact`, `setFunction`, `setList`, `setWindow`, `filter(index, path)`, `combine`, `keepSide`…); shared facts (`saving`, `factScope`, `setShared`, `sharedNamed`, `others`, `canCopy`, `editShared`, `changing`, `answerChange`, `changeShared`, `copyShared`, `listsAt`); `problems`, `problemAt`, `problemsIn`, `problemsLeft`; `fill` and `gaps`, an AI's draft and what it left missing; `sentence` |
+| `useCondition`                                      | a condition as clauses — fact, operator, value — and the CEL written from them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `useRuleList(rules, { query })`                     | the rows, searched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `useBacktest({ run, backtest, definition })`        | the result, its summary, `start`: `run(days)` through the host                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `useRunLog(entries)`                                | the run, and a sentence for each thing in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `useFactCatalogue(listing, { query })`              | the subjects, searched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `useDescribe({ describe, fill, current })`          | `text`, `busy`, `error`, the last `drafted`, `submit`: `describe(text)` through the host, the draft handed to `fill` (an editor's) — unless `current` changed meanwhile: then `stale`, and `fillAnyway`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 Under them, `magic_automations_vue/core` is framework-free: the crate's
 types, generated from its own (`Rule`, `Definition`, `Action`, `LogEntry`,
@@ -170,7 +208,9 @@ types, generated from its own (`Rule`, `Definition`, `Action`, `LogEntry`,
 reaches (`factsOf`, `factAt`); the action tree (`addAction`, `moveAction`,
 `placeholdersAt`, `partOf`, `stepOf`); a rule's calculated facts
 (`listsOf`, `fieldsFor`, `timesOf`, `parseWindow`, `termAt`, `replaceTerm`,
-`termPart`, `valueTypeOf`, `withRuleFacts`, `renameFact`); the checks (`problemsOf`); a draft's gaps (`gapsLeft`, `valueAt`); the
+`termPart`, `valueTypeOf`, `withRuleFacts`, `renameFact`); the owner's
+shared facts (`withSharedFacts`, `sharedUses`, `renameShared`,
+`renameUses`); the checks (`problemsOf`); a draft's gaps (`gapsLeft`, `valueAt`); the
 sentence (`sentenceOf`, `sayFormula`); and the summaries (`backtestSummary`, `runsOf`,
 `versionRows`).
 

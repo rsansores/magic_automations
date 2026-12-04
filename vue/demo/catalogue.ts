@@ -2,7 +2,7 @@
 // facts a `Facts::listing` of its schema would serialize, and what only the
 // application knows — its events, operations, documents, audiences and
 // templates.
-import type { Catalogue, ListedFact, Listing, Names } from '../src/index.js'
+import type { Catalogue, ListedFact, Listing, Names, SharedFact } from '../src/index.js'
 
 const field = (
   name: string,
@@ -101,8 +101,30 @@ export const listing: Listing = {
   ],
 }
 
+// What the owner shares among its rules: kept by the app, and offered in
+// every rule beside the fields.
+export const shared: SharedFact[] = [
+  {
+    subject: 'customers',
+    name: 'paid_90d',
+    formula: {
+      aggregate: {
+        function: 'sum',
+        list: 'invoices_by_customer',
+        field: 'total',
+        filter: 'status == "paid"',
+        window: '90d',
+        time: 'issued_on',
+      },
+    },
+    description: 'What the customer paid on the invoices issued in the last 90 days.',
+    rules: 3,
+  },
+]
+
 export const catalogue: Catalogue = {
   facts: listing,
+  shared,
   events: [
     { type: 'invoice.sent.v1', subject: 'invoices', label: 'an invoice is sent' },
     { type: 'invoice.paid.v1', subject: 'invoices', label: 'an invoice is paid' },

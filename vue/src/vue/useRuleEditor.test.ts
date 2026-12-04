@@ -2,6 +2,9 @@ import { effectScope, nextTick, ref } from 'vue'
 import { describe, expect, it } from 'vitest'
 import listing from '../core/contract/fixtures/listing.js'
 import rules from '../core/contract/fixtures/rules.js'
+import saving from '../core/contract/fixtures/saving.js'
+import savingInvalid from '../core/contract/fixtures/saving_invalid.js'
+import sharedFacts from '../core/contract/fixtures/shared.js'
 import unknownKey from '../core/contract/fixtures/unknown_key.js'
 import type { Definition, Invalid } from '../core/contract/types.js'
 import type { Catalogue } from '../core/catalogue.js'
@@ -420,6 +423,231 @@ describe('useRuleEditor', () => {
     e.renameFact(0, 'late', 'n')
     expect(e.draft.value.condition).toBe('late >= 2')
     expect(e.problems.value).toEqual([])
+    scope.stop()
+  })
+})
+
+describe('useRuleEditor, with the owner’s shared facts', () => {
+  const sharedCatalogue: Catalogue = { ...catalogue, shared: sharedFacts.shared }
+  const rule = (patch: Partial<Definition> = {}): Definition => ({
+    subject: 'customers',
+    trigger: { on: 'manual' },
+    condition: 'spent_30d > 100.0',
+    guards: {},
+    actions: [{ do: 'notify', audience: 'sales', title: '{{spent_30d}}', body: '-' }],
+    time_zone: 'UTC',
+    ...patch,
+  })
+  function shared(
+    definition = ref(rule()),
+    invalid = ref<Invalid | null>(null),
+    shared = ref(sharedCatalogue),
+  ) {
+    const scope = effectScope()
+    const e = scope.run(() => useRuleEditor({ definition, catalogue: shared, invalid, locale: 'en' }))!
+    return { e, scope, definition, invalid, shared }
+  }
+
+  it('offers the shared facts beside the fields, and names those the rule uses', () => {
+    const { e, scope } = shared()
+    expect(e.factOf('spent_30d')).toMatchObject({ kind: 'calculated', valueType: 'double' })
+    expect(e.factOf('district.customers_count')?.valueType).toBe('int')
+    expect(e.problems.value).toEqual([])
+    expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d'])
+    // Two rules use it, this one among them.
+    expect(e.others('spent_30d')).toBe(1)
+    expect(e.canCopy('spent_30d')).toBe(true)
+    expect(e.canCopy('customers_count')).toBe(false)
+    scope.stop()
+  })
+
+  it('makes a fact for this rule alone, or for every rule, and says what to save', () => {
+    const { e, scope } = shared(ref(rule({ condition: null, actions: [] })))
+    e.addFact()
+    e.renameFact(0, 'orders_ever')
+    e.condition.setText('orders_ever > 1')
+    expect(e.saving.value.create).toBeUndefined()
+    expect(e.draft.value.facts?.map((f) => f.name)).toEqual(['orders_ever'])
+    e.setShared(0, true)
+    expect(e.draft.value.facts).toBeUndefined()
+    expect(e.draft.value.condition).toBe('orders_ever > 1')
+    expect(e.saving.value.create).toEqual([
+      { subject: 'customers', name: 'orders_ever', formula: e.ownFacts.value[0]!.formula },
+    ])
+    expect(e.dirty.value).toBe(true)
+    // A shared fact's name is the owner's alone; a fact of its own may not
+    // take a shared one's.
+    e.renameFact(0, 'spent_30d')
+    expect(e.problemAt('facts[0].name')).toBe('A shared fact is named spent_30d already.')
+    e.setShared(0, false)
+    expect(e.problemAt('facts[0].name')).toBe('A shared fact is named spent_30d already.')
+    e.renameFact(0, 'name')
+    expect(e.problemAt('facts[0].name')).toBe('Another fact is named name already.')
+    scope.stop()
+  })
+
+  it('changes a shared fact for every rule, its name kept, or copies it for this rule alone', () => {
+    const { e, scope } = shared()
+    e.changeShared('spent_30d')
+    expect(e.factScope(0)).toEqual({ shared: true, changes: 'spent_30d' })
+    e.setWindow(0, [], '60d')
+    e.setFactName(0, 'other')
+    e.setShared(0, false)
+    expect(e.ownFacts.value[0]!.name).toBe('spent_30d')
+    expect(e.saving.value.update).toEqual([
+      {
+        subject: 'customers',
+        name: 'spent_30d',
+        formula: { aggregate: { ...sharedFacts.shared[0]!.formula.aggregate, window: '60d' } },
+        description: 'What the customer spent in the last 30 days.',
+      },
+    ])
+    expect(e.draft.value).toEqual(rule())
+    e.removeFact(0)
+    expect(e.saving.value.update).toBeUndefined()
+
+    e.copyShared('spent_30d')
+    expect(e.draft.value.facts).toEqual([{ name: 'spent_30d_1', formula: sharedFacts.shared[0]!.formula }])
+    expect(e.draft.value.condition).toBe('spent_30d_1 > 100.0')
+    expect(e.draft.value.actions[0]).toMatchObject({ title: '{{spent_30d_1}}' })
+    expect(e.saving.value.update).toBeUndefined()
+    expect(e.sharedNamed.value).toEqual([])
+    scope.stop()
+  })
+
+  it('says what to save as the crate reads it, and shows its refusal at the fact', () => {
+    const { definition: rule, create } = saving
+    const editing = {
+      ...rule,
+      facts: [...rule.facts, { name: create[0]!.name, formula: create[0]!.formula }],
+    }
+    const { e, scope, invalid } = shared(ref(editing as Definition))
+    e.setShared(1, true)
+    expect(e.saving.value).toEqual({ definition: rule, create })
+    invalid.value = savingInvalid
+    expect(e.problemAt('facts[1].name')).toBe(savingInvalid.reason)
+    scope.stop()
+  })
+
+  it('changes a shared fact of another subject the rule reaches, about that subject', () => {
+    const { e, scope } = shared(ref(rule({ condition: 'district.customers_count > 1' })))
+    expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d', 'customers_count'])
+    expect(e.others('customers_count')).toBe(0)
+    e.editShared('customers_count')
+    expect(e.factScope(0)).toEqual({ shared: true, changes: 'customers_count', subject: 'districts' })
+    expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d'])
+    expect(e.listsAt(0).map((l) => l.path)).toContain('customers_by_district')
+    expect(e.saving.value.update).toBeUndefined()
+    // Its rows are the district's customers, dated by a field of theirs.
+    e.setWindow(0, [], '30d')
+    expect(e.ownFacts.value[0]!.formula).toMatchObject({ aggregate: { window: '30d', time: 'birthday' } })
+    expect(e.problems.value).toEqual([])
+    e.setWindow(0, [], null)
+    e.filter(0, []).setText('vip == true')
+    expect(e.problems.value).toEqual([])
+    expect(e.saving.value.update).toEqual([
+      {
+        subject: 'districts',
+        name: 'customers_count',
+        formula: { aggregate: { function: 'count', list: 'customers_by_district', filter: 'vip == true' } },
+      },
+    ])
+    expect(e.draft.value.facts).toBeUndefined()
+    expect(e.factOf('district.customers_count')?.valueType).toBe('int')
+    e.copyShared('customers_count')
+    expect(e.ownFacts.value).toHaveLength(1)
+    scope.stop()
+  })
+
+  it('lets go of a shared fact made here once the catalogue holds it, whatever the order of its keys', async () => {
+    const { e, scope, shared: catalogueRef } = shared(ref(rule({ condition: null, actions: [] })))
+    e.addFact()
+    e.renameFact(0, 'paid_30d')
+    e.setWindow(0, [], '30d')
+    e.setFunction(0, [], 'sum')
+    e.setShared(0, true)
+    const made = e.saving.value.create![0]!
+    expect(Object.keys((made.formula as { aggregate: object }).aggregate)).toEqual([
+      'function',
+      'list',
+      'window',
+      'time',
+      'field',
+    ])
+    // The crate answers it in its own order.
+    const {
+      function: fn,
+      list,
+      field,
+      window,
+      time,
+    } = (made.formula as { aggregate: Record<string, string> }).aggregate
+    catalogueRef.value = {
+      ...sharedCatalogue,
+      shared: [
+        ...sharedFacts.shared,
+        { ...made, formula: { aggregate: { function: fn, list, field, window, time } } as never, rules: 0 },
+      ],
+    }
+    await nextTick()
+    expect(e.ownFacts.value).toEqual([])
+    expect(e.dirty.value).toBe(false)
+    scope.stop()
+  })
+
+  it('shows a refusal of a change beside the fact it changes, and keeps one opened open', async () => {
+    const {
+      e,
+      scope,
+      invalid,
+      shared: catalogueRef,
+    } = shared(ref(rule({ condition: 'spent_30d > 1.0 && district.customers_count > 1' })))
+    // Opened and left as it was: not sent, and still open when the
+    // catalogue is read again.
+    e.changeShared('spent_30d')
+    e.changeShared('customers_count')
+    e.setWindow(1, [], null)
+    e.filter(1, []).setText('vip == true')
+    expect(e.saving.value.update?.map((f) => f.name)).toEqual(['customers_count'])
+    invalid.value = { part: 'update[0].formula.aggregate.filter', reason: 'no' }
+    expect(e.problemAt('facts[1].formula.aggregate.filter')).toBe('no')
+    catalogueRef.value = { ...sharedCatalogue, shared: [...sharedFacts.shared] }
+    await nextTick()
+    expect(e.ownFacts.value.map((f) => f.name)).toEqual(['spent_30d', 'customers_count'])
+    scope.stop()
+  })
+
+  it('keeps a fact of its own a shared fact took the name of since it was saved', () => {
+    const own = rule({
+      facts: [
+        { name: 'spent_30d', formula: { aggregate: { function: 'count', list: 'orders_by_customer' } } },
+      ],
+    })
+    const { e, scope } = shared(ref(own))
+    expect(e.problems.value).toEqual([])
+    expect(e.factOf('spent_30d')?.valueType).toBe('int')
+    expect(e.sharedNamed.value).toEqual([])
+    scope.stop()
+  })
+
+  it('shows the server’s refusal of what it saves beside the fact, and lets go of what was saved', async () => {
+    const { e, scope, invalid, shared: catalogueRef } = shared(ref(rule({ condition: 'orders_ever > 1' })))
+    e.addFact()
+    e.renameFact(0, 'orders_ever')
+    e.setShared(0, true)
+    invalid.value = { part: 'create[0].formula.aggregate.list', reason: 'no list' }
+    expect(e.problemAt('facts[0].formula.aggregate.list')).toBe('no list')
+    invalid.value = { part: 'definition.condition', reason: 'no fact' }
+    expect(e.problemAt('condition')).toBe('no fact')
+    // Saved, the catalogue has it: it is the owner's, and leaves the rule.
+    catalogueRef.value = {
+      ...sharedCatalogue,
+      shared: [...sharedFacts.shared, { ...e.saving.value.create![0]!, rules: 1 }],
+    }
+    await nextTick()
+    expect(e.ownFacts.value).toEqual([])
+    expect(e.saving.value).toEqual({ definition: e.draft.value })
+    expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d', 'orders_ever'])
     scope.stop()
   })
 })

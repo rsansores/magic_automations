@@ -471,6 +471,61 @@ fn balanced(chars: &[char]) -> String {
     text.trim().to_owned()
 }
 
+/// The paths `source` writes, whatever they name: each a list of its
+/// segments and the character each starts at, read off the parse alone —
+/// a name, or names joined by dots, that is not a function or a method
+/// called. None when it does not parse.
+pub(crate) fn paths_written(source: &str) -> Option<Vec<Vec<(String, usize)>>> {
+    let (ast, info) = Parser::default()
+        .max_recursion_depth(MAX_DEPTH)
+        .parse_with_source_info(source)
+        .ok()?;
+    let starts: Vec<usize> = source.char_indices().map(|(i, _)| i).collect();
+    let at = |id: u64| {
+        info.offset_for(id)
+            .map_or(0, |(s, _)| chars(&starts, s as usize))
+    };
+    let mut found = Vec::new();
+    let mut walk = vec![&ast];
+    while let Some(e) = walk.pop() {
+        let mut segments = Vec::new();
+        let mut on = e;
+        let whole = loop {
+            match &on.expr {
+                Expr::Ident(name) => {
+                    segments.push((name.clone(), at(on.id)));
+                    break true;
+                }
+                Expr::Select(select) if !select.test => {
+                    segments.push((select.field.clone(), at(on.id) + 1));
+                    on = &select.operand;
+                }
+                _ => break false,
+            }
+        };
+        if whole {
+            segments.reverse();
+            found.push(segments);
+            continue;
+        }
+        match &e.expr {
+            Expr::Call(call) => {
+                walk.extend(call.target.as_deref());
+                walk.extend(&call.args);
+            }
+            Expr::Select(select) => walk.push(&select.operand),
+            Expr::List(list) => walk.extend(&list.elements),
+            Expr::Map(map) => walk.extend(map.entries.iter().map(|e| match &e.expr {
+                cel::common::ast::EntryExpr::MapEntry(m) => &m.value,
+                cel::common::ast::EntryExpr::StructField(f) => &f.value,
+            })),
+            _ => {}
+        }
+    }
+    found.sort_by_key(|p| p[0].1);
+    Some(found)
+}
+
 /// Evaluates a node that reads no fact.
 pub(crate) fn evaluate(expr: &IdedExpr, context: &cel::Context) -> cel::ResolveResult {
     cel::Value::resolve(expr, context)

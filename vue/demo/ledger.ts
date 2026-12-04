@@ -18,6 +18,7 @@ import {
   type Firing,
   type Formula,
   type Literal,
+  type SharedFact,
 } from '../src/index.js'
 
 const DAY = 86_400_000
@@ -331,15 +332,16 @@ function evaluate(formula: Formula, subject: string, row: Invoice | Customer, at
   }
 }
 
-/** The rule's own calculated facts of a row, at `at`. */
+/** The shared facts of the rule's subject and its own calculated facts of
+ * a row, at `at`: its own in place of a shared one of its name. */
 function ownFacts(
   definition: Definition,
+  shared: readonly SharedFact[],
   row: Invoice | Customer,
   at: number,
 ): Record<string, Literal | null> {
-  return Object.fromEntries(
-    (definition.facts ?? []).map((f) => [f.name, evaluate(f.formula, definition.subject, row, at)]),
-  )
+  const facts = [...shared.filter((s) => s.subject === definition.subject), ...(definition.facts ?? [])]
+  return Object.fromEntries(facts.map((f) => [f.name, evaluate(f.formula, definition.subject, row, at)]))
 }
 
 // The facts a firing shows, by subject.
@@ -394,7 +396,13 @@ function ticks(schedule: string, zone: string, days: number): number[] {
  * hold back firing at the next sweep. Invoices and customers have a past
  * here, and a rule's own calculated facts are computed over it as the crate
  * computes them, in UTC. */
-export function backtest(definition: Definition, days: number, rule = 0, version = 1): Backtest {
+export function backtest(
+  definition: Definition,
+  days: number,
+  rule = 0,
+  version = 1,
+  shared: readonly SharedFact[] = [],
+): Backtest {
   const done = (moments: number, firings: Firing[]): Backtest => ({
     rule,
     version,
@@ -420,11 +428,12 @@ export function backtest(definition: Definition, days: number, rule = 0, version
   const shown = [
     ...(subject === 'invoices' ? SHOWN : SHOWN_CUSTOMER),
     ...(definition.facts ?? []).map((f) => f.name),
+    ...shared.filter((s) => clauses.some((c) => c.fact === s.name)).map((s) => s.name),
   ]
   const check = (r: (typeof rows)[number], at: number) => {
     const facts = {
       ...(subject === 'invoices' ? factsAt(r.row as Invoice, at) : customerFactsAt(r.row as Customer, at)),
-      ...ownFacts(definition, r.row, at),
+      ...ownFacts(definition, shared, r.row, at),
     }
     return { facts, holds: r.since <= at && clauses.every((c) => holds(c, facts, at)) }
   }

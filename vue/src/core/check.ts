@@ -27,6 +27,7 @@ import {
   withRuleFacts,
 } from './formula.js'
 import { holdsThen, placeholdersAt, placeholdersIn, thenOf } from './rule.js'
+import { withSharedFacts } from './shared.js'
 
 /** Something wrong with a part of the draft. `code` is a message key
  * (`problem.<code>`); `params` what it says. */
@@ -88,9 +89,24 @@ function texts(action: Action): [string, string][] {
   }
 }
 
+/** What an editor knows of a draft's own facts besides the draft: which
+ * are to be shared, and the version it follows. */
+export interface Sharing {
+  /** By the index of each of the draft's own facts: whether it is to be
+   * shared, the name of the catalogue's shared fact it changes, if it
+   * changes one, and that fact's subject when it is another's than the
+   * rule's. None is the rule's alone. */
+  facts?: readonly ({ shared: boolean; changes?: string; subject?: string } | undefined)[]
+  /** The rule as it was saved: a fact of its own it had keeps a name a
+   * shared fact has taken since. */
+  previous?: Definition
+}
+
 /** What is wrong with `definition`, as far as the catalogue says, every
- * part once, in the order of the steps. */
-export function problemsOf(definition: Definition, catalogue: Catalogue): Problem[] {
+ * part once, in the order of the steps. The catalogue's shared facts are
+ * facts of their subjects, but those a fact of the rule's own takes the
+ * place of; `sharing` says which of its own are to be shared. */
+export function problemsOf(definition: Definition, catalogue: Catalogue, sharing: Sharing = {}): Problem[] {
   const problems: Problem[] = []
   const add = (part: string, code: string, params?: Problem['params']) => {
     if (!problems.some((p) => p.part === part)) problems.push({ part, code, ...(params ? { params } : {}) })
@@ -102,15 +118,36 @@ export function problemsOf(definition: Definition, catalogue: Catalogue): Proble
   const own = definition.facts ?? []
   const checks: boolean[] = []
   if (subject && own.length > MOST_FACTS) add('facts', 'too_many_facts', { most: MOST_FACTS })
+  const shared = catalogue.shared ?? []
+  const kept = (name: string) => (sharing.previous?.facts ?? []).some((f) => f.name === name)
   if (subject)
     own.slice(0, MOST_FACTS).forEach((fact, i) => {
+      const scope = sharing.facts?.[i]
       const taken = (name: string) =>
         nameTaken(catalogue.facts, { ...definition, facts: own.filter((_, j) => j < i && checks[j]) }, name)
-      const wrong = factProblem(catalogue.facts, definition.subject, fact, taken)
+      const sharedTaken = (name: string) =>
+        shared.some((s) => s.name === name && s.name !== scope?.changes) &&
+        (scope?.shared === true || !kept(name))
+      // A shared fact changed here keeps its name: only its formula is new.
+      const changes = scope?.changes != null
+      const wrong =
+        factProblem(
+          catalogue.facts,
+          scope?.subject ?? definition.subject,
+          fact,
+          (n) => !changes && taken(n),
+        ) ??
+        (!changes && sharedTaken(fact.name)
+          ? { at: '.name', code: 'shared_name_taken', params: { name: fact.name } }
+          : null)
       checks.push(wrong === null)
       if (wrong) add(`facts[${i}]${wrong.at}`, wrong.code, wrong.params)
     })
-  const listing = withRuleFacts(catalogue.facts, definition, (i) => checks[i] === true)
+  const listing = withRuleFacts(
+    withSharedFacts(catalogue.facts, definition, shared),
+    definition,
+    (i) => checks[i] === true && sharing.facts?.[i]?.subject == null,
+  )
   const known = (path: string) => !subject || factAt(listing, definition.subject, path) !== undefined
   const interval = (part: string, value: Interval) => {
     if (!parseInterval(value)) add(part, 'interval', { value })

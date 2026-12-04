@@ -30,7 +30,12 @@ export { default as FactCatalogue } from './vue/FactCatalogue.vue'
 export { default as DescribeBox } from './vue/DescribeBox.vue'
 
 export { useRuleEditor } from './vue/useRuleEditor.js'
-export type { RuleEditor as RuleEditorState, RuleEditorOptions, Said } from './vue/useRuleEditor.js'
+export type {
+  RuleEditor as RuleEditorState,
+  RuleEditorOptions,
+  Said,
+  FactScope,
+} from './vue/useRuleEditor.js'
 export { useCondition } from './vue/useCondition.js'
 export type { ConditionEditor, ConditionOptions } from './vue/useCondition.js'
 export { useRuleList } from './vue/useRuleList.js'

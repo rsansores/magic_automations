@@ -56,5 +56,22 @@ export default {
   "channels": [
     "email",
     "whatsapp"
+  ],
+  "shared": [
+    {
+      "subject": "customers",
+      "name": "spent_30d",
+      "formula": {
+        "aggregate": {
+          "function": "sum",
+          "list": "orders_by_customer",
+          "field": "total",
+          "window": "30d",
+          "time": "placed_at"
+        }
+      },
+      "description": "What the customer spent in the last 30 days.",
+      "rules": 2
+    }
   ]
 } satisfies Omit<Catalogue, 'facts'>
