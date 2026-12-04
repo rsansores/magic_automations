@@ -1925,6 +1925,188 @@ async fn a_restore_and_a_create_of_one_name_at_once_keep_it_one_rules(pool: PgPo
     assert_eq!(live[0].id, first.id);
 }
 
+// Renaming.
+
+/// Renames `rule` to `name` in a transaction of the application's.
+async fn rename(shop: &Shop, rule: engine::RuleId, name: &str) -> Result<engine::Rule, Error> {
+    let mut tx = shop.pool.begin().await.unwrap();
+    let renamed = shop.engine.rename_in(&mut tx, rule, name).await?;
+    tx.commit().await.unwrap();
+    Ok(renamed)
+}
+
+/// A rename changes the name alone: no version is saved, the rule stays
+/// active, and what waits of it still waits.
+#[sqlx::test]
+async fn a_rename_saves_no_version_and_cancels_nothing(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Block", block_after_approval()).await;
+    shop.engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "r", None)
+        .await
+        .unwrap();
+    shop.work().await;
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await.len(), 1);
+    assert_eq!(kinds(&shop, rule.id, JobState::Pending).await.len(), 1);
+
+    let renamed = rename(&shop, rule.id, "Block the late").await.unwrap();
+    assert_eq!(renamed.name, "Block the late");
+    assert_eq!(renamed.version, 1);
+    assert!(renamed.active);
+    assert_eq!(renamed.definition, rule.definition);
+    assert_eq!(shop.engine.rule(rule.id).await.unwrap(), renamed);
+    assert_eq!(shop.engine.versions(rule.id).await.unwrap().len(), 1);
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await.len(), 1);
+    assert_eq!(kinds(&shop, rule.id, JobState::Pending).await.len(), 1);
+    assert!(cancellations(&shop, rule.id).await.is_empty());
+    let live = shop.engine.rules("acme", RuleStatus::Live).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].name, "Block the late");
+
+    // Its old name is free; to its own name, it stays as it is.
+    shop.engine
+        .create("acme", "Block", overdue(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        rename(&shop, rule.id, "Block the late").await.unwrap(),
+        renamed
+    );
+}
+
+/// A rename is refused an empty name, a name another live rule of the
+/// owner has, and an archived rule; an archived rule's name, or another
+/// owner's, is free.
+#[sqlx::test]
+async fn a_rename_is_refused_a_taken_name_and_an_archived_rule(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    let other = active(&shop, "Paid", paid()).await;
+
+    assert!(matches!(
+        rename(&shop, rule.id, " ").await,
+        Err(Error::Invalid(invalid))
+            if invalid.part() == "name" && invalid.code() == engine::InvalidCode::Empty
+    ));
+    assert!(matches!(
+        rename(&shop, rule.id, "Paid").await,
+        Err(Error::NameTaken { owner, name }) if owner == "acme" && name == "Paid"
+    ));
+    let long = "x".repeat(engine::LONGEST_NAME + 1);
+    assert!(matches!(
+        rename(&shop, rule.id, &long).await,
+        Err(Error::Invalid(invalid)) if invalid.code() == engine::InvalidCode::TooLong
+    ));
+    assert!(matches!(
+        shop.engine.create("acme", &long, overdue(), None).await,
+        Err(Error::Invalid(invalid)) if invalid.part() == "name"
+    ));
+    let longest = "x".repeat(engine::LONGEST_NAME);
+    assert_eq!(
+        rename(&shop, rule.id, &longest).await.unwrap().name,
+        longest
+    );
+    assert!(matches!(
+        rename(&shop, engine::RuleId(999), "Gone").await,
+        Err(Error::UnknownRule(_))
+    ));
+    shop.engine
+        .create("globex", "Late", overdue(), None)
+        .await
+        .unwrap();
+    assert_eq!(rename(&shop, rule.id, "Late").await.unwrap().name, "Late");
+
+    archive(&shop, other.id).await.unwrap();
+    assert!(matches!(
+        rename(&shop, other.id, "Paid again").await,
+        Err(Error::Archived(id)) if id == other.id
+    ));
+    assert_eq!(rename(&shop, rule.id, "Paid").await.unwrap().name, "Paid");
+    assert_eq!(shop.engine.rule(other.id).await.unwrap().name, "Paid");
+}
+
+/// A rename and a create of one name at once: one waits for the other,
+/// and the second is refused, whichever comes first.
+#[sqlx::test]
+async fn a_rename_and_a_create_of_one_name_at_once_keep_it_one_rules(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+
+    // Renamed first.
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine
+        .rename_in(&mut tx, rule.id, "Late")
+        .await
+        .unwrap();
+    let creating = tokio::spawn({
+        let engine = shop.engine.clone();
+        async move { engine.create("acme", "Late", overdue(), None).await }
+    });
+    waiting(&shop.pool).await;
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        creating.await.unwrap(),
+        Err(Error::NameTaken { name, .. }) if name == "Late"
+    ));
+
+    // Created first.
+    let mut tx = shop.pool.begin().await.unwrap();
+    let shared = Vec::new();
+    let created = shop
+        .engine
+        .create_in(&mut tx, "acme", "Behind", overdue(), &shared, None)
+        .await
+        .unwrap();
+    let renaming = tokio::spawn({
+        let pool = shop.pool.clone();
+        let engine = shop.engine.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            engine.rename_in(&mut tx, rule.id, "Behind").await
+        }
+    });
+    waiting(&shop.pool).await;
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        renaming.await.unwrap(),
+        Err(Error::NameTaken { name, .. }) if name == "Behind"
+    ));
+    let mut names: Vec<String> = shop
+        .engine
+        .rules("acme", RuleStatus::Live)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Behind", "Late"]);
+    assert_eq!(shop.engine.rule(created).await.unwrap().name, "Behind");
+}
+
+/// A rename whose transaction's snapshot predates a create of the name —
+/// REPEATABLE READ — is refused as taken all the same, by the index.
+#[sqlx::test]
+async fn a_rename_from_an_older_snapshot_finds_its_name_taken(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    let mut tx = shop.pool.begin().await.unwrap();
+    sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT 1")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    shop.engine
+        .create("acme", "Late", overdue(), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        shop.engine.rename_in(&mut tx, rule.id, "Late").await,
+        Err(Error::NameTaken { name, .. }) if name == "Late"
+    ));
+    tx.rollback().await.unwrap();
+    assert_eq!(shop.engine.rule(rule.id).await.unwrap().name, "Overdue");
+}
+
 /// A document whose generation fails for a while as its rule is archived,
 /// or deactivated, is not retried, and what runs after one generated is
 /// cancelled: the log says why, and what failed.

@@ -589,11 +589,19 @@ created_by: string | null,
 created_at: string, };
 
 /**
- * Why a rule cannot be saved: the part of it, and what is wrong there.
- * Serialized for a front end as `{"part": …, "reason": …}`, which an
- * editor shows beside the part.
+ * Why a rule cannot be saved: the part of it, a code a front end words
+ * in its language, and what is wrong there, in English. Serialized for a
+ * front end as `{"part": …, "code": …, "reason": …}`, which an editor
+ * shows beside the part.
  */
-export type Invalid = { part: string, reason: string, };
+export type Invalid = { part: string, code: InvalidCode, reason: string, };
+
+/**
+ * What is wrong with a part of a rule, as a code that stays the same
+ * whatever the reason says: what a front end words in its language
+ * (`Invalid::code`).
+ */
+export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "two_variants" | "malformed" | "unknown_subject" | "unkeyed_subject" | "no_event" | "event_type" | "composite_key" | "pointer" | "schedule" | "time_zone" | "condition" | "unknown_fact" | "placeholder" | "untold_fact" | "empty" | "too_long" | "threshold" | "field_name" | "no_action" | "no_follow_up_action" | "no_approved_action" | "too_deep" | "too_many" | "variable_name" | "interval" | "most" | "quiet_hours" | "operation" | "too_many_facts" | "too_many_terms" | "fact_name" | "fact_name_taken" | "shared_name_taken" | "unknown_shared_fact" | "subject_changed" | "unknown_list" | "not_a_list" | "not_own_list" | "not_a_column" | "key_type" | "count_field" | "missing_field" | "unknown_field" | "field_type" | "window" | "missing_time" | "time_type" | "not_a_number" | "number" | "not_a_sweep" | "not_listed";
 
 /**
  * One entry of the log. Serialized for a front end, its moment in RFC

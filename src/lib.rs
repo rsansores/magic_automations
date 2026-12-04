@@ -88,6 +88,13 @@
 //!   backtests — is serialized whatever the features too.
 //! - `jetstream`: [`engine::jetstream`], the engine's trigger on events in
 //!   NATS JetStream.
+//! - `utoipa`: `utoipa::ToSchema` for what an application's HTTP API
+//!   takes and answers of the engine — [`engine::Definition`],
+//!   [`engine::Saving`], [`engine::Rule`], [`engine::Version`],
+//!   [`engine::Invalid`] and every type they hold — each schema named
+//!   `Automation…`, every text, number and list bounded as the engine
+//!   checks it; and `openapi::OperationInputs`, which says the input of
+//!   each operation an execute action runs.
 //!
 //! # Public dependencies
 //!
@@ -101,6 +108,9 @@
 //!   are held as `dyn`; an application implements them with it too.
 //! - [`async_nats`](https://docs.rs/async-nats) 0.50, with `jetstream`: the
 //!   JetStream context the listener reads through.
+//! - [`utoipa`](https://docs.rs/utoipa) 5, with `utoipa`: the schemas
+//!   ([`utoipa::ToSchema`](https://docs.rs/utoipa/5/utoipa/trait.ToSchema.html))
+//!   and the document an operation's inputs are laid over.
 //!
 //! A moment is a [`std::time::SystemTime`]. CEL is [cel](https://docs.rs/cel),
 //! inside the crate: no type of it is in the API.
@@ -118,6 +128,8 @@ mod keyed;
 mod lint;
 mod listing;
 mod model;
+#[cfg(feature = "utoipa")]
+pub mod openapi;
 mod options;
 mod path;
 mod query;

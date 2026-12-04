@@ -980,6 +980,14 @@ running and editing one — and restoring a live one with
 the owner (`Engine::lock_owner`), so a create or another restore of the
 same name waits for them.
 
+`Engine::rename_in` renames a rule in the application's transaction, and
+answers it renamed. The name is checked as a create checks it; another live
+rule of the owner's with that name is `Error::NameTaken`, and an archived
+rule is `Error::Archived`, restored first. A rename saves no version and
+cancels nothing: the rule stays active, and what waits of it still waits.
+It holds the owner too, so a create of the same name waits for it, or it
+for the create.
+
 A shared fact a rule names may be archived while the rule is: restoring
 the rule restores the archived shared facts it names, in the same
 transaction. `Engine::restore_in` answers the rule restored, and its
@@ -1074,8 +1082,11 @@ With `History::table_at`, rows are read as they were at each moment.
 ### A front end
 
 What a front end reads is serialized as JSON: `Rule`, `Version`,
-`LogEntry`, `Backtest`, `Drafted` and `Invalid` (`{"part", "reason"}`, the part as a
-path into the rule's JSON), each moment in RFC 3339 and each row's key as
+`LogEntry`, `Backtest`, `Drafted` and `Invalid` (`{"part", "code",
+"reason"}`: the part as a path into the rule's JSON, what is wrong there as
+an `InvalidCode` — `unknown_fact`, `too_long`, `no_action`… — that stays
+the same whatever the English `reason` says, for a front end to word in its
+language), each moment in RFC 3339 and each row's key as
 the JSON of its values; a `Definition` is read and written as it is
 stored, and `Definition::from_json` reads what an editor sends: a key no
 rule has, or anything else that does not read, is an `Invalid` at its part.
@@ -1084,6 +1095,80 @@ refusals name a part of it (`definition.condition`, `create[0].name`). `Facts::l
 it and its relations, for an editor's pickers.
 [`magic_automations_vue`](vue/README.md) is the editor over them, released
 with the crate at its version; its types are generated from these.
+
+A rule saved holds no text longer than 10 000 characters and no list —
+event types, the facts the AI is told, an operation's input — of more than
+64 items, besides the bounds of each part (16 calculated facts, 64 actions
+nested 4 deep): a refusal says `too_long` or `too_many` at the part.
+
+### An OpenAPI document
+
+With the `utoipa` feature, `Definition`, `Saving`, `Rule`, `Version`,
+`Invalid`, `RuleId`, `RuleStatus` and every type a rule holds implement
+`utoipa::ToSchema`, so an API that takes or answers one names it in its own
+types and its document holds them all. A rule's name is the application's
+field: `engine::LONGEST_NAME` is the longest a create or a rename takes.
+
+Every schema is named `Automation…` (`AutomationDefinition`,
+`AutomationAction`), so none takes the place of one of the application's,
+and is a contract a stranger can call from: every type and property
+described, and every text, number and list sent bounded as the engine
+checks it (the bounds above, a confidence from 0 to 1, a most per hour from
+1; an interval, a window, a schedule and a time of day as patterned text,
+to the engine's ranges). A trigger (`on`) and an action (`do`) are a
+`oneOf` of named alternatives with a discriminator mapping each tag to one;
+the actions that run after another are a `$ref` back to
+`AutomationAction`. A formula and a message's content, whose JSON is an
+object of one key, are objects of exactly one of their properties; an
+event's key the text `subject` or an object with a `body`.
+
+An operation's input is the operation's. Unsaid, it is any JSON within the
+bounds (`AutomationOperationInput`), an object of free keys among it; an
+application whose document is to hold no free-form object says each
+operation's input with `openapi::OperationInputs`, and an execute action is
+then one alternative per operation, told apart by `operation`. The engine
+fills each `{{…}}` of an input's texts with a fact of the row, and holds
+them to the bounds above: an input's schema takes a text with `{{…}}`
+wherever a value may come from a fact, and is no looser than those bounds.
+
+```rust
+# #[cfg(feature = "utoipa")]
+# mod example {
+use magic_automations::engine::{Invalid, Rule, Saving};
+use magic_automations::openapi::OperationInputs;
+use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
+use utoipa::{Modify, OpenApi};
+
+#[derive(utoipa::ToSchema, serde::Deserialize)]
+struct CreateRule {
+    /// The rule's name.
+    #[schema(max_length = 255)]
+    name: String,
+    /// The rule, and the shared facts it creates or changes.
+    saving: Saving,
+}
+
+#[derive(OpenApi)]
+#[openapi(components(schemas(CreateRule, Rule, Invalid)))]
+struct Api;
+
+fn document() -> utoipa::openapi::OpenApi {
+    let order = ObjectBuilder::new()
+        .schema_type(Type::String)
+        .max_length(Some(36))
+        .description(Some("The order, by its id."));
+    let hold = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .description(Some("Which order to hold."))
+        .property("order", order)
+        .required("order")
+        .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)));
+    let mut api = Api::openapi();
+    OperationInputs::new().operation("hold_order", hold).modify(&mut api);
+    api
+}
+# }
+```
 
 ## Security
 

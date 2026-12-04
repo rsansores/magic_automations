@@ -1,4 +1,4 @@
-use super::{Interval, Invalid};
+use super::{Interval, IntervalError, Invalid, InvalidCode};
 use crate::{Formula, KeyedValue};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -100,7 +100,7 @@ impl Definition {
     /// [`Invalid`], naming the part as a check names it — the key itself
     /// when there is no such key, the key missing when one is — and why.
     pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
-        crate::strict::read(json).map_err(|(part, reason)| Invalid::new(part, reason))
+        crate::strict::read(json).map_err(unreadable)
     }
 
     /// The rule, with one more calculated fact of its own.
@@ -144,6 +144,35 @@ impl Definition {
         self.time_zone = time_zone.into();
         self
     }
+}
+
+/// What does not read at `part`, and why, as an [`Invalid`]: its code
+/// read from what the reader said, which `each_code_of_what_does_not_read`
+/// holds to every one.
+fn unreadable((part, reason): (String, String)) -> Invalid {
+    // The text a reason quotes is the caller's: only what is said after it
+    // tells one reason from another.
+    let after = |tail: &str| reason.starts_with('`') && reason.ends_with(tail);
+    let code = if reason.starts_with("unknown field") {
+        InvalidCode::UnknownKey
+    } else if reason.starts_with("missing field") {
+        InvalidCode::MissingKey
+    } else if reason.starts_with("unknown variant") {
+        InvalidCode::UnknownVariant
+    } else if after(&IntervalError::tail()) {
+        InvalidCode::Interval
+    } else if after(&crate::WindowError::tail()) {
+        InvalidCode::Window
+    } else if after(&ScheduleError::tail()) {
+        InvalidCode::Schedule
+    } else if after(&TimeOfDayError::tail()) {
+        InvalidCode::QuietHours
+    } else if after(crate::strict::BESIDE) {
+        InvalidCode::TwoVariants
+    } else {
+        InvalidCode::Malformed
+    };
+    Invalid::new(code, part, reason)
 }
 
 /// A calculated fact of a rule: a name on the rule's subject, the value of
@@ -364,7 +393,7 @@ impl Saving {
     ///
     /// [`Invalid`], naming the part and why.
     pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
-        crate::strict::read(json).map_err(|(part, reason)| Invalid::new(part, reason))
+        crate::strict::read(json).map_err(unreadable)
     }
 }
 
@@ -429,6 +458,14 @@ pub enum Schedule {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{0}` is no schedule: write `every <interval>` (`every 15m`, one minute at least) or `daily` and times of day (`daily 09:00 18:30`)")]
 pub struct ScheduleError(String);
+
+impl ScheduleError {
+    /// What it says after the text it quotes: what tells it from another
+    /// error, whatever the text.
+    pub(crate) fn tail() -> String {
+        Self(String::new()).to_string().split_off(2)
+    }
+}
 
 impl FromStr for Schedule {
     type Err = ScheduleError;
@@ -516,6 +553,14 @@ pub struct TimeOfDay(u16);
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{0}` is no time of day: write hours and minutes, `09:00` to `23:59`")]
 pub struct TimeOfDayError(String);
+
+impl TimeOfDayError {
+    /// What it says after the text it quotes: what tells it from another
+    /// error, whatever the text.
+    pub(crate) fn tail() -> String {
+        Self(String::new()).to_string().split_off(2)
+    }
+}
 
 impl TimeOfDay {
     /// `hour:minute`, if it is a time of day.
@@ -1222,6 +1267,73 @@ mod tests {
             };
             assert_eq!(refused.part(), expected, "{refused}");
             assert!(refused.reason().starts_with(reason), "{refused}");
+        }
+    }
+
+    #[test]
+    fn each_code_of_what_does_not_read() {
+        let (rule, _) = every_shape();
+        let cases: [(&str, serde_json::Value, InvalidCode); 14] = [
+            ("/colour", "red".into(), InvalidCode::UnknownKey),
+            (
+                "/trigger",
+                serde_json::json!({"types": ["a"]}),
+                InvalidCode::MissingKey,
+            ),
+            ("/actions/2/do", "shout".into(), InvalidCode::UnknownVariant),
+            (
+                "/actions/2/content",
+                serde_json::json!({"text": {"text": "x"}, "template": {"name": "x"}}),
+                InvalidCode::TwoVariants,
+            ),
+            ("/ask/threshold", "high".into(), InvalidCode::Malformed),
+            ("/guards/cooldown", "0s".into(), InvalidCode::Interval),
+            (
+                "/facts/0/formula/divide/0/aggregate/window",
+                "30x".into(),
+                InvalidCode::Window,
+            ),
+            (
+                "/trigger",
+                serde_json::json!({"on": "sweep", "schedule": "every 30s"}),
+                InvalidCode::Schedule,
+            ),
+            (
+                "/guards/quiet_hours/from",
+                "24:00".into(),
+                InvalidCode::QuietHours,
+            ),
+            ("/actions/0/after", "soon".into(), InvalidCode::Interval),
+            // What the caller wrote says nothing of what is wrong.
+            (
+                "/ask/threshold",
+                "x` is no interval".into(),
+                InvalidCode::Malformed,
+            ),
+            (
+                "/guards/cooldown",
+                "1x` is beside `y`: it is one of them, not both".into(),
+                InvalidCode::Interval,
+            ),
+            (
+                "/facts/0/formula/divide/0/aggregate/window",
+                "x` is no schedule: write".into(),
+                InvalidCode::Window,
+            ),
+            (
+                "/actions/0/do",
+                "x` is no interval".into(),
+                InvalidCode::UnknownVariant,
+            ),
+        ];
+        for (at, value, code) in cases {
+            let mut typo = rule.clone();
+            match typo.pointer_mut(at) {
+                Some(place) => *place = value,
+                None => typo["colour"] = value,
+            }
+            let refused = Definition::from_json(typo).unwrap_err();
+            assert_eq!(refused.code(), code, "{at}: {refused}");
         }
     }
 

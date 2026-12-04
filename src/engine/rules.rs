@@ -1,11 +1,11 @@
 //! Rules and their versions, as data: saving a rule checks it, editing one
 //! saves a version, and the switches that start and stop it.
 
-use super::check;
+use super::check::{self, LONGEST_NAME};
 use super::jobs::{self, Cancel};
 use super::{
-    time, CancelCause, Definition, Engine, Error, Invalid, OwnerFact, Rule, RuleId, RuleStatus,
-    SharedFact, Trigger, Version,
+    time, CancelCause, Definition, Engine, Error, Invalid, InvalidCode, OwnerFact, Rule, RuleId,
+    RuleStatus, SharedFact, Trigger, Version,
 };
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
@@ -96,7 +96,7 @@ impl Engine {
             self.0.executor.as_deref(),
         )?;
         let (zone, offset) = crate::query::time_zone(&definition.time_zone)
-            .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
+            .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
         if !offset {
             let known: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1) \
@@ -107,6 +107,7 @@ impl Engine {
             .await?;
             if !known {
                 return Err(Invalid::new(
+                    InvalidCode::TimeZone,
                     "time_zone",
                     format!("the database knows no time zone `{zone}`"),
                 )
@@ -124,7 +125,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
+    /// [`Error::Invalid`] for a rule that does not check or a name that is
+    /// empty or longer than [`LONGEST_NAME`], [`Error::NameTaken`]
     /// for a name a live rule of the owner has, [`Error::Failure`] when the
     /// shared facts or the owner's cannot be read.
     pub async fn create(
@@ -177,7 +179,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
+    /// [`Error::Invalid`] for a rule that does not check or a name that is
+    /// empty or longer than [`LONGEST_NAME`], [`Error::NameTaken`]
     /// for a name a live rule of the owner has, [`Error::Failure`] when the
     /// owner's facts cannot be read.
     pub async fn create_in(
@@ -189,9 +192,7 @@ impl Engine {
         shared: &[SharedFact],
         by: Option<&str>,
     ) -> Result<RuleId, Error> {
-        if name.trim().is_empty() {
-            return Err(Invalid::new("name", "a rule has a name").into());
-        }
+        named(name)?;
         let now = clamped(self.now());
         self.lock_owner(&mut *conn, owner).await?;
         let owned = self.owner_facts(&mut *conn, owner).await?;
@@ -332,7 +333,8 @@ impl Engine {
     /// Holds `owner` for the transaction `conn` is in, until it ends: every
     /// save of the owner's rules ([`Engine::create_in`],
     /// [`Engine::edit_in`], [`Engine::rename_shared_in`],
-    /// [`Engine::archive_in`], [`Engine::restore_in`], and
+    /// [`Engine::archive_in`], [`Engine::restore_in`],
+    /// [`Engine::rename_in`], and
     /// [`Engine::create`] and [`Engine::edit`] in theirs) holds it first,
     /// so one waits for another. An application takes it before it reads
     /// its owner's shared facts to save a rule, and before it changes or
@@ -397,10 +399,13 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<Vec<RuleId>, Error> {
         self.lock_owner(&mut *conn, owner).await?;
-        let at = shared
-            .iter()
-            .position(|s| s.name == from)
-            .ok_or_else(|| Invalid::new("name", format!("no shared fact is named `{from}`")))?;
+        let at = shared.iter().position(|s| s.name == from).ok_or_else(|| {
+            Invalid::new(
+                InvalidCode::UnknownSharedFact,
+                "name",
+                format!("no shared fact is named `{from}`"),
+            )
+        })?;
         let mut after = shared.to_vec();
         let mut fact = after.remove(at);
         fact.name = to.to_owned();
@@ -438,6 +443,7 @@ impl Engine {
             }
             if let Some(i) = own {
                 return Err(blocked(Invalid::new(
+                    InvalidCode::FactNameTaken,
                     format!("facts[{i}].name"),
                     format!("a fact of the rule's own is named `{to}`"),
                 )));
@@ -611,38 +617,59 @@ impl Engine {
         if !current.is_archived() {
             return Err(Error::NotArchived(rule));
         }
-        let taken: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM magic_automations.rules \
-                 WHERE owner = $1 AND name = $2 AND archived_at IS NULL)",
+        claim(
+            &mut *conn,
+            &current.owner,
+            &current.name,
+            sqlx::query(
+                "UPDATE magic_automations.rules SET archived_at = NULL, archived_by = NULL \
+                 WHERE id = $1",
+            )
+            .bind(rule.0),
         )
-        .bind(&current.owner)
-        .bind(&current.name)
-        .fetch_one(&mut *conn)
         .await?;
-        if taken {
-            return Err(Error::NameTaken {
-                owner: current.owner,
-                name: current.name,
-            });
+        self.rule_in(conn, rule).await
+    }
+
+    /// Renames the rule `name` in the transaction `conn` is in — the
+    /// application's, which records that it did in the same one. The name
+    /// is checked as [`Engine::create_in`] checks one. Its version, its
+    /// switches and its jobs are as they were: a rename saves no version and
+    /// cancels nothing. Holds the owner ([`Engine::lock_owner`]). Answers
+    /// the rule, renamed. Nothing is committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an empty name, or one longer than
+    /// [`LONGEST_NAME`]; [`Error::UnknownRule`];
+    /// [`Error::Archived`] for an archived rule, which is restored first;
+    /// [`Error::NameTaken`] when another live rule of the owner has the
+    /// name — found by the unique index, as when the transaction's snapshot
+    /// predates the other rule (REPEATABLE READ), it leaves the transaction
+    /// aborted, to be rolled back.
+    pub async fn rename_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+        name: &str,
+    ) -> Result<Rule, Error> {
+        named(name)?;
+        let current = self.held(&mut *conn, rule).await?;
+        if current.is_archived() {
+            return Err(Error::Archived(rule));
         }
-        // The index decides when the transaction's snapshot predates a
-        // create of the name, as under REPEATABLE READ.
-        let restored = sqlx::query(
-            "UPDATE magic_automations.rules SET archived_at = NULL, archived_by = NULL \
-             WHERE id = $1",
+        if current.name == name {
+            return Ok(current);
+        }
+        claim(
+            &mut *conn,
+            &current.owner,
+            name,
+            sqlx::query("UPDATE magic_automations.rules SET name = $2 WHERE id = $1")
+                .bind(rule.0)
+                .bind(name),
         )
-        .bind(rule.0)
-        .execute(&mut *conn)
-        .await;
-        match restored {
-            Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => {
-                return Err(Error::NameTaken {
-                    owner: current.owner,
-                    name: current.name,
-                });
-            }
-            other => other?,
-        };
+        .await?;
         self.rule_in(conn, rule).await
     }
 
@@ -805,6 +832,56 @@ impl Engine {
         .fetch_all(self.pool())
         .await?;
         Ok(rows.into_iter().map(rule_of).collect())
+    }
+}
+
+/// Refuses a rule's name that is empty, or longer than the longest.
+fn named(name: &str) -> Result<(), Invalid> {
+    if name.trim().is_empty() {
+        return Err(Invalid::new(
+            InvalidCode::Empty,
+            "name",
+            "a rule has a name",
+        ));
+    }
+    if name.chars().count() > LONGEST_NAME {
+        return Err(Invalid::new(
+            InvalidCode::TooLong,
+            "name",
+            format!("a rule's name is {LONGEST_NAME} characters at most"),
+        ));
+    }
+    Ok(())
+}
+
+/// Gives `owner`'s live rule that `update` changes the name `name`: refused
+/// when another live rule of the owner has it — by the unique index too,
+/// when the transaction's snapshot predates that rule, as under REPEATABLE
+/// READ, which leaves the transaction aborted.
+async fn claim(
+    conn: &mut PgConnection,
+    owner: &str,
+    name: &str,
+    update: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+) -> Result<(), Error> {
+    let taken = || Error::NameTaken {
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+    };
+    let other: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM magic_automations.rules \
+             WHERE owner = $1 AND name = $2 AND archived_at IS NULL)",
+    )
+    .bind(owner)
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await?;
+    if other {
+        return Err(taken());
+    }
+    match update.execute(conn).await {
+        Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => Err(taken()),
+        other => other.map(drop).map_err(Into::into),
     }
 }
 

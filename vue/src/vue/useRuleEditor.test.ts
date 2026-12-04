@@ -288,9 +288,28 @@ describe('useRuleEditor', () => {
     scope.stop()
   })
 
+  it('words the server’s refusal by its code in the host’s language, its reason otherwise', async () => {
+    const invalid = ref<Invalid | null>({ part: 'condition', code: 'time_zone', reason: 'no zone `Mars`' })
+    const scope = effectScope()
+    const e = scope.run(() =>
+      useRuleEditor({
+        definition: ref(rules[0]!.definition as Definition),
+        catalogue,
+        invalid,
+        locale: 'es',
+        messages: { es: { 'refusal.time_zone': 'Zona horaria desconocida: {reason}' } },
+      }),
+    )!
+    expect(e.problemAt('condition')).toBe('Zona horaria desconocida: no zone `Mars`')
+    invalid.value = { part: 'condition', code: 'condition', reason: '1:1: no' }
+    await nextTick()
+    expect(e.problemAt('condition')).toBe('1:1: no')
+    scope.stop()
+  })
+
   it('shows the server’s refusal beside the part it names', async () => {
     const { e, scope, invalid } = editor()
-    invalid.value = { part: 'actions[1].then[0].body', reason: 'no' }
+    invalid.value = { part: 'actions[1].then[0].body', code: 'condition', reason: 'no' }
     await nextTick()
     expect(e.problemAt('actions[1].then[0].body')).toBe('no')
     expect(e.problemsIn([1, 0])).toEqual([{ part: 'actions[1].then[0].body', message: 'no' }])
@@ -389,11 +408,15 @@ describe('useRuleEditor', () => {
       ...(rules[2]!.definition as Definition),
       facts: [{ name: 'n', formula: { aggregate: { function: 'count', list: 'orders_by_customer' } } }],
     }
-    const invalid = ref<Invalid | null>({ part: 'facts[0].formula.aggregate.list', reason: 'refused' })
+    const invalid = ref<Invalid | null>({
+      part: 'facts[0].formula.aggregate.list',
+      code: 'condition',
+      reason: 'refused',
+    })
     const { e, scope } = editor(ref(rule), invalid)
     expect(e.problemAt('facts[0].formula.aggregate.list')).toBe('refused')
     expect(e.problemsInFact(0)).toEqual([])
-    invalid.value = { part: 'facts[0].formula.divide[0]', reason: 'elsewhere' }
+    invalid.value = { part: 'facts[0].formula.divide[0]', code: 'condition', reason: 'elsewhere' }
     expect(e.problemsInFact(0)).toEqual([{ part: 'facts[0].formula.divide[0]', message: 'elsewhere' }])
     expect(e.problemsByStep.value.only_if).toBe(1)
     scope.stop()
@@ -609,7 +632,7 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     e.setWindow(1, [], null)
     e.filter(1, []).setText('vip == true')
     expect(e.saving.value.update?.map((f) => f.name)).toEqual(['customers_count'])
-    invalid.value = { part: 'update[0].formula.aggregate.filter', reason: 'no' }
+    invalid.value = { part: 'update[0].formula.aggregate.filter', code: 'condition', reason: 'no' }
     expect(e.problemAt('facts[1].formula.aggregate.filter')).toBe('no')
     catalogueRef.value = { ...sharedCatalogue, shared: [...sharedFacts.shared] }
     await nextTick()
@@ -635,9 +658,9 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     e.addFact()
     e.renameFact(0, 'orders_ever')
     e.setShared(0, true)
-    invalid.value = { part: 'create[0].formula.aggregate.list', reason: 'no list' }
+    invalid.value = { part: 'create[0].formula.aggregate.list', code: 'condition', reason: 'no list' }
     expect(e.problemAt('facts[0].formula.aggregate.list')).toBe('no list')
-    invalid.value = { part: 'definition.condition', reason: 'no fact' }
+    invalid.value = { part: 'definition.condition', code: 'condition', reason: 'no fact' }
     expect(e.problemAt('condition')).toBe('no fact')
     // Saved, the catalogue has it: it is the owner's, and leaves the rule.
     catalogueRef.value = {

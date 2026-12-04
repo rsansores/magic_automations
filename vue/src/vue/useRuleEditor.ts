@@ -893,10 +893,18 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const within = /^\.(subject|description)$/.test(rest ?? '') ? '' : rest
     return `facts[${index}]${within}`
   }
+  /** The server's refusal, said: the message `refusal.<code>` of the
+   * host's (`reason` and `part` what it says), else the crate's reason, in
+   * English. */
+  const refusal = ({ code, part, reason }: Invalid): string => {
+    const key = `refusal.${code}`
+    const message = t(key, { reason, part })
+    return message === key ? reason : message
+  }
   /** Every problem, said: the server's refusal first, then what the AI's
    * draft left missing. */
   const said = computed<Said[]>(() => [
-    ...(invalid.value ? [{ part: editedPart(invalid.value.part), message: invalid.value.reason }] : []),
+    ...(invalid.value ? [{ part: editedPart(invalid.value.part), message: refusal(invalid.value) }] : []),
     ...gaps.value.map((g) => ({ part: g.part, message: t(`describe.${g.kind}`, { detail: g.detail }) })),
     ...problems.value.map((p) => ({ part: p.part, message: t(`problem.${p.code}`, p.params) })),
   ])

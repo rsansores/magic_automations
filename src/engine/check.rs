@@ -7,7 +7,7 @@ use super::{
     SharedFact, Trigger,
 };
 use crate::catalog::is_name;
-use crate::{Facts, Formula};
+use crate::{Cause, DefinitionError, ExpressionError, Facts, Formula};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -16,6 +16,9 @@ pub(crate) const MOST_ACTIONS: usize = 64;
 
 /// The most actions deep a rule nests what runs after another.
 pub(crate) const DEEPEST: usize = 4;
+
+/// The longest name a rule has, in characters.
+pub const LONGEST_NAME: usize = 255;
 
 /// The longest text a rule holds, in characters.
 pub(crate) const LONGEST_TEXT: usize = 10_000;
@@ -26,20 +29,216 @@ pub(crate) const MOST_FACTS: usize = 16;
 /// The most aggregations and numbers one calculated fact's formula has.
 pub(crate) const MOST_TERMS: usize = 16;
 
-/// Why a rule cannot be saved: the part of it, and what is wrong there.
-/// Serialized for a front end as `{"part": …, "reason": …}`, which an
-/// editor shows beside the part.
+/// The most items of any list a rule holds: event types, the facts an AI
+/// is told, the fields it extracts, a template's variables, the actions
+/// that run after another, and the lists and objects of an operation's
+/// input.
+pub(crate) const MOST_LISTED: usize = 64;
+
+/// Why a rule cannot be saved: the part of it, a code a front end words
+/// in its language, and what is wrong there, in English. Serialized for a
+/// front end as `{"part": …, "code": …, "reason": …}`, which an editor
+/// shows beside the part.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Invalid {
     part: String,
+    code: InvalidCode,
     reason: String,
 }
 
+/// What is wrong with a part of a rule, as a code that stays the same
+/// whatever the reason says: what a front end words in its language
+/// ([`Invalid::code`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum InvalidCode {
+    /// The JSON has a key no part of a rule has there.
+    UnknownKey,
+    /// The JSON lacks a key the part needs.
+    MissingKey,
+    /// A tag (`on`, `do`) or a variant key names no kind there is.
+    UnknownVariant,
+    /// Two variants are given where one is: `{"number": …, "aggregate": …}`.
+    TwoVariants,
+    /// A value of the wrong type, or text that does not read as what it
+    /// is: an interval, a window, a schedule, a time of day.
+    Malformed,
+    /// No subject is so named.
+    UnknownSubject,
+    /// The subject has no primary key the role can read.
+    UnkeyedSubject,
+    /// An event rule listens to no event type.
+    NoEvent,
+    /// An event type is not printable ASCII without spaces, of 255 bytes
+    /// at most.
+    EventType,
+    /// An event names rows by one value, and the subject's primary key has
+    /// several columns.
+    CompositeKey,
+    /// An event's key is no JSON pointer.
+    Pointer,
+    /// A sweep's schedule is no schedule.
+    Schedule,
+    /// The time zone is none the database knows.
+    TimeZone,
+    /// A condition, a recheck or an aggregation's filter does not check.
+    Condition,
+    /// A fact path names no fact of its subject.
+    UnknownFact,
+    /// A `{{…}}` of a text has no value where it is.
+    Placeholder,
+    /// A fact a question quotes is not among those the AI is told.
+    UntoldFact,
+    /// A text is empty.
+    Empty,
+    /// A text is longer than the longest.
+    TooLong,
+    /// A confidence is not from 0 to 1.
+    Threshold,
+    /// A field the AI extracts is no name, or one named twice.
+    FieldName,
+    /// The rule has no action.
+    NoAction,
+    /// A follow-up has nothing to run.
+    NoFollowUpAction,
+    /// An approval has nothing to approve.
+    NoApprovedAction,
+    /// Actions nest deeper than the deepest.
+    TooDeep,
+    /// More actions, or more items of a list, than the most.
+    TooMany,
+    /// A template's variable has no name, or another's.
+    VariableName,
+    /// An interval is not from 1 second to 10 years.
+    Interval,
+    /// A most per hour or per run is 0.
+    Most,
+    /// Quiet hours end when they start.
+    QuietHours,
+    /// The application's executor refuses the operation or its input.
+    Operation,
+    /// More calculated facts than the most.
+    TooManyFacts,
+    /// A formula of more aggregations and numbers than the most.
+    TooManyTerms,
+    /// A calculated fact's name is no name.
+    FactName,
+    /// A field, a relation or another fact of the subject has the name.
+    FactNameTaken,
+    /// A shared fact has the name.
+    SharedNameTaken,
+    /// No shared fact is so named.
+    UnknownSharedFact,
+    /// A shared fact is changed to a fact of another subject.
+    SubjectChanged,
+    /// An aggregation's list is no path of relations from the subject.
+    UnknownList,
+    /// An aggregation's list reaches one row at most.
+    NotAList,
+    /// A keyed value's list is not a row's own list of values.
+    NotOwnList,
+    /// A keyed value's key or value column is no column of its list.
+    NotAColumn,
+    /// A keyed value's key is no value of its key column's type.
+    KeyType,
+    /// A count has a field: it counts rows.
+    CountField,
+    /// The aggregation needs a field, and has none.
+    MissingField,
+    /// The field, or the time, is no field of a row of the list.
+    UnknownField,
+    /// The function does not take values of the field's type.
+    FieldType,
+    /// A window is not one there can be.
+    Window,
+    /// A window, or `last`, has no time to go by.
+    MissingTime,
+    /// The time is no timestamp or date field.
+    TimeType,
+    /// Arithmetic over a value that is no number.
+    NotANumber,
+    /// A number is not finite.
+    Number,
+    /// Only a sweep rule is swept.
+    NotASweep,
+    /// A drafted rule names what the application does not list: an event,
+    /// an operation, an audience, a document, a template, a channel.
+    NotListed,
+}
+
+impl InvalidCode {
+    /// Every code.
+    #[cfg(any(test, feature = "utoipa"))]
+    pub(crate) const ALL: [InvalidCode; 54] = [
+        InvalidCode::UnknownKey,
+        InvalidCode::MissingKey,
+        InvalidCode::UnknownVariant,
+        InvalidCode::TwoVariants,
+        InvalidCode::Malformed,
+        InvalidCode::UnknownSubject,
+        InvalidCode::UnkeyedSubject,
+        InvalidCode::NoEvent,
+        InvalidCode::EventType,
+        InvalidCode::CompositeKey,
+        InvalidCode::Pointer,
+        InvalidCode::Schedule,
+        InvalidCode::TimeZone,
+        InvalidCode::Condition,
+        InvalidCode::UnknownFact,
+        InvalidCode::Placeholder,
+        InvalidCode::UntoldFact,
+        InvalidCode::Empty,
+        InvalidCode::TooLong,
+        InvalidCode::Threshold,
+        InvalidCode::FieldName,
+        InvalidCode::NoAction,
+        InvalidCode::NoFollowUpAction,
+        InvalidCode::NoApprovedAction,
+        InvalidCode::TooDeep,
+        InvalidCode::TooMany,
+        InvalidCode::VariableName,
+        InvalidCode::Interval,
+        InvalidCode::Most,
+        InvalidCode::QuietHours,
+        InvalidCode::Operation,
+        InvalidCode::TooManyFacts,
+        InvalidCode::TooManyTerms,
+        InvalidCode::FactName,
+        InvalidCode::FactNameTaken,
+        InvalidCode::SharedNameTaken,
+        InvalidCode::UnknownSharedFact,
+        InvalidCode::SubjectChanged,
+        InvalidCode::UnknownList,
+        InvalidCode::NotAList,
+        InvalidCode::NotOwnList,
+        InvalidCode::NotAColumn,
+        InvalidCode::KeyType,
+        InvalidCode::CountField,
+        InvalidCode::MissingField,
+        InvalidCode::UnknownField,
+        InvalidCode::FieldType,
+        InvalidCode::Window,
+        InvalidCode::MissingTime,
+        InvalidCode::TimeType,
+        InvalidCode::NotANumber,
+        InvalidCode::Number,
+        InvalidCode::NotASweep,
+        InvalidCode::NotListed,
+    ];
+}
+
 impl Invalid {
-    pub(crate) fn new(part: impl Into<String>, reason: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        code: InvalidCode,
+        part: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
         Invalid {
             part: part.into(),
+            code,
             reason: reason.into(),
         }
     }
@@ -50,7 +249,13 @@ impl Invalid {
         &self.part
     }
 
-    /// What is wrong.
+    /// What is wrong, as a code: the same whatever the reason says, for a
+    /// front end to word in its language.
+    pub fn code(&self) -> InvalidCode {
+        self.code
+    }
+
+    /// What is wrong, in English.
     pub fn reason(&self) -> &str {
         &self.reason
     }
@@ -155,6 +360,7 @@ pub(crate) fn problems(
 fn bounded(formula: &Formula) -> Result<(), Invalid> {
     if formula.terms() > MOST_TERMS {
         return Err(Invalid::new(
+            InvalidCode::TooManyTerms,
             "",
             format!("a formula has {MOST_TERMS} aggregations and numbers at most"),
         ));
@@ -167,6 +373,7 @@ fn bounded(formula: &Formula) -> Result<(), Invalid> {
     });
     if long {
         return Err(Invalid::new(
+            InvalidCode::TooLong,
             "",
             format!("it holds a text longer than {LONGEST_TEXT} characters"),
         ));
@@ -259,6 +466,7 @@ fn own_facts<'a>(
     let mut problems = Vec::new();
     if definition.facts.len() > MOST_FACTS {
         problems.push(Invalid::new(
+            InvalidCode::TooManyFacts,
             "facts",
             format!("a rule has {MOST_FACTS} calculated facts at most"),
         ));
@@ -272,14 +480,15 @@ fn own_facts<'a>(
         if let Mode::Save(previous) = mode {
             let kept = previous.is_some_and(|p| p.facts.iter().any(|f| f.name == fact.name));
             let taken = if shared.iter().any(|s| s.name == fact.name) {
-                Some("a shared fact")
+                Some((InvalidCode::SharedNameTaken, "a shared fact"))
             } else if facts.owns(&definition.subject, &fact.name) {
-                Some("a fact of the owner's")
+                Some((InvalidCode::FactNameTaken, "a fact of the owner's"))
             } else {
                 None
             };
-            if let Some(taken) = taken.filter(|_| !kept) {
+            if let Some((code, taken)) = taken.filter(|_| !kept) {
                 problems.push(Invalid::new(
+                    code,
                     format!("{part}.name"),
                     format!(
                         "{taken} is named `{}` already: a fact of the rule's own has another name",
@@ -290,7 +499,7 @@ fn own_facts<'a>(
         }
         if let Err(placed) = own.define_at(&definition.subject, &fact.name, fact.formula.clone()) {
             let (at, error) = *placed;
-            problems.push(Invalid::new(format!("{part}{at}"), error.to_string()));
+            problems.push(defined(&format!("{part}{at}"), &error));
         }
     }
     (Cow::Owned(own), problems)
@@ -309,12 +518,14 @@ pub(crate) fn shared_fact(
 ) -> Result<(), Invalid> {
     if facts.catalog().subject(&fact.subject).is_none() {
         return Err(Invalid::new(
+            InvalidCode::UnknownSubject,
             "subject",
             format!("no subject is named `{}`", fact.subject),
         ));
     }
     if is_name(&fact.name) && others.iter().any(|o| o.name == fact.name) {
         return Err(Invalid::new(
+            InvalidCode::SharedNameTaken,
             "name",
             format!("a shared fact is named `{}` already", fact.name),
         ));
@@ -329,7 +540,7 @@ pub(crate) fn shared_fact(
         .define_at(&fact.subject, &fact.name, fact.formula.clone())
         .map_err(|placed| {
             let (at, error) = *placed;
-            Invalid::new(at.trim_start_matches('.'), error.to_string())
+            defined(at.trim_start_matches('.'), &error)
         })?;
     described(fact.description.as_deref())
 }
@@ -338,6 +549,7 @@ pub(crate) fn shared_fact(
 fn described(description: Option<&str>) -> Result<(), Invalid> {
     match description {
         Some(d) if d.chars().count() > LONGEST_TEXT => Err(Invalid::new(
+            InvalidCode::TooLong,
             "description",
             format!("it is longer than {LONGEST_TEXT} characters"),
         )),
@@ -359,20 +571,22 @@ pub(crate) fn owner_fact(
 ) -> Result<(), Invalid> {
     if facts.catalog().subject(&fact.subject).is_none() {
         return Err(Invalid::new(
+            InvalidCode::UnknownSubject,
             "subject",
             format!("no subject is named `{}`", fact.subject),
         ));
     }
     let same = |subject: &str, name: &str| subject == fact.subject && name == fact.name;
     let taken = if others.iter().any(|o| same(&o.subject, &o.name)) {
-        Some("another fact of the owner's")
+        Some((InvalidCode::FactNameTaken, "another fact of the owner's"))
     } else if shared.iter().any(|s| same(&s.subject, &s.name)) {
-        Some("a shared fact")
+        Some((InvalidCode::SharedNameTaken, "a shared fact"))
     } else {
         None
     };
-    if let Some(taken) = taken {
+    if let Some((code, taken)) = taken {
         return Err(Invalid::new(
+            code,
             "name",
             format!("{taken} is named `{}` already", fact.name),
         ));
@@ -383,7 +597,7 @@ pub(crate) fn owner_fact(
         .define_keyed_at(&fact.subject, &fact.name, fact.value.clone(), true)
         .map_err(|placed| {
             let (at, error) = *placed;
-            Invalid::new(at.trim_start_matches('.'), error.to_string())
+            defined(at.trim_start_matches('.'), &error)
         })
 }
 
@@ -398,6 +612,15 @@ pub(crate) fn saving(
     previous: Option<&Definition>,
     executor: Option<&dyn ActionExecutor>,
 ) -> Result<Vec<SharedFact>, Invalid> {
+    for (part, list) in [("create", &saving.create), ("update", &saving.update)] {
+        if list.len() > MOST_LISTED {
+            return Err(Invalid::new(
+                InvalidCode::TooMany,
+                part,
+                format!("a list has {MOST_LISTED} items at most"),
+            ));
+        }
+    }
     let mut after = shared.to_vec();
     for (i, fact) in saving.create.iter().enumerate() {
         shared_fact(facts, fact, &after, false).map_err(|e| e.within(&format!("create[{i}]")))?;
@@ -409,12 +632,14 @@ pub(crate) fn saving(
             .position(|s| s.name == fact.name)
             .ok_or_else(|| {
                 Invalid::new(
+                    InvalidCode::UnknownSharedFact,
                     format!("update[{i}].name"),
                     format!("no shared fact is named `{}`", fact.name),
                 )
             })?;
         if after[at].subject != fact.subject {
             return Err(Invalid::new(
+                InvalidCode::SubjectChanged,
                 format!("update[{i}].subject"),
                 format!(
                     "`{}` is a fact of `{}`: a shared fact keeps its subject",
@@ -460,7 +685,11 @@ fn examine<'a>(
             return (
                 Reads::default(),
                 Cow::Borrowed(facts),
-                vec![Invalid::new("subject", unknown)],
+                vec![Invalid::new(
+                    InvalidCode::UnknownSubject,
+                    "subject",
+                    unknown,
+                )],
             );
         }
     };
@@ -472,7 +701,11 @@ fn examine<'a>(
         return (
             Reads::default(),
             Cow::Borrowed(facts),
-            vec![Invalid::new("subject", unkeyed)],
+            vec![Invalid::new(
+                InvalidCode::UnkeyedSubject,
+                "subject",
+                unkeyed,
+            )],
         );
     };
     let key = key.len();
@@ -488,7 +721,7 @@ fn examine<'a>(
     checker.report(
         crate::query::time_zone(&definition.time_zone)
             .map(drop)
-            .map_err(|e| Invalid::new("time_zone", e.to_string())),
+            .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string())),
     );
     checker.report(trigger(&definition.trigger, key));
     checker.problems.append(&mut found);
@@ -498,7 +731,7 @@ fn examine<'a>(
                 .facts
                 .check(&definition.subject, condition)
                 .map(drop)
-                .map_err(|e| Invalid::new("condition", e.to_string())),
+                .map_err(|e| expression("condition", &e)),
         );
     }
     checker.report(guards(&definition.guards));
@@ -508,17 +741,19 @@ fn examine<'a>(
         checker.report(text("ask.question", &ask.question));
         if !(0.0..=1.0).contains(&ask.threshold) {
             checker.report(Err(Invalid::new(
+                InvalidCode::Threshold,
                 "ask.threshold",
                 "a confidence is from 0 to 1",
             )));
         }
         for (i, path) in ask.facts.iter().enumerate() {
-            let fact = checker.fact(&format!("ask.facts[{i}]"), path);
+            let fact = checker.fact(InvalidCode::UnknownFact, &format!("ask.facts[{i}]"), path);
             checker.report(fact);
         }
         for (i, name) in ask.fields.iter().enumerate() {
             if !is_name(name) || ask.fields[..i].contains(name) {
                 checker.report(Err(Invalid::new(
+                    InvalidCode::FieldName,
                     format!("ask.fields[{i}]"),
                     format!("`{name}` is no field name, or one named twice"),
                 )));
@@ -536,13 +771,79 @@ fn examine<'a>(
 
     if definition.actions.is_empty() {
         checker.report(Err(Invalid::new(
+            InvalidCode::NoAction,
             "actions",
             "a rule does something: it has an action",
         )));
     }
     checker.actions("actions", &definition.actions, &scope, 1);
-    let (reads, problems) = (checker.reads, checker.problems);
+    let (reads, mut problems) = (checker.reads, checker.problems);
+    if let Mode::Save(_) = mode {
+        // What is too big is said first, and in its place alone.
+        let mut big = match serde_json::to_value(definition) {
+            Ok(json) => oversized("", &json),
+            Err(e) => vec![Invalid::new(InvalidCode::Malformed, "", e.to_string())],
+        };
+        problems.retain(|p| !big.iter().any(|b| inside(&p.part, &b.part)));
+        big.append(&mut problems);
+        problems = big;
+    }
     (reads, own, problems)
+}
+
+/// Whether `part` is `whole` or a part of it.
+fn inside(part: &str, whole: &str) -> bool {
+    part.strip_prefix(whole)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// Every text of `json`, at `part`, longer than the longest, and every list
+/// or object of more items than the most: what a rule saved holds, the
+/// input of an operation included.
+fn oversized(part: &str, json: &serde_json::Value) -> Vec<Invalid> {
+    let at = |key: &str| {
+        if part.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{part}.{key}")
+        }
+    };
+    match json {
+        serde_json::Value::String(text) if text.chars().count() > LONGEST_TEXT => {
+            vec![Invalid::new(
+                InvalidCode::TooLong,
+                part,
+                format!("it is longer than {LONGEST_TEXT} characters"),
+            )]
+        }
+        serde_json::Value::Array(items) if items.len() > MOST_LISTED => vec![Invalid::new(
+            InvalidCode::TooMany,
+            part,
+            format!("a list has {MOST_LISTED} items at most"),
+        )],
+        serde_json::Value::Object(map) if map.len() > MOST_LISTED => vec![Invalid::new(
+            InvalidCode::TooMany,
+            part,
+            format!("an object has {MOST_LISTED} keys at most"),
+        )],
+        serde_json::Value::Object(map) if map.keys().any(|k| k.chars().count() > LONGEST_TEXT) => {
+            vec![Invalid::new(
+                InvalidCode::TooLong,
+                part,
+                format!("a key of it is longer than {LONGEST_TEXT} characters"),
+            )]
+        }
+        serde_json::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .flat_map(|(i, item)| oversized(&format!("{part}[{i}]"), item))
+            .collect(),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .flat_map(|(key, value)| oversized(&at(key), value))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
@@ -550,6 +851,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
         Trigger::Event { types, key } => {
             if types.is_empty() {
                 return Err(Invalid::new(
+                    InvalidCode::NoEvent,
                     "trigger.types",
                     "an event rule listens to a type",
                 ));
@@ -557,6 +859,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
             for (i, ty) in types.iter().enumerate() {
                 if ty.is_empty() || ty.len() > 255 || !ty.chars().all(|c| matches!(c, '!'..='~')) {
                     return Err(Invalid::new(
+                        InvalidCode::EventType,
                         format!("trigger.types[{i}]"),
                         "an event type is printable ASCII, without spaces, of 255 bytes at most",
                     ));
@@ -564,6 +867,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
             }
             if key_columns != 1 {
                 return Err(Invalid::new(
+                    InvalidCode::CompositeKey,
                     "trigger.key",
                     "an event names rows by one value, and the subject's primary key has \
                      several columns",
@@ -572,6 +876,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
             if let EventKey::Body(pointer) = key {
                 if !pointer.is_empty() && !pointer.starts_with('/') {
                     return Err(Invalid::new(
+                        InvalidCode::Pointer,
                         "trigger.key.body",
                         "a JSON pointer is empty or starts with `/`",
                     ));
@@ -581,6 +886,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
         Trigger::Sweep { schedule } => {
             if !schedule.is_valid() {
                 return Err(Invalid::new(
+                    InvalidCode::Schedule,
                     "trigger.schedule",
                     format!("`{schedule}` is no schedule"),
                 ));
@@ -594,6 +900,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
 fn guards(guards: &Guards) -> Result<(), Invalid> {
     if guards.cooldown.is_some_and(|c| !c.is_valid()) {
         return Err(Invalid::new(
+            InvalidCode::Interval,
             "guards.cooldown",
             "an interval is from 1 second to 10 years",
         ));
@@ -604,6 +911,7 @@ fn guards(guards: &Guards) -> Result<(), Invalid> {
     ] {
         if most == Some(0) {
             return Err(Invalid::new(
+                InvalidCode::Most,
                 part,
                 "a most is 1 or more: a rule that never fires is inactive",
             ));
@@ -611,6 +919,7 @@ fn guards(guards: &Guards) -> Result<(), Invalid> {
     }
     if guards.quiet_hours.is_some_and(|q| !q.is_valid()) {
         return Err(Invalid::new(
+            InvalidCode::QuietHours,
             "guards.quiet_hours",
             "quiet hours end at another time than they start",
         ));
@@ -623,6 +932,7 @@ fn interval(part: &str, interval: Interval) -> Result<(), Invalid> {
         Ok(())
     } else {
         Err(Invalid::new(
+            InvalidCode::Interval,
             part,
             "an interval is from 1 second to 10 years",
         ))
@@ -631,15 +941,56 @@ fn interval(part: &str, interval: Interval) -> Result<(), Invalid> {
 
 fn text(part: &str, text: &str) -> Result<(), Invalid> {
     if text.trim().is_empty() {
-        return Err(Invalid::new(part, "it is empty"));
+        return Err(Invalid::new(InvalidCode::Empty, part, "it is empty"));
     }
     if text.chars().count() > LONGEST_TEXT {
         return Err(Invalid::new(
+            InvalidCode::TooLong,
             part,
             format!("it is longer than {LONGEST_TEXT} characters"),
         ));
     }
     Ok(())
+}
+
+/// A condition at `part` refused as `error` says: empty, about a fact
+/// there is not, or otherwise not a condition.
+pub(crate) fn expression(part: &str, error: &ExpressionError) -> Invalid {
+    let code = match error.cause() {
+        Cause::Empty => InvalidCode::Empty,
+        Cause::Path(_) => InvalidCode::UnknownFact,
+        _ => InvalidCode::Condition,
+    };
+    Invalid::new(code, part, error.to_string())
+}
+
+/// A calculated or keyed fact at `part` refused as `error` says.
+fn defined(part: &str, error: &DefinitionError) -> Invalid {
+    let code = match error {
+        DefinitionError::UnknownSubject(_) => InvalidCode::UnknownSubject,
+        DefinitionError::InvalidName(_) => InvalidCode::FactName,
+        DefinitionError::NameTaken { .. } | DefinitionError::FactTaken { .. } => {
+            InvalidCode::FactNameTaken
+        }
+        DefinitionError::List { .. } => InvalidCode::UnknownList,
+        DefinitionError::NotAList(_) => InvalidCode::NotAList,
+        DefinitionError::MissingField { .. } => InvalidCode::MissingField,
+        DefinitionError::UnexpectedField(_) => InvalidCode::CountField,
+        DefinitionError::Fact { .. } | DefinitionError::Input { .. } => InvalidCode::UnknownField,
+        DefinitionError::FieldType { .. } => InvalidCode::FieldType,
+        DefinitionError::MissingTime(_) => InvalidCode::MissingTime,
+        DefinitionError::Window(_) => InvalidCode::Window,
+        DefinitionError::TimeType(_) => InvalidCode::TimeType,
+        DefinitionError::Filter { error, .. } => {
+            return expression(part, error);
+        }
+        DefinitionError::NotANumber { .. } => InvalidCode::NotANumber,
+        DefinitionError::NotFinite(_) => InvalidCode::Number,
+        DefinitionError::NotOwnList(_) => InvalidCode::NotOwnList,
+        DefinitionError::NotAColumn { .. } => InvalidCode::NotAColumn,
+        DefinitionError::KeyType { .. } => InvalidCode::KeyType,
+    };
+    Invalid::new(code, part, error.to_string())
 }
 
 /// What checks a rule's actions, and gathers what they read.
@@ -660,13 +1011,14 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks `path` as a fact of the rule's subject, and reads it.
-    fn fact(&mut self, part: &str, path: &str) -> Result<(), Invalid> {
+    /// Checks `path` as a fact of the rule's subject, and reads it: refused
+    /// as `code` when it is none.
+    fn fact(&mut self, code: InvalidCode, part: &str, path: &str) -> Result<(), Invalid> {
         self.facts
             .query(&self.definition.subject)
-            .map_err(|e| Invalid::new(part, e.to_string()))?
+            .map_err(|e| Invalid::new(InvalidCode::UnknownSubject, part, e.to_string()))?
             .select(path)
-            .map_err(|e| Invalid::new(part, format!("`{path}`: {e}")))?;
+            .map_err(|e| Invalid::new(code, part, format!("`{path}`: {e}")))?;
         self.reads.add(path);
         Ok(())
     }
@@ -685,6 +1037,7 @@ impl Checker<'_> {
             if is_context(&name) {
                 if !scope.allows(&name) {
                     return Err(Invalid::new(
+                        InvalidCode::Placeholder,
                         part,
                         format!(
                             "`{name}` has no value here: the AI condition's fields are \
@@ -694,9 +1047,10 @@ impl Checker<'_> {
                     ));
                 }
             } else {
-                self.fact(part, &name)?;
+                self.fact(InvalidCode::Placeholder, part, &name)?;
                 if told.is_some_and(|told| !told.contains(&name)) {
                     return Err(Invalid::new(
+                        InvalidCode::UntoldFact,
                         part,
                         format!(
                             "`{name}` is quoted, and is not among the facts the AI is told: \
@@ -712,6 +1066,7 @@ impl Checker<'_> {
     fn actions(&mut self, part: &str, actions: &[Action], scope: &Scope, depth: usize) {
         if depth > DEEPEST && !actions.is_empty() {
             self.report(Err(Invalid::new(
+                InvalidCode::TooDeep,
                 part,
                 format!("actions nest {DEEPEST} deep at most"),
             )));
@@ -722,6 +1077,7 @@ impl Checker<'_> {
             self.count += 1;
             if self.count > MOST_ACTIONS {
                 self.report(Err(Invalid::new(
+                    InvalidCode::TooMany,
                     part,
                     format!("a rule has {MOST_ACTIONS} actions at most"),
                 )));
@@ -765,6 +1121,7 @@ impl Checker<'_> {
                 for (j, v) in variables.iter().enumerate() {
                     if v.name.trim().is_empty() || variables[..j].iter().any(|w| w.name == v.name) {
                         self.report(Err(Invalid::new(
+                            InvalidCode::VariableName,
                             format!("{part}.content.variables[{j}]"),
                             "a variable has a name, and no other has it",
                         )));
@@ -776,7 +1133,7 @@ impl Checker<'_> {
                 let checked = text(&at, operation).and_then(|()| match self.executor {
                     Some(executor) => executor
                         .check(operation, input)
-                        .map_err(|why| Invalid::new(&at, why)),
+                        .map_err(|why| Invalid::new(InvalidCode::Operation, &at, why)),
                     None => Ok(()),
                 });
                 self.report(checked);
@@ -787,7 +1144,11 @@ impl Checker<'_> {
             }
             Action::Ask { facts: told, .. } => {
                 for (j, path) in told.iter().enumerate() {
-                    let fact = self.fact(&format!("{part}.facts[{j}]"), path);
+                    let fact = self.fact(
+                        InvalidCode::UnknownFact,
+                        &format!("{part}.facts[{j}]"),
+                        path,
+                    );
                     self.report(fact);
                 }
                 inner.answer = true;
@@ -803,11 +1164,12 @@ impl Checker<'_> {
                         self.facts
                             .check(&self.definition.subject, recheck)
                             .map(drop)
-                            .map_err(|e| Invalid::new(format!("{part}.recheck"), e.to_string())),
+                            .map_err(|e| expression(&format!("{part}.recheck"), &e)),
                     );
                 }
                 if then.is_empty() {
                     self.report(Err(Invalid::new(
+                        InvalidCode::NoFollowUpAction,
                         format!("{part}.then"),
                         "a follow-up does something",
                     )));
@@ -817,6 +1179,7 @@ impl Checker<'_> {
                 self.report(interval(&format!("{part}.expires"), *expires));
                 if then.is_empty() {
                     self.report(Err(Invalid::new(
+                        InvalidCode::NoApprovedAction,
                         format!("{part}.then"),
                         "an approval approves something",
                     )));
@@ -984,6 +1347,156 @@ mod tests {
             part(&rule().action(deep)),
             "actions[0].then[0].then[0].then[0].then"
         );
+    }
+
+    /// The part and the code of what is wrong first with `definition`,
+    /// checked to be saved.
+    fn refused(definition: &Definition) -> (String, InvalidCode) {
+        let invalid = check(definition, &facts(), &[], Mode::Save(None), None).unwrap_err();
+        (invalid.part().to_owned(), invalid.code())
+    }
+
+    #[test]
+    fn a_refusal_has_a_code_whatever_its_reason_says() {
+        let valid = rule().action(notify("hi"));
+        let said = |definition: &Definition, part: &str, code: InvalidCode| {
+            assert_eq!(refused(definition), (part.to_owned(), code));
+        };
+        said(&rule(), "actions", InvalidCode::NoAction);
+        let mut unknown = valid.clone();
+        unknown.subject = "planets".into();
+        said(&unknown, "subject", InvalidCode::UnknownSubject);
+        said(
+            &valid.clone().condition("colour == 'red'"),
+            "condition",
+            InvalidCode::UnknownFact,
+        );
+        said(
+            &valid.clone().condition("total > 'many'"),
+            "condition",
+            InvalidCode::Condition,
+        );
+        said(
+            &valid.clone().condition(" "),
+            "condition",
+            InvalidCode::Empty,
+        );
+        said(
+            &valid.clone().time_zone("UTC+6"),
+            "time_zone",
+            InvalidCode::TimeZone,
+        );
+        said(
+            &valid.clone().guards(Guards::default().max_per_hour(0)),
+            "guards.max_per_hour",
+            InvalidCode::Most,
+        );
+        said(
+            &valid
+                .clone()
+                .ask(AiCondition::new("Sure?", Vec::<String>::new(), 1.5)),
+            "ask.threshold",
+            InvalidCode::Threshold,
+        );
+        said(
+            &valid.clone().action(notify("{{ai.why}}")),
+            "actions[1].title",
+            InvalidCode::Placeholder,
+        );
+        said(
+            &valid.clone().action(notify(" ")),
+            "actions[1].title",
+            InvalidCode::Empty,
+        );
+        let mut many = valid.clone();
+        many.trigger = Trigger::Event {
+            types: vec![],
+            key: EventKey::Subject,
+        };
+        said(&many, "trigger.types", InvalidCode::NoEvent);
+    }
+
+    #[test]
+    fn every_code_is_listed_once() {
+        use ts_rs::TS;
+        let decl = InvalidCode::decl(&ts_rs::Config::new());
+        let declared: Vec<&str> = decl.split('"').skip(1).step_by(2).collect();
+        let listed: Vec<String> = InvalidCode::ALL
+            .iter()
+            .map(|c| {
+                serde_json::to_value(c)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(listed, declared);
+    }
+
+    #[test]
+    fn every_text_and_list_of_a_rule_saved_is_bounded() {
+        let valid = rule().action(notify("hi"));
+        let long = "x".repeat(LONGEST_TEXT + 1);
+        assert_eq!(
+            refused(&valid.clone().condition(format!("status == '{long}'"))),
+            ("condition".to_owned(), InvalidCode::TooLong)
+        );
+        assert_eq!(
+            refused(&valid.clone().time_zone(long.clone())),
+            ("time_zone".to_owned(), InvalidCode::TooLong)
+        );
+        let mut types = valid.clone();
+        types.trigger = Trigger::Event {
+            types: (0..=MOST_LISTED).map(|i| format!("order.{i}.v1")).collect(),
+            key: EventKey::Body("/id".into()),
+        };
+        assert_eq!(
+            refused(&types),
+            ("trigger.types".to_owned(), InvalidCode::TooMany)
+        );
+        let input = |keys: usize, text: &str| {
+            let map: serde_json::Map<String, serde_json::Value> =
+                (0..keys).map(|i| (format!("k{i}"), text.into())).collect();
+            valid.clone().action(Action::Execute {
+                operation: "hold".into(),
+                input: serde_json::json!({ "nested": [map] }),
+            })
+        };
+        assert!(check(
+            &input(MOST_LISTED, &"x".repeat(LONGEST_TEXT)),
+            &facts(),
+            &[],
+            Mode::Save(None),
+            None
+        )
+        .is_ok());
+        assert_eq!(
+            refused(&input(MOST_LISTED + 1, "x")),
+            (
+                "actions[1].input.nested[0]".to_owned(),
+                InvalidCode::TooMany
+            )
+        );
+        assert_eq!(
+            refused(&input(1, &long)),
+            (
+                "actions[1].input.nested[0].k0".to_owned(),
+                InvalidCode::TooLong
+            )
+        );
+        let mut key = serde_json::Map::new();
+        key.insert(long.clone(), "x".into());
+        let keyed = valid.clone().action(Action::Execute {
+            operation: "hold".into(),
+            input: key.into(),
+        });
+        assert_eq!(
+            refused(&keyed),
+            ("actions[1].input".to_owned(), InvalidCode::TooLong)
+        );
+        // A rule read to run is not refused what it was saved with.
+        assert!(check(&input(1, &long), &facts(), &[], Mode::Run, None).is_ok());
     }
 
     #[test]

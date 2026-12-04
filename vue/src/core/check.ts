@@ -5,7 +5,7 @@
 // the operations' inputs, the time zone — and its refusal (`Invalid`) is
 // shown the same way.
 
-import type { Action, Definition, Interval } from './contract/types.js'
+import type { Action, Definition, Interval, InvalidCode } from './contract/types.js'
 import { factAt, subjectOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
@@ -29,11 +29,28 @@ import {
 import { holdsThen, placeholdersAt, placeholdersIn, thenOf } from './rule.js'
 import { withSharedFacts } from './shared.js'
 
+/** The codes the package finds that say more than the crate's, each with
+ * the crate's code it refines: a clause that lacks a value of its fact's
+ * type is a condition that does not check; more actions than the most, more
+ * of something than the most. */
+export const REFINED = {
+  clause_value: 'condition',
+  too_many_actions: 'too_many',
+} as const satisfies Record<string, InvalidCode>
+
+/** What is wrong with a part, as a code: the crate's (`Invalid.code`), or
+ * one that says more of it (`REFINED`). */
+export type ProblemCode = InvalidCode | keyof typeof REFINED
+
+/** The crate's code of `code`: itself, or the one it refines. */
+export const crateCode = (code: ProblemCode): InvalidCode =>
+  code in REFINED ? REFINED[code as keyof typeof REFINED] : (code as InvalidCode)
+
 /** Something wrong with a part of the draft. `code` is a message key
  * (`problem.<code>`); `params` what it says. */
 export interface Problem {
   part: string
-  code: string
+  code: ProblemCode
   params?: Record<string, string | number>
 }
 
@@ -43,6 +60,9 @@ export const MOST_ACTIONS = 64
 export const DEEPEST = 4
 /** The longest text, in characters. */
 export const LONGEST_TEXT = 10_000
+/** The most items of a list a rule holds: event types, the facts the AI is
+ * told, the fields it extracts, a template's variables. */
+export const MOST_LISTED = 64
 
 /** The texts of an action, by the field the crate names them by. */
 function texts(action: Action): [string, string][] {
@@ -108,7 +128,7 @@ export interface Sharing {
  * place of; `sharing` says which of its own are to be shared. */
 export function problemsOf(definition: Definition, catalogue: Catalogue, sharing: Sharing = {}): Problem[] {
   const problems: Problem[] = []
-  const add = (part: string, code: string, params?: Problem['params']) => {
+  const add = (part: string, code: ProblemCode, params?: Problem['params']) => {
     if (!problems.some((p) => p.part === part)) problems.push({ part, code, ...(params ? { params } : {}) })
   }
   const subject = subjectOf(catalogue.facts, definition.subject)
@@ -158,7 +178,30 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   }
 
   const trigger = definition.trigger
+  /** What of an operation's input is too big, as the crate walks it: a
+   * text, or a key, longer than the longest, a list or an object of more
+   * items than the most. */
+  const oversized = (part: string, value: unknown): void => {
+    if (typeof value === 'string') {
+      if ([...value].length > LONGEST_TEXT) add(part, 'too_long', { most: LONGEST_TEXT })
+    } else if (Array.isArray(value)) {
+      if (value.length > MOST_LISTED) add(part, 'too_many', { most: MOST_LISTED })
+      else value.forEach((item, i) => oversized(`${part}[${i}]`, item))
+    } else if (value && typeof value === 'object') {
+      const entries = Object.entries(value)
+      if (entries.length > MOST_LISTED) add(part, 'too_many', { most: MOST_LISTED })
+      else if (entries.some(([key]) => [...key].length > LONGEST_TEXT))
+        add(part, 'too_long', { most: LONGEST_TEXT })
+      else entries.forEach(([key, item]) => oversized(`${part}.${key}`, item))
+    }
+  }
+  /** A list longer than the most. */
+  const listed = (part: string, items: readonly unknown[]) => {
+    if (items.length > MOST_LISTED) add(part, 'too_many', { most: MOST_LISTED })
+  }
+
   if (trigger.on === 'event') {
+    listed('trigger.types', trigger.types)
     if (trigger.types.length === 0) add('trigger.types', 'no_event')
     trigger.types.forEach((type, i) => {
       if (!/^[!-~]{1,255}$/.test(type)) add(`trigger.types[${i}]`, 'event_type', { type })
@@ -185,6 +228,8 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   if (ask) {
     text('ask.question', ask.question)
     if (!(ask.threshold >= 0 && ask.threshold <= 1)) add('ask.threshold', 'threshold')
+    listed('ask.facts', ask.facts)
+    listed('ask.fields', ask.fields)
     ask.facts.forEach((path, i) => {
       if (!known(path)) add(`ask.facts[${i}]`, 'unknown_fact', { fact: path })
     })
@@ -206,7 +251,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
     list.forEach((action, i) => {
       const path = [...at, i]
       const here = `${part}[${i}]`
-      if (++count > MOST_ACTIONS) add(here, 'too_many', { most: MOST_ACTIONS })
+      if (++count > MOST_ACTIONS) add(here, 'too_many_actions', { most: MOST_ACTIONS })
       const allowed = placeholdersAt(definition, path)
       for (const [field, value] of texts(action)) {
         const fieldPart = `${here}.${field}`
@@ -223,6 +268,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
           if ('template' in action.content) {
             const template = action.content.template
             text(`${here}.content.name`, template.name)
+            listed(`${here}.content.template.variables`, template.variables)
             template.variables.forEach((v, j) => {
               if (v.name.trim() === '' || template.variables.slice(0, j).some((w) => w.name === v.name))
                 add(`${here}.content.variables[${j}]`, 'variable_name', { name: v.name })
@@ -231,11 +277,13 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
           break
         case 'execute':
           text(`${here}.operation`, action.operation)
+          oversized(`${here}.input`, action.input)
           break
         case 'document':
           text(`${here}.kind`, action.kind)
           break
         case 'ask':
+          listed(`${here}.facts`, action.facts)
           action.facts.forEach((path, j) => {
             if (!known(path)) add(`${here}.facts[${j}]`, 'unknown_fact', { fact: path })
           })
@@ -276,7 +324,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
  * says. */
 interface FactProblem {
   at: string
-  code: string
+  code: ProblemCode
   params?: Problem['params']
 }
 

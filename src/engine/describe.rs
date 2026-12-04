@@ -1399,6 +1399,7 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<super::Inval
                 .any(|e| e.ty == *ty && fits(&e.subject))
             {
                 found.push(super::Invalid::new(
+                    super::InvalidCode::NotListed,
                     format!("trigger.types[{i}]"),
                     format!("`{ty}` is no event of `{subject}` the application lists"),
                 ));
@@ -1412,7 +1413,11 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<super::Inval
         for (i, action) in actions.iter().enumerate() {
             let here = format!("{part}[{i}]");
             let mut refuse = |at: &str, why: String| {
-                found.push(super::Invalid::new(format!("{here}.{at}"), why));
+                found.push(super::Invalid::new(
+                    super::InvalidCode::NotListed,
+                    format!("{here}.{at}"),
+                    why,
+                ));
             };
             match action {
                 Action::Notify { audience, .. } | Action::Approval { audience, .. }

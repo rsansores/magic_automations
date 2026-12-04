@@ -48,11 +48,11 @@
 //! ```
 
 mod backtest;
-mod check;
+pub(crate) mod check;
 mod definition;
 mod describe;
 mod hooks;
-mod interval;
+pub(crate) mod interval;
 #[cfg(feature = "jetstream")]
 pub mod jetstream;
 mod jobs;
@@ -69,7 +69,7 @@ mod uses;
 mod contract_tests;
 
 pub use backtest::{Backtest, Firing};
-pub use check::Invalid;
+pub use check::{Invalid, InvalidCode, LONGEST_NAME};
 pub use definition::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, OwnerFact,
     QuietHours, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay, TimeOfDayError, Trigger,

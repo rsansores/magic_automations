@@ -134,6 +134,23 @@ jobs:
           key: postgres-${{ matrix.postgres }}
       - run: cargo test --locked --all-features
 
+  # The crate as a caller who turns on no feature builds it: the schemas of
+  # `utoipa`, and the JetStream trigger, left out. The suite against the
+  # database runs with every feature, in `test`.
+  no-features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --lib
+
   # What a caller can name is what public-api/ lists: a change to it is made
   # there too, on purpose, and reviewed as one. The listing is read off
   # rustdoc's JSON, so the nightly is pinned.

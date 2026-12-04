@@ -18,12 +18,20 @@ enum Unit {
 }
 
 /// The longest interval: ten years.
-const LONGEST: u64 = 10 * 365 * 24 * 60 * 60;
+pub(crate) const LONGEST: u64 = 10 * 365 * 24 * 60 * 60;
 
 /// Text that is no [`Interval`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{0}` is no interval: write a whole number and s, m, h or d (`90s`, `15m`, `24h`, `7d`), from 1 second to 10 years")]
 pub struct IntervalError(String);
+
+impl IntervalError {
+    /// What it says after the text it quotes: what tells it from another
+    /// error, whatever the text.
+    pub(crate) fn tail() -> String {
+        Self(String::new()).to_string().split_off(2)
+    }
+}
 
 impl Interval {
     /// `n` seconds.

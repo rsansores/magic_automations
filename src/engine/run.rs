@@ -8,8 +8,8 @@ use super::log::{self, key_text, Place};
 use super::template::{self, Bindings};
 use super::{
     check, lease, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey, Failure,
-    Guard, Guards, Invalid, Origin, OwnerFact, Question, Rule, RuleId, RunId, RunOutcome,
-    SharedFact, Trigger,
+    Guard, Guards, Invalid, InvalidCode, Origin, OwnerFact, Question, Rule, RuleId, RunId,
+    RunOutcome, SharedFact, Trigger,
 };
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
@@ -177,23 +177,23 @@ impl Engine {
         )?;
         let mut query = facts
             .query(&definition.subject)
-            .map_err(|e| Invalid::new("subject", e.to_string()))?;
+            .map_err(|e| Invalid::new(InvalidCode::UnknownSubject, "subject", e.to_string()))?;
         for path in &reads.paths {
             query = query
                 .select(path)
-                .map_err(|e| Invalid::new("actions", e.to_string()))?;
+                .map_err(|e| Invalid::new(InvalidCode::UnknownFact, "actions", e.to_string()))?;
         }
         if let Some(condition) = condition {
             query = query
                 .filter(condition)
-                .map_err(|e| Invalid::new("condition", e.to_string()))?;
+                .map_err(|e| check::expression("condition", &e))?;
         }
         if let Some(past) = past {
             query = query.reading(past.clone());
         }
         let at = At::new(at)
             .in_time_zone(&definition.time_zone)
-            .map_err(|e| Invalid::new("time_zone", e.to_string()))?;
+            .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
         let mut tx = self.pool().begin().await?;
         self.0.session.begin(&mut tx, rule).await?;
         // After the session, which may change `current_user`, and on the
@@ -299,7 +299,12 @@ impl Engine {
     pub async fn sweep(&self, rule: RuleId) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
         if !matches!(rule.definition.trigger, Trigger::Sweep { .. }) {
-            return Err(Invalid::new("trigger", "only a sweep rule is swept").into());
+            return Err(Invalid::new(
+                InvalidCode::NotASweep,
+                "trigger",
+                "only a sweep rule is swept",
+            )
+            .into());
         }
         if rule.is_archived() {
             return Err(Error::Archived(rule.id));

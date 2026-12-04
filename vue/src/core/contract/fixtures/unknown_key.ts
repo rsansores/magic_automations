@@ -3,6 +3,7 @@ import type { Invalid } from '../types.js'
 
 export default {
   "invalid": {
+    "code": "unknown_key",
     "part": "facts[0].formula.aggregate.widow",
     "reason": "unknown field `widow`, expected one of `function`, `list`, `field`, `filter`, `window`, `time`"
   },
