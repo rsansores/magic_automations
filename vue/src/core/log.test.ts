@@ -49,6 +49,8 @@ describe('a run’s log', () => {
       [13, 'done'],
       [14, 'failed'],
       [15, 'cancelled'],
+      [19, 'cancelled'],
+      [20, 'cancelled'],
       [16, 'cancelled'],
       [17, 'cancelled'],
       [18, 'cancelled'],

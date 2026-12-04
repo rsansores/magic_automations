@@ -85,7 +85,9 @@ pub use hooks::{
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState};
-pub use log::{Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome};
+pub use log::{
+    CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome,
+};
 pub use schema::{install, migration, SCHEMA_VERSION};
 
 use crate::value::rfc3339 as moment;
@@ -143,7 +145,8 @@ pub struct Rule {
     /// Its id.
     pub id: RuleId,
     /// Whose it is, as the application names them: a tenant, an account.
-    /// No two rules of one owner have one name.
+    /// No two live rules of one owner have one name: an archived rule's
+    /// name is free.
     pub owner: String,
     /// Its name.
     pub name: String,
@@ -160,6 +163,34 @@ pub struct Rule {
     #[serde(with = "moment")]
     #[cfg_attr(test, ts(type = "string"))]
     pub created_at: SystemTime,
+    /// When it was archived ([`Engine::archive_in`]); none for a live rule.
+    /// An archived rule is inactive, and nothing runs it until it is
+    /// restored and activated again.
+    #[serde(serialize_with = "moment::optional")]
+    #[cfg_attr(test, ts(type = "string | null"))]
+    pub archived_at: Option<SystemTime>,
+    /// Who archived it, if the application said.
+    pub archived_by: Option<String>,
+}
+
+impl Rule {
+    /// Whether it is archived.
+    pub fn is_archived(&self) -> bool {
+        self.archived_at.is_some()
+    }
+}
+
+/// Which of an owner's rules [`Engine::rules`] reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RuleStatus {
+    /// Those not archived, active or not.
+    #[default]
+    Live,
+    /// The archived.
+    Archived,
 }
 
 /// One version of a rule, as it was saved. Serialized for a front end, its
@@ -249,10 +280,17 @@ pub enum Error {
     /// The rule is not active: it runs only once activated.
     #[error("rule {0} is not active")]
     Inactive(RuleId),
+    /// The rule is archived: it is restored ([`Engine::restore_in`]) before
+    /// it is activated, run, edited or archived again.
+    #[error("rule {0} is archived")]
+    Archived(RuleId),
+    /// The rule is not archived: only an archived rule is restored.
+    #[error("rule {0} is not archived")]
+    NotArchived(RuleId),
     /// Another sweep of the rule runs: one sweep of a rule runs at a time.
     #[error("a sweep of rule {0} runs already")]
     Sweeping(RuleId),
-    /// The owner has a rule of that name already.
+    /// The owner has a live rule of that name already.
     #[error("`{owner}` has a rule named `{name}` already")]
     NameTaken {
         /// The owner.

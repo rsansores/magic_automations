@@ -4,7 +4,8 @@
 use super::check;
 use super::jobs::{self, Cancel};
 use super::{
-    time, Definition, Engine, Error, Invalid, OwnerFact, Rule, RuleId, SharedFact, Trigger, Version,
+    time, CancelCause, Definition, Engine, Error, Invalid, OwnerFact, Rule, RuleId, RuleStatus,
+    SharedFact, Trigger, Version,
 };
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
@@ -21,24 +22,28 @@ type RuleRow = (
     bool,
     DateTime<Utc>,
     Json<Definition>,
+    Option<DateTime<Utc>>,
+    Option<String>,
 );
 
 const RULE: &str = "SELECT r.id, r.owner, r.name, r.version, r.active, r.halted, r.created_at, \
-     v.definition FROM magic_automations.rules r JOIN magic_automations.versions v \
-     ON v.rule_id = r.id AND v.version = r.version";
+     v.definition, r.archived_at, r.archived_by FROM magic_automations.rules r \
+     JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version";
 
-impl From<RuleRow> for Rule {
-    fn from((id, owner, name, version, active, halted, created_at, definition): RuleRow) -> Self {
-        Rule {
-            id: RuleId(id),
-            owner,
-            name,
-            version,
-            definition: definition.0,
-            active,
-            halted,
-            created_at: created_at.into(),
-        }
+/// The rule a row says.
+fn rule_of(row: RuleRow) -> Rule {
+    let (id, owner, name, version, active, halted, created_at, definition, archived, by) = row;
+    Rule {
+        id: RuleId(id),
+        owner,
+        name,
+        version,
+        definition: definition.0,
+        active,
+        halted,
+        created_at: created_at.into(),
+        archived_at: archived.map(Into::into),
+        archived_by: by,
     }
 }
 
@@ -60,7 +65,7 @@ where
         .bind(bind)
         .fetch_all(&mut *conn)
         .await?;
-    Ok(rows.into_iter().map(Rule::from).collect())
+    Ok(rows.into_iter().map(rule_of).collect())
 }
 
 /// What a version's row says of its trigger, for the engine to find it.
@@ -120,8 +125,8 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
-    /// for a name the owner has, [`Error::Failure`] when the shared facts
-    /// or the owner's cannot be read.
+    /// for a name a live rule of the owner has, [`Error::Failure`] when the
+    /// shared facts or the owner's cannot be read.
     pub async fn create(
         &self,
         owner: &str,
@@ -173,8 +178,8 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
-    /// for a name the owner has, [`Error::Failure`] when the owner's facts
-    /// cannot be read.
+    /// for a name a live rule of the owner has, [`Error::Failure`] when the
+    /// owner's facts cannot be read.
     pub async fn create_in(
         &self,
         conn: &mut PgConnection,
@@ -194,7 +199,8 @@ impl Engine {
             .await?;
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
-             VALUES ($1, $2, 1, $3) ON CONFLICT (owner, name) DO NOTHING RETURNING id",
+             VALUES ($1, $2, 1, $3) \
+             ON CONFLICT (owner, name) WHERE archived_at IS NULL DO NOTHING RETURNING id",
         )
         .bind(owner)
         .bind(name)
@@ -219,8 +225,8 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check,
-    /// [`Error::UnknownRule`], [`Error::Failure`] when the shared facts
-    /// cannot be read.
+    /// [`Error::UnknownRule`], [`Error::Archived`] for an archived rule,
+    /// [`Error::Failure`] when the shared facts cannot be read.
     pub async fn edit(
         &self,
         rule: RuleId,
@@ -245,8 +251,8 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check,
-    /// [`Error::UnknownRule`], [`Error::Failure`] when the owner's facts
-    /// cannot be read.
+    /// [`Error::UnknownRule`], [`Error::Archived`] for an archived rule,
+    /// [`Error::Failure`] when the owner's facts cannot be read.
     pub async fn edit_in(
         &self,
         conn: &mut PgConnection,
@@ -263,26 +269,36 @@ impl Engine {
         let owner = owner.ok_or(Error::UnknownRule(rule))?;
         self.lock_owner(&mut *conn, &owner).await?;
         let owned = self.owner_facts(&mut *conn, &owner).await?;
-        self.edit_with(conn, rule, definition, (shared, &owned), by)
-            .await
-    }
-
-    /// [`Engine::edit_in`], the owner held and its facts read.
-    async fn edit_with(
-        &self,
-        conn: &mut PgConnection,
-        rule: RuleId,
-        definition: Definition,
-        owner: (&[SharedFact], &[OwnerFact]),
-        by: Option<&str>,
-    ) -> Result<(), Error> {
-        let now = clamped(self.now());
         let previous = locked(&mut *conn, "r.id = $1", rule.0)
             .await?
             .pop()
             .ok_or(Error::UnknownRule(rule))?;
-        self.checked(&mut *conn, owner, &definition, Some(&previous.definition))
-            .await?;
+        if previous.is_archived() {
+            return Err(Error::Archived(rule));
+        }
+        self.edit_with(conn, &previous, definition, Some((shared, &owned)), by)
+            .await
+    }
+
+    /// Saves `definition` as the next version of `previous`, locked and
+    /// its owner held: checked against its owner's facts when they are
+    /// given. An archived rule renamed with a shared fact it names is not
+    /// checked, as what it names may be archived with it: what it names
+    /// is checked when it runs, as every rule's is.
+    async fn edit_with(
+        &self,
+        conn: &mut PgConnection,
+        previous: &Rule,
+        definition: Definition,
+        owner: Option<(&[SharedFact], &[OwnerFact])>,
+        by: Option<&str>,
+    ) -> Result<(), Error> {
+        let now = clamped(self.now());
+        let rule = previous.id;
+        if let Some(owner) = owner {
+            self.checked(&mut *conn, owner, &definition, Some(&previous.definition))
+                .await?;
+        }
         let version = previous.version + 1;
         insert_version(&mut *conn, rule.0, version, &definition, by, now).await?;
         let next = first_tick(&mut *conn, &definition, self.now()).await?;
@@ -306,7 +322,7 @@ impl Engine {
             conn,
             rule,
             Cancel::Waiting,
-            "a new version of the rule",
+            CancelCause::NewVersion,
             self.now(),
         )
         .await?;
@@ -315,7 +331,8 @@ impl Engine {
 
     /// Holds `owner` for the transaction `conn` is in, until it ends: every
     /// save of the owner's rules ([`Engine::create_in`],
-    /// [`Engine::edit_in`], [`Engine::rename_shared_in`], and
+    /// [`Engine::edit_in`], [`Engine::rename_shared_in`],
+    /// [`Engine::archive_in`], [`Engine::restore_in`], and
     /// [`Engine::create`] and [`Engine::edit`] in theirs) holds it first,
     /// so one waits for another. An application takes it before it reads
     /// its owner's shared facts to save a rule, and before it changes or
@@ -344,8 +361,10 @@ impl Engine {
     /// `shared` are the owner's shared facts before the rename, read once
     /// the transaction holds the owner ([`Engine::lock_owner`]); while it
     /// does, no other save of the owner's comes between, so no rule is left
-    /// out of the rename or saved after it naming the old name. Says the
-    /// rules renamed. Nothing is committed here.
+    /// out of the rename or saved after it naming the old name. An
+    /// archived rule is renamed too, unchecked — what it names may be
+    /// archived with it — unless a fact of its own has the new name: then it
+    /// keeps the old one. Says the rules renamed. Nothing is committed here.
     ///
     /// ```no_run
     /// # use magic_automations::engine::{Engine, Error, SharedFact};
@@ -408,20 +427,24 @@ impl Engine {
                 rule: rule.id,
                 invalid,
             };
-            if let Some(i) = (fact.subject == definition.subject)
+            let own = (fact.subject == definition.subject)
                 .then(|| definition.facts.iter().position(|f| f.name == to))
-                .flatten()
-            {
+                .flatten();
+            // An archived rule whose own fact has the new name keeps the old
+            // one, and does not check once restored, rather than keeping
+            // a live rule's rename from happening.
+            if own.is_some() && rule.is_archived() {
+                continue;
+            }
+            if let Some(i) = own {
                 return Err(blocked(Invalid::new(
                     format!("facts[{i}].name"),
                     format!("a fact of the rule's own is named `{to}`"),
                 )));
             }
             let next = definition.rename_shared(&facts, shared, from, to);
-            match self
-                .edit_with(&mut *conn, rule.id, next, (&after, &owned), by)
-                .await
-            {
+            let check = (!rule.is_archived()).then_some((after.as_slice(), owned.as_slice()));
+            match self.edit_with(&mut *conn, &rule, next, check, by).await {
                 Err(Error::Invalid(invalid)) => return Err(blocked(invalid)),
                 other => other?,
             }
@@ -431,21 +454,39 @@ impl Engine {
     }
 
     /// Starts the rule: its triggers run it, a sweep from its next tick.
+    /// [`Engine::activate_in`], in a transaction of its own.
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownRule`].
+    /// [`Error::UnknownRule`], [`Error::Archived`].
     pub async fn activate(&self, rule: RuleId) -> Result<(), Error> {
-        let now = self.now();
         let mut tx = self.pool().begin().await?;
-        let current = locked(&mut tx, "r.id = $1", rule.0)
+        self.activate_in(&mut tx, rule).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Starts the rule in the transaction `conn` is in — the application's,
+    /// which records that it did in the same one. An active rule stays as
+    /// it is. Nothing is committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`]; [`Error::Archived`] for an archived rule,
+    /// which is restored first.
+    pub async fn activate_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<(), Error> {
+        let now = self.now();
+        let current = locked(&mut *conn, "r.id = $1", rule.0)
             .await?
             .pop()
             .ok_or(Error::UnknownRule(rule))?;
+        if current.is_archived() {
+            return Err(Error::Archived(rule));
+        }
         if current.active {
             return Ok(());
         }
-        let next = first_tick(&mut tx, &current.definition, now).await?;
+        let next = first_tick(&mut *conn, &current.definition, now).await?;
         sqlx::query(
             "UPDATE magic_automations.rules SET active = true, activated_at = $2, next_tick = $3 \
              WHERE id = $1",
@@ -453,41 +494,185 @@ impl Engine {
         .bind(rule.0)
         .bind(clamped(now))
         .bind(next)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-        tx.commit().await?;
         Ok(())
     }
 
     /// Stops the rule: no trigger runs it, and every job of it that has not
-    /// run is cancelled, each logged.
+    /// run is cancelled, each logged. [`Engine::deactivate_in`], in a
+    /// transaction of its own.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownRule`].
     pub async fn deactivate(&self, rule: RuleId) -> Result<(), Error> {
         let mut tx = self.pool().begin().await?;
+        self.deactivate_in(&mut tx, rule).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Stops the rule in the transaction `conn` is in: no trigger runs it,
+    /// and every job of it that has not run — a follow-up, an approval
+    /// that waits, a retry — is cancelled, each logged
+    /// ([`CancelCause::Deactivated`]); a job running as it commits leaves
+    /// nothing to run after it. An inactive rule stays as it is. Nothing is
+    /// committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`].
+    pub async fn deactivate_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<(), Error> {
         let found = sqlx::query(
             "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
                  next_tick = NULL \
              WHERE id = $1",
         )
         .bind(rule.0)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
         if found.rows_affected() == 0 {
             return Err(Error::UnknownRule(rule));
         }
         jobs::cancel(
-            &mut tx,
+            conn,
             rule,
             Cancel::All,
-            "the rule was deactivated",
+            CancelCause::Deactivated,
             self.now(),
         )
         .await?;
-        tx.commit().await?;
         Ok(())
+    }
+
+    /// Archives the rule in the transaction `conn` is in — the
+    /// application's, which records that it did in the same one: it is
+    /// inactive; every job of it that has not run — a follow-up, an
+    /// approval that waits, a retry — is cancelled, each logged
+    /// ([`CancelCause::Archived`]); a sweep of it under way fires no more
+    /// once this commits; nothing runs it — no event, sweep, request or
+    /// follow-up — until it is restored ([`Engine::restore_in`]) and
+    /// activated; and its name is free for another rule of its owner. It is
+    /// read apart ([`RuleStatus::Archived`]). `by` is who archived it, as
+    /// the application names them. Holds the owner
+    /// ([`Engine::lock_owner`]). Answers the rule, archived. Nothing is
+    /// committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`]; [`Error::Archived`] for a rule archived
+    /// already.
+    pub async fn archive_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+        by: Option<&str>,
+    ) -> Result<Rule, Error> {
+        let current = self.held(&mut *conn, rule).await?;
+        if current.is_archived() {
+            return Err(Error::Archived(rule));
+        }
+        let now = self.now();
+        // The sweep lease is taken from whatever sweep holds it: its fence
+        // fails from now on, and it applies and fires nothing more.
+        sqlx::query(
+            "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
+                 next_tick = NULL, sweep_run = NULL, sweep_until = NULL, \
+                 archived_at = $2, archived_by = $3 \
+             WHERE id = $1",
+        )
+        .bind(rule.0)
+        .bind(clamped(now))
+        .bind(by)
+        .execute(&mut *conn)
+        .await?;
+        jobs::cancel(&mut *conn, rule, Cancel::All, CancelCause::Archived, now).await?;
+        self.rule_in(conn, rule).await
+    }
+
+    /// Restores the archived rule in the transaction `conn` is in — the
+    /// application's, which records that it did, and restores what of its
+    /// own the rule needs, in the same one: it is live again, and
+    /// inactive, until activated. Holds the owner ([`Engine::lock_owner`]).
+    /// Answers the rule, restored: the shared facts it names, among the
+    /// owner's archived ones, are [`Definition::shared_uses`] of its
+    /// definition. Nothing is committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`]; [`Error::NotArchived`] for a rule that is
+    /// not archived; [`Error::NameTaken`] when a live rule of the owner has
+    /// its name — found by the unique index, as when the transaction's
+    /// snapshot predates the other rule (REPEATABLE READ), it leaves the
+    /// transaction aborted, to be rolled back.
+    pub async fn restore_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<Rule, Error> {
+        let current = self.held(&mut *conn, rule).await?;
+        if !current.is_archived() {
+            return Err(Error::NotArchived(rule));
+        }
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM magic_automations.rules \
+                 WHERE owner = $1 AND name = $2 AND archived_at IS NULL)",
+        )
+        .bind(&current.owner)
+        .bind(&current.name)
+        .fetch_one(&mut *conn)
+        .await?;
+        if taken {
+            return Err(Error::NameTaken {
+                owner: current.owner,
+                name: current.name,
+            });
+        }
+        // The index decides when the transaction's snapshot predates a
+        // create of the name, as under REPEATABLE READ.
+        let restored = sqlx::query(
+            "UPDATE magic_automations.rules SET archived_at = NULL, archived_by = NULL \
+             WHERE id = $1",
+        )
+        .bind(rule.0)
+        .execute(&mut *conn)
+        .await;
+        match restored {
+            Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => {
+                return Err(Error::NameTaken {
+                    owner: current.owner,
+                    name: current.name,
+                });
+            }
+            other => other?,
+        };
+        self.rule_in(conn, rule).await
+    }
+
+    /// The rule, its owner held and then the rule, in the transaction
+    /// `conn` is in.
+    async fn held(&self, conn: &mut PgConnection, rule: RuleId) -> Result<Rule, Error> {
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT owner FROM magic_automations.rules WHERE id = $1")
+                .bind(rule.0)
+                .fetch_optional(&mut *conn)
+                .await?;
+        self.lock_owner(&mut *conn, &owner.ok_or(Error::UnknownRule(rule))?)
+            .await?;
+        locked(conn, "r.id = $1", rule.0)
+            .await?
+            .pop()
+            .ok_or(Error::UnknownRule(rule))
+    }
+
+    /// The rule as the transaction `conn` is in reads it.
+    pub(crate) async fn rule_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+    ) -> Result<Rule, Error> {
+        let row: Option<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE r.id = $1"))
+            .bind(rule.0)
+            .fetch_optional(conn)
+            .await?;
+        row.map(rule_of).ok_or(Error::UnknownRule(rule))
     }
 
     /// Turns the rule's kill switch on: nothing fires, and none of its jobs
@@ -548,31 +733,34 @@ impl Engine {
         )
     }
 
-    /// The rule, as it is now.
+    /// The rule, as it is now, archived or not.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownRule`].
     pub async fn rule(&self, rule: RuleId) -> Result<Rule, Error> {
-        let row: Option<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE r.id = $1"))
-            .bind(rule.0)
-            .fetch_optional(self.pool())
-            .await?;
-        row.map(Rule::from).ok_or(Error::UnknownRule(rule))
+        self.rule_in(&mut *self.pool().acquire().await?, rule).await
     }
 
-    /// The rules of `owner`, by name.
+    /// The rules of `owner` that are `status` — the live ones, or the
+    /// archived — by name: the archived of one name, the latest archived
+    /// first.
     ///
     /// # Errors
     ///
     /// [`Error::Database`].
-    pub async fn rules(&self, owner: &str) -> Result<Vec<Rule>, Error> {
-        let rows: Vec<RuleRow> =
-            sqlx::query_as(&format!("{RULE} WHERE r.owner = $1 ORDER BY r.name"))
-                .bind(owner)
-                .fetch_all(self.pool())
-                .await?;
-        Ok(rows.into_iter().map(Rule::from).collect())
+    pub async fn rules(&self, owner: &str, status: RuleStatus) -> Result<Vec<Rule>, Error> {
+        let which = match status {
+            RuleStatus::Live => "r.archived_at IS NULL ORDER BY r.name",
+            RuleStatus::Archived => {
+                "r.archived_at IS NOT NULL ORDER BY r.name, r.archived_at DESC, r.id DESC"
+            }
+        };
+        let rows: Vec<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE r.owner = $1 AND {which}"))
+            .bind(owner)
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows.into_iter().map(rule_of).collect())
     }
 
     /// Every version of the rule, the first first.
@@ -608,7 +796,7 @@ impl Engine {
     /// kill switch, or every rule's, is on.
     pub(crate) async fn listening(&self, ty: &str) -> Result<Vec<Rule>, Error> {
         let rows: Vec<RuleRow> = sqlx::query_as(&format!(
-            "{RULE} WHERE r.active AND NOT r.halted \
+            "{RULE} WHERE r.active AND NOT r.halted AND r.archived_at IS NULL \
                AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
                AND v.trigger = 'event' AND v.event_types @> ARRAY[$1::text] \
              ORDER BY r.id"
@@ -616,7 +804,7 @@ impl Engine {
         .bind(ty)
         .fetch_all(self.pool())
         .await?;
-        Ok(rows.into_iter().map(Rule::from).collect())
+        Ok(rows.into_iter().map(rule_of).collect())
     }
 }
 

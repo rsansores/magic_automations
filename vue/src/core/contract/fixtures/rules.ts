@@ -58,7 +58,9 @@ export default [
     },
     "active": true,
     "halted": false,
-    "created_at": "2026-12-01T09:00:00Z"
+    "created_at": "2026-12-01T09:00:00Z",
+    "archived_at": null,
+    "archived_by": null
   },
   {
     "id": 2,
@@ -141,7 +143,9 @@ export default [
     },
     "active": true,
     "halted": true,
-    "created_at": "2026-12-01T09:00:00Z"
+    "created_at": "2026-12-01T09:00:00Z",
+    "archived_at": null,
+    "archived_by": null
   },
   {
     "id": 3,
@@ -170,6 +174,8 @@ export default [
     },
     "active": false,
     "halted": false,
-    "created_at": "2026-12-01T09:00:00Z"
+    "created_at": "2026-12-01T09:00:00Z",
+    "archived_at": "2026-12-01T10:30:00Z",
+    "archived_by": "ann"
   }
 ] satisfies Array<Rule>

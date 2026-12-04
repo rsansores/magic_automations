@@ -3,7 +3,7 @@
 // automations. Every view of the package, styled by demo.css over the
 // `ma-*` classes, over made-up data; the backtest runs in the browser
 // (ledger.ts) where an app would call its server.
-import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowReactive, shallowRef } from 'vue'
 import {
   BacktestPanel,
   DescribeBox,
@@ -19,6 +19,7 @@ import {
   type Drafted,
   type Messages,
   type Rule,
+  type RuleStatus,
   type Saving,
   type SharedFact,
 } from '../src/index.js'
@@ -47,6 +48,14 @@ window.addEventListener('hashchange', follow)
 onBeforeUnmount(() => window.removeEventListener('hashchange', follow))
 
 const query = ref('')
+// The live automations, or the archived; restoring one brings it back
+// inactive, as the engine does.
+const status = ref<RuleStatus>('live')
+const listed = reactive(rules)
+const restore = (r: Rule) => {
+  r.archived_at = null
+  r.archived_by = null
+}
 const factQuery = ref('')
 const rule = computed<Rule | null>(() => {
   const r = route.value
@@ -159,15 +168,22 @@ const open = (r: Rule) => (location.hash = `#/rules/${r.id}`)
         <div class="demo-head">
           <h1>Automations</h1>
           <input v-model="query" type="search" class="demo-search" placeholder="Search rules" />
+          <select v-model="status" class="demo-search" aria-label="Status">
+            <option value="live">Live</option>
+            <option value="archived">Archived</option>
+          </select>
           <a class="demo-new" href="#/new">New automation</a>
         </div>
         <RuleList
-          :rules="rules"
+          :rules="listed"
           :query="query"
+          :status="status"
+          restorable
           :catalogue="catalogue"
           :names="names"
           :messages="messages"
           @open="open"
+          @restore="restore"
         >
           <template #activity="{ row }">
             <span v-if="activity.has(row.id)" class="demo-activity">

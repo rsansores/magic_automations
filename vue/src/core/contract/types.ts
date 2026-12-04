@@ -517,7 +517,8 @@ export type Rule = {
 id: RuleId, 
 /**
  * Whose it is, as the application names them: a tenant, an account.
- * No two rules of one owner have one name.
+ * No two live rules of one owner have one name: an archived rule's
+ * name is free.
  */
 owner: string, 
 /**
@@ -544,7 +545,22 @@ halted: boolean,
 /**
  * When it was created.
  */
-created_at: string, };
+created_at: string, 
+/**
+ * When it was archived ([`Engine::archive_in`]); none for a live rule.
+ * An archived rule is inactive, and nothing runs it until it is
+ * restored and activated again.
+ */
+archived_at: string | null, 
+/**
+ * Who archived it, if the application said.
+ */
+archived_by: string | null, };
+
+/**
+ * Which of an owner's rules `Engine::rules` reads.
+ */
+export type RuleStatus = "live" | "archived";
 
 /**
  * One version of a rule, as it was saved. Serialized for a front end, its
@@ -788,9 +804,14 @@ reason: string, } | { "outcome": "dead",
  */
 reason: string, } | { "outcome": "cancelled", 
 /**
- * Why.
+ * Why: what a front end words in its language.
  */
-reason: string, } | { "outcome": "asked", 
+cause: CancelCause, 
+/**
+ * What else there is to say, as the engine words it: the failure
+ * a retry cancelled would have run again for.
+ */
+detail?: string | null, } | { "outcome": "asked", 
 /**
  * Until when.
  */
@@ -805,9 +826,14 @@ by: string, } | { "outcome": "rejected",
 by: string, } | { "outcome": "expired" } | { "outcome": "still_holds" } | { "outcome": "no_longer_holds" };
 
 /**
+ * Why a job was cancelled.
+ */
+export type CancelCause = "new_version" | "deactivated" | "archived";
+
+/**
  * How a run ended.
  */
-export type RunOutcome = { "outcome": "completed" } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
+export type RunOutcome = { "outcome": "completed" } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
 /**
  * Why.
  */

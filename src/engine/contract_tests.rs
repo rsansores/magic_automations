@@ -170,9 +170,12 @@ fn rules() -> Vec<Rule> {
             name: name.into(),
             version: if id == 1 { 3 } else { 1 },
             definition,
-            active: id != 3,
+            active: id == 1 || id == 2,
             halted: id == 2,
             created_at: at(0),
+            // The last is archived: what a list of the archived reads.
+            archived_at: (id == 3).then(|| at(90)),
+            archived_by: (id == 3).then(|| "ann".to_owned()),
         })
         .collect()
 }
@@ -396,7 +399,26 @@ fn ai_log() -> Vec<LogEntry> {
             step: "actions[1].then[0]".into(),
             action: "send".into(),
             outcome: Outcome::Cancelled {
-                reason: "the rule was deactivated".into(),
+                cause: CancelCause::Deactivated,
+                detail: None,
+            },
+        },
+        Entry::Action {
+            job: JobId(19),
+            step: "actions[1]".into(),
+            action: "follow_up".into(),
+            outcome: Outcome::Cancelled {
+                cause: CancelCause::NewVersion,
+                detail: None,
+            },
+        },
+        Entry::Action {
+            job: JobId(20),
+            step: "actions[1].then[0]".into(),
+            action: "send".into(),
+            outcome: Outcome::Cancelled {
+                cause: CancelCause::Archived,
+                detail: Some("503".into()),
             },
         },
         Entry::Action {
@@ -1260,6 +1282,7 @@ fn the_packages_types_are_generated_from_these() {
         (JobId::docs(), JobId::decl(&cfg)),
         (RunId::docs(), RunId::decl(&cfg)),
         (Rule::docs(), Rule::decl(&cfg)),
+        (RuleStatus::docs(), RuleStatus::decl(&cfg)),
         (Version::docs(), Version::decl(&cfg)),
         (Invalid::docs(), Invalid::decl(&cfg)),
         (LogEntry::docs(), LogEntry::decl(&cfg)),
@@ -1267,6 +1290,7 @@ fn the_packages_types_are_generated_from_these() {
         (Cause::docs(), Cause::decl(&cfg)),
         (Guard::docs(), Guard::decl(&cfg)),
         (Outcome::docs(), Outcome::decl(&cfg)),
+        (CancelCause::docs(), CancelCause::decl(&cfg)),
         (RunOutcome::docs(), RunOutcome::decl(&cfg)),
         (Cost::docs(), Cost::decl(&cfg)),
         (Drafted::docs(), Drafted::decl(&cfg)),

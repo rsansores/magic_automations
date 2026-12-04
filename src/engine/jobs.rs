@@ -6,8 +6,8 @@ use super::log::{self, key_of, Place};
 use super::run::sends;
 use super::template::{self, Bindings};
 use super::{
-    time, Action, Channel, Content, Definition, Document, DocumentRequest, Engine, Entry, Error,
-    Execution, Failure, JobId, Notice, Origin, Outcome, Question, RuleId, RunId,
+    time, Action, CancelCause, Channel, Content, Definition, Document, DocumentRequest, Engine,
+    Entry, Error, Execution, Failure, JobId, Notice, Origin, Outcome, Question, RuleId, RunId,
 };
 use crate::value::clamped;
 use crate::Value;
@@ -32,7 +32,8 @@ pub enum JobState {
     /// It failed for good, or as often as it may: it runs again only when
     /// retried by hand ([`Engine::retry`]).
     Dead,
-    /// It will not run: its rule was deactivated, or a new version came.
+    /// It will not run: its rule was deactivated or archived, or a new
+    /// version came.
     Cancelled,
 }
 
@@ -122,7 +123,7 @@ pub(crate) struct Enqueue<'a> {
     pub(crate) parent: Option<&'a str>,
     pub(crate) bindings: &'a Bindings,
     pub(crate) now: SystemTime,
-    pub(crate) cancelled: Option<&'a str>,
+    pub(crate) cancelled: Option<CancelCause>,
 }
 
 /// Makes `actions` jobs, each once: a follow-up runs when its wait is over
@@ -186,13 +187,14 @@ pub(crate) async fn enqueue(
         .fetch_optional(&mut *conn)
         .await?;
         let Some(id) = id.map(JobId) else { continue };
-        if let Some(reason) = cancelled {
+        if let Some(cause) = cancelled {
             let entry = Entry::Action {
                 job: id,
                 step,
                 action: action.kind().to_owned(),
                 outcome: Outcome::Cancelled {
-                    reason: reason.to_owned(),
+                    cause,
+                    detail: None,
                 },
             };
             log::write(conn, now, place, &entry).await?;
@@ -204,28 +206,44 @@ pub(crate) async fn enqueue(
     Ok(jobs)
 }
 
-/// Makes what runs after `job` jobs: cancelled when the rule was
-/// deactivated meanwhile, as every job of it that had not run was.
+/// Why the jobs of `rule` that have not run are cancelled now, if they
+/// are: it is archived, or inactive. The rule is held until the
+/// transaction `conn` is in ends, so that an archive or a deactivation
+/// waits for what is written under it, and cancels it too.
+pub(crate) async fn stopped(
+    conn: &mut PgConnection,
+    rule: RuleId,
+) -> Result<Option<CancelCause>, sqlx::Error> {
+    let state: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT active, archived_at IS NOT NULL FROM magic_automations.rules \
+         WHERE id = $1 FOR SHARE",
+    )
+    .bind(rule.0)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match state {
+        Some((_, true)) => Some(CancelCause::Archived),
+        Some((true, false)) => None,
+        Some((false, false)) | None => Some(CancelCause::Deactivated),
+    })
+}
+
+/// Makes what runs after `job` jobs: cancelled, for `stopped`, when the
+/// rule stopped meanwhile, as every job of it that had not run was.
 async fn then_runs(
     conn: &mut PgConnection,
-    definition: &Definition,
     job: &Claimed,
-    then: &[Action],
-    bindings: &Bindings,
+    (then, bindings): (&[Action], &Bindings),
     now: SystemTime,
+    stopped: Option<CancelCause>,
 ) -> Result<(), sqlx::Error> {
-    let active: bool =
-        sqlx::query_scalar("SELECT active FROM magic_automations.rules WHERE id = $1 FOR SHARE")
-            .bind(job.rule.0)
-            .fetch_one(&mut *conn)
-            .await?;
     let to = Enqueue {
-        definition,
+        definition: &job.definition,
         firing: job.firing(),
         parent: Some(&job.step),
         bindings,
         now,
-        cancelled: (!active).then_some("the rule was deactivated"),
+        cancelled: stopped,
     };
     enqueue(conn, to, then).await.map(drop)
 }
@@ -367,12 +385,13 @@ impl Ran {
     }
 }
 
-/// Cancels the jobs of `rule` that `which` takes, logging each.
+/// Cancels the jobs of `rule` that `which` takes, for `cause`, logging
+/// each.
 pub(crate) async fn cancel(
     conn: &mut PgConnection,
     rule: RuleId,
     which: Cancel,
-    reason: &str,
+    cause: CancelCause,
     now: SystemTime,
 ) -> Result<(), sqlx::Error> {
     let kinds = match which {
@@ -400,7 +419,8 @@ pub(crate) async fn cancel(
             step,
             action: kind,
             outcome: Outcome::Cancelled {
-                reason: reason.to_owned(),
+                cause,
+                detail: None,
             },
         };
         log::write(conn, now, place, &entry).await?;
@@ -522,15 +542,30 @@ impl Engine {
         };
         let now = self.now();
         let mut tx = self.pool().begin().await?;
-        let (updated, outcome) = match ran {
+        // What this job leaves to run — what runs after it, an approval, a
+        // retry — is cancelled if the rule stopped while it ran: the rule is
+        // held first, as an archive or a deactivation holds it before it
+        // cancels.
+        let retries = matches!(&ran, Err(failure)
+            if failure.is_transient() && job.attempts < self.0.settings.attempts);
+        let leaves = match &ran {
+            Ok(ran) => ran.then.is_some() || ran.waits.is_some(),
+            Err(_) => retries,
+        };
+        let stopped = match leaves {
+            true => stopped(&mut tx, job.rule).await?,
+            false => None,
+        };
+        let (updated, outcomes) = match ran {
             Ok(ran) => {
-                let (state, run_at) = match ran.waits {
-                    Some(until) => ("waiting", until),
-                    None => ("done", now),
+                let (state, run_at) = match (ran.waits, stopped) {
+                    (Some(_), Some(_)) => ("cancelled", now),
+                    (Some(until), None) => ("waiting", until),
+                    (None, _) => ("done", now),
                 };
                 let updated = sqlx::query(
                     "UPDATE magic_automations.jobs SET state = $2, run_at = $3, error = NULL, \
-                         finished_at = CASE WHEN $2 = 'done' THEN $4 END \
+                         finished_at = CASE WHEN $2 <> 'waiting' THEN $4 END \
                      WHERE id = $1 AND state = 'running'",
                 )
                 .bind(job.id.0)
@@ -542,36 +577,64 @@ impl Engine {
                 .rows_affected();
                 if updated > 0 {
                     if let Some((then, bindings)) = &ran.then {
-                        then_runs(&mut tx, definition, &job, then, bindings, now).await?;
+                        then_runs(&mut tx, &job, (then, bindings), now, stopped).await?;
                     }
                 }
-                (updated, ran.outcome)
-            }
-            Err(failure) if failure.is_transient() && job.attempts < self.0.settings.attempts => {
-                let mut at = now + self.backoff(job.attempts);
-                if let (Action::Send { .. }, Some(quiet)) =
-                    (&job.action, &definition.guards.quiet_hours)
-                {
-                    at = time::quiet_until(&mut tx, quiet, &definition.time_zone, at)
-                        .await?
-                        .unwrap_or(at);
+                let mut outcomes = vec![ran.outcome];
+                if let (Some(_), Some(cause)) = (ran.waits, stopped) {
+                    // The approval was asked for: nobody's answer counts now.
+                    outcomes.push(Outcome::Cancelled {
+                        cause,
+                        detail: None,
+                    });
                 }
-                let updated = sqlx::query(
-                    "UPDATE magic_automations.jobs SET state = 'pending', run_at = $2, error = $3 \
-                     WHERE id = $1 AND state = 'running'",
-                )
-                .bind(job.id.0)
-                .bind(clamped(at))
-                .bind(failure.reason())
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-                let outcome = Outcome::Retrying {
-                    attempt: job.attempts,
-                    at,
-                    reason: failure.reason().to_owned(),
-                };
-                (updated, outcome)
+                (updated, outcomes)
+            }
+            Err(failure) if retries => {
+                if let Some(cause) = stopped {
+                    let updated = sqlx::query(
+                        "UPDATE magic_automations.jobs \
+                         SET state = 'cancelled', error = $2, finished_at = $3 \
+                         WHERE id = $1 AND state = 'running'",
+                    )
+                    .bind(job.id.0)
+                    .bind(failure.reason())
+                    .bind(clamped(now))
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                    let outcome = Outcome::Cancelled {
+                        cause,
+                        detail: Some(failure.reason().to_owned()),
+                    };
+                    (updated, vec![outcome])
+                } else {
+                    let mut at = now + self.backoff(job.attempts);
+                    if let (Action::Send { .. }, Some(quiet)) =
+                        (&job.action, &definition.guards.quiet_hours)
+                    {
+                        at = time::quiet_until(&mut tx, quiet, &definition.time_zone, at)
+                            .await?
+                            .unwrap_or(at);
+                    }
+                    let updated = sqlx::query(
+                        "UPDATE magic_automations.jobs \
+                         SET state = 'pending', run_at = $2, error = $3 \
+                         WHERE id = $1 AND state = 'running'",
+                    )
+                    .bind(job.id.0)
+                    .bind(clamped(at))
+                    .bind(failure.reason())
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                    let outcome = Outcome::Retrying {
+                        attempt: job.attempts,
+                        at,
+                        reason: failure.reason().to_owned(),
+                    };
+                    (updated, vec![outcome])
+                }
             }
             Err(failure) => {
                 let updated = sqlx::query(
@@ -587,15 +650,17 @@ impl Engine {
                 let outcome = Outcome::Dead {
                     reason: failure.reason().to_owned(),
                 };
-                (updated, outcome)
+                (updated, vec![outcome])
             }
         };
         if updated == 0 {
             // Given up meanwhile, as interrupted: that is what the log says.
-            tracing::warn!(job = %job.id, "automations: a job ended after it was given up: {outcome:?}");
+            tracing::warn!(job = %job.id, "automations: a job ended after it was given up: {outcomes:?}");
             return Ok(());
         }
-        log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
+        for outcome in outcomes {
+            log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -835,6 +900,16 @@ impl Engine {
     async fn answer(&self, job: JobId, by: &str, approved: bool) -> Result<(), Error> {
         let now = self.now();
         let mut tx = self.pool().begin().await?;
+        let rule: Option<i64> =
+            sqlx::query_scalar("SELECT rule_id FROM magic_automations.jobs WHERE id = $1")
+                .bind(job.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let rule = RuleId(rule.ok_or(Error::Job(job, "answered"))?);
+        // The rule before the job, as an archive or a deactivation takes
+        // them: one waits for the other, and an approval it cancelled is
+        // answered no more.
+        let stopped = stopped(&mut tx, rule).await?;
         let row: Option<ClaimedRow> = sqlx::query_as(&format!(
             "UPDATE magic_automations.jobs j SET state = 'done', finished_at = $2 \
              FROM magic_automations.rules r, magic_automations.versions v \
@@ -855,15 +930,8 @@ impl Engine {
         };
         log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
         if approved {
-            then_runs(
-                &mut tx,
-                &job.definition,
-                &job,
-                job.action.then(),
-                &job.bindings,
-                now,
-            )
-            .await?;
+            let then = (job.action.then(), &job.bindings);
+            then_runs(&mut tx, &job, then, now, stopped).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -873,19 +941,25 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Job`] when the job is not dead.
+    /// [`Error::Job`] when the job is not dead; [`Error::Archived`] when its
+    /// rule is.
     pub async fn retry(&self, job: JobId) -> Result<(), Error> {
         let now = self.now();
         let mut tx = self.pool().begin().await?;
-        let dead: Option<(Json<Action>, Json<Definition>)> = sqlx::query_as(
-            "SELECT j.action, v.definition FROM magic_automations.jobs j \
+        let dead: Option<(Json<Action>, Json<Definition>, i64, bool)> = sqlx::query_as(
+            "SELECT j.action, v.definition, r.id, r.archived_at IS NOT NULL \
+             FROM magic_automations.jobs j \
              JOIN magic_automations.versions v ON v.rule_id = j.rule_id AND v.version = j.version \
-             WHERE j.id = $1 AND j.state = 'dead' FOR UPDATE OF j",
+             JOIN magic_automations.rules r ON r.id = j.rule_id \
+             WHERE j.id = $1 AND j.state = 'dead' FOR UPDATE OF j FOR SHARE OF r",
         )
         .bind(job.0)
         .fetch_optional(&mut *tx)
         .await?;
-        let (action, definition) = dead.ok_or(Error::Job(job, "retried"))?;
+        let (action, definition, rule, archived) = dead.ok_or(Error::Job(job, "retried"))?;
+        if archived {
+            return Err(Error::Archived(RuleId(rule)));
+        }
         let at = match (action.0, &definition.0.guards.quiet_hours) {
             (Action::Send { .. }, Some(quiet)) => {
                 time::quiet_until(&mut tx, quiet, &definition.0.time_zone, now)

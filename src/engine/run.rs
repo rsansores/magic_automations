@@ -258,8 +258,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownRule`], [`Error::Inactive`]; and as
-    /// [`Engine::handle`].
+    /// [`Error::UnknownRule`], [`Error::Archived`], [`Error::Inactive`];
+    /// and as [`Engine::handle`].
     pub async fn run(
         &self,
         rule: RuleId,
@@ -268,6 +268,9 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
+        if rule.is_archived() {
+            return Err(Error::Archived(rule.id));
+        }
         if !rule.active {
             return Err(Error::Inactive(rule.id));
         }
@@ -289,13 +292,17 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Inactive`],
+    /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Archived`],
+    /// [`Error::Inactive`],
     /// [`Error::Sweeping`] while another sweep of it runs; and as
     /// [`Engine::handle`].
     pub async fn sweep(&self, rule: RuleId) -> Result<RunId, Error> {
         let rule = self.rule(rule).await?;
         if !matches!(rule.definition.trigger, Trigger::Sweep { .. }) {
             return Err(Invalid::new("trigger", "only a sweep rule is swept").into());
+        }
+        if rule.is_archived() {
+            return Err(Error::Archived(rule.id));
         }
         if !rule.active {
             return Err(Error::Inactive(rule.id));
@@ -432,8 +439,11 @@ impl Engine {
     /// The run `go` spawns: its lease taken first, if it takes one, then
     /// logged from what set it off to how it ended, its lease released on
     /// every path. [`Error::Sweeping`] when the rule's lease, or its tick,
-    /// could not be taken — another sweep holds the rule, the tick was
-    /// taken, the rule was deactivated or saved anew: nothing ran.
+    /// could not be taken — another sweep holds the rule, or the tick was
+    /// taken, the rule deactivated, archived or saved anew since it was
+    /// due; a sweep asked for of a rule deactivated or archived since it was
+    /// read answers [`Error::Inactive`] or [`Error::Archived`]: nothing
+    /// ran.
     async fn whole_run(
         &self,
         rule: &Rule,
@@ -445,7 +455,21 @@ impl Engine {
     ) -> Result<RunId, Error> {
         let taken = match take {
             Take::Nothing => true,
-            Take::Rule => lease::take(&mut *self.pool().acquire().await?, rule.id, run).await?,
+            Take::Rule => {
+                let mut conn = self.pool().acquire().await?;
+                let taken = lease::take(&mut conn, rule.id, run).await?;
+                if !taken {
+                    // Archived or deactivated since it was read, it is not swept.
+                    let now = self.rule_in(&mut conn, rule.id).await?;
+                    if now.is_archived() {
+                        return Err(Error::Archived(rule.id));
+                    }
+                    if !now.active {
+                        return Err(Error::Inactive(rule.id));
+                    }
+                }
+                taken
+            }
             Take::Tick { version, next, now } => {
                 let mut conn = self.pool().acquire().await?;
                 lease::take_tick(&mut conn, rule.id, run, version, next, now).await?
@@ -569,8 +593,8 @@ impl Engine {
                     .await?;
                 let mut tx = self.pool().begin().await?;
                 // Applied only while the rule is still this sweep's.
-                if !lease::fence(&mut tx, rule.id, run).await? {
-                    return Ok(RunOutcome::LeaseLost);
+                if let Some(lost) = lease::fence(&mut tx, rule.id, run).await? {
+                    return Ok(lost);
                 }
                 let entered = transitions(&mut tx, rule, read).await?;
                 tx.commit().await?;
@@ -587,8 +611,9 @@ impl Engine {
                 break;
             }
             if sweep && renewed.elapsed() > lease::LEASE / 4 {
-                if !lease::renew(&mut *self.pool().acquire().await?, rule.id, run).await? {
-                    outcome = RunOutcome::LeaseLost;
+                let mut conn = self.pool().acquire().await?;
+                if let Some(lost) = lease::renew(&mut conn, rule.id, run).await? {
+                    outcome = lost;
                     break;
                 }
                 renewed = Instant::now();
@@ -628,8 +653,12 @@ impl Engine {
                 // What fired already, or a guard holds back, is not worth
                 // the AI's time.
                 let mut tx = self.pool().begin().await?;
-                if sweep && !lease::fence(&mut tx, rule.id, run).await? {
-                    outcome = RunOutcome::LeaseLost;
+                let lost = match sweep {
+                    true => lease::fence(&mut tx, rule.id, run).await?,
+                    false => None,
+                };
+                if let Some(lost) = lost {
+                    outcome = lost;
                     break;
                 }
                 let at = self.now();
@@ -652,8 +681,8 @@ impl Engine {
                         if !holds {
                             if sweep {
                                 let mut tx = self.pool().begin().await?;
-                                if !lease::fence(&mut tx, rule.id, run).await? {
-                                    outcome = RunOutcome::LeaseLost;
+                                if let Some(lost) = lease::fence(&mut tx, rule.id, run).await? {
+                                    outcome = lost;
                                     break;
                                 }
                                 hold(&mut tx, rule.id, &subject).await?;
@@ -817,10 +846,11 @@ impl Engine {
             .execute(&mut *tx)
             .await?;
         let now = self.now();
-        type State = (bool, bool, i32, bool, Option<i64>);
+        type State = (bool, bool, i32, bool, Option<i64>, bool);
         let state: Option<State> = sqlx::query_as(
             "SELECT active, halted, version, \
-                    (SELECT halted FROM magic_automations.engine WHERE id = 1), sweep_run \
+                    (SELECT halted FROM magic_automations.engine WHERE id = 1), sweep_run, \
+                    archived_at IS NOT NULL \
              FROM magic_automations.rules WHERE id = $1 FOR SHARE",
         )
         .bind(firing.rule.0)
@@ -828,11 +858,12 @@ impl Engine {
         .await?;
         let stopped = match state {
             None => Some(RunOutcome::Deactivated),
-            Some((_, halted, _, all, _)) if halted || all => Some(RunOutcome::Halted),
+            Some((.., true)) => Some(RunOutcome::Archived),
+            Some((_, halted, _, all, ..)) if halted || all => Some(RunOutcome::Halted),
             Some((false, ..)) => Some(RunOutcome::Deactivated),
             Some((_, _, version, ..)) if version != firing.version => Some(RunOutcome::Superseded),
             // A sweep fires only while the rule is still its own.
-            Some((.., holder)) if sweep && holder != Some(firing.run.0) => {
+            Some((.., holder, _)) if sweep && holder != Some(firing.run.0) => {
                 Some(RunOutcome::LeaseLost)
             }
             Some(_) => None,

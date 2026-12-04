@@ -235,13 +235,54 @@ export default [
       "action": "send",
       "outcome": {
         "outcome": "cancelled",
-        "reason": "the rule was deactivated"
+        "cause": "deactivated"
       }
     }
   },
   {
     "id": 113,
     "at": "2026-12-01T10:53:00Z",
+    "run": 42,
+    "rule": 2,
+    "version": 1,
+    "key": [
+      "0b0f5a52-3c5e-4f6e-9d43-0d1b2c3d4e5f"
+    ],
+    "entry": {
+      "kind": "action",
+      "job": 19,
+      "step": "actions[1]",
+      "action": "follow_up",
+      "outcome": {
+        "outcome": "cancelled",
+        "cause": "new_version"
+      }
+    }
+  },
+  {
+    "id": 114,
+    "at": "2026-12-01T10:54:00Z",
+    "run": 42,
+    "rule": 2,
+    "version": 1,
+    "key": [
+      "0b0f5a52-3c5e-4f6e-9d43-0d1b2c3d4e5f"
+    ],
+    "entry": {
+      "kind": "action",
+      "job": 20,
+      "step": "actions[1].then[0]",
+      "action": "send",
+      "outcome": {
+        "outcome": "cancelled",
+        "cause": "archived",
+        "detail": "503"
+      }
+    }
+  },
+  {
+    "id": 115,
+    "at": "2026-12-01T10:55:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -260,8 +301,8 @@ export default [
     }
   },
   {
-    "id": 114,
-    "at": "2026-12-01T10:54:00Z",
+    "id": 116,
+    "at": "2026-12-01T10:56:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -279,8 +320,8 @@ export default [
     }
   },
   {
-    "id": 115,
-    "at": "2026-12-01T10:55:00Z",
+    "id": 117,
+    "at": "2026-12-01T10:57:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -298,8 +339,8 @@ export default [
     }
   },
   {
-    "id": 116,
-    "at": "2026-12-01T10:56:00Z",
+    "id": 118,
+    "at": "2026-12-01T10:58:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,

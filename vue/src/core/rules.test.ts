@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import rules from './contract/fixtures/rules.js'
 import versions from './contract/fixtures/versions.js'
-import { ruleRow, searchRules, stateOf, versionRows } from './rules.js'
+import { ruleRow, searchRules, stateOf, statusOf, versionRows } from './rules.js'
 
 describe('the list of rules', () => {
   it('shows each rule’s subject, trigger, actions, AI and state', () => {
@@ -17,9 +17,12 @@ describe('the list of rules', () => {
         'active',
       ],
       ['Big orders the AI doubts', 'orders', 'event', ['approval', 'execute', 'ask', 'send'], true, 'halted'],
-      ['Welcome', 'customers', 'manual', ['send'], false, 'inactive'],
+      ['Welcome', 'customers', 'manual', ['send'], false, 'archived'],
     ])
     expect(stateOf({ active: false, halted: true })).toBe('halted')
+    expect(stateOf({ active: false, halted: false, archived_at: null })).toBe('inactive')
+    expect(stateOf({ active: false, halted: true, archived_at: '2026-12-01T10:30:00Z' })).toBe('archived')
+    expect(rules.map(statusOf)).toEqual(['live', 'live', 'archived'])
   })
 
   it('is searched by name and subject, case and accents aside', () => {
