@@ -16,7 +16,8 @@ change, and the catalogue of a schema that has views changes with them
   (`agents_tenant_id_responsible_user_id_fkey`,
   `agents_by_agents_tenant_id_responsible_user_id_fkey`). A key whose
   columns all share their names, or that leaves more than one, is named
-  after its constraint still. A rule or a calculated fact whose path walks
+  after its constraint still, unless `Introspection::tenant_column` names
+  the tenant's (below). A rule or a calculated fact whose path walks
   such a relation by its old name fails its check, naming the segment;
   `Relation::constraint` is the old name, to rewrite the paths by. No alias
   is kept: two names for one relation would be two in every picker and
@@ -45,9 +46,11 @@ change, and the catalogue of a schema that has views changes with them
   relation both ways named as a foreign key's is. An aggregation over a
   view's rows related to a subject — a count of a device's events of some
   types in 24 hours — is a grouped subquery of the one statement, as over
-  a table. A reference names the target's primary key. A declaration of
-  what is no view the role can read, of a column it cannot read, of a
-  target it cannot read or by other columns than its key, is
+  a table. A reference names a key of the target: a table's primary key
+  or a unique key, as a foreign key may, or a view's declared primary
+  key. A declaration of what is no view the role can read, of a column it
+  cannot read, of a target it cannot read or by other columns than a key,
+  is
   `Error::InvalidView`, a new variant. `Catalog::introspect_in` is
   `introspect_with` with its schemas, kept as the shorthand `introspect`
   is. `Introspection::tenant_column` names the tenant's column for a key

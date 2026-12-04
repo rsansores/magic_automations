@@ -3,12 +3,14 @@ use crate::model::FieldType;
 use crate::options::declare;
 use crate::role::holds_row_security;
 use crate::{Catalog, Error, Introspection};
+use sqlx::types::Json;
 use sqlx::PgPool;
 
 /// The ordinary and partitioned tables and the views of the schemas —
 /// partitions left out, a partition is read through its table, and an
 /// extension's tables and views, which are the extension's and not the
-/// application's — with their primary keys, and whether a view is
+/// application's — with their primary keys, the columns of each of their
+/// unique keys a foreign key may reference, and whether a view is
 /// `security_barrier` or `security_invoker`. A materialized view is left
 /// out: no row-level security applies to one, and it cannot filter by the
 /// session reading it. A privilege function answers NULL for a table
@@ -24,6 +26,15 @@ SELECT c.oid::int8, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg
                JOIN pg_attribute a ON a.attrelid = pk.conrelid AND a.attnum = k.attnum
               WHERE pk.conrelid = c.oid AND pk.contype = 'p'
               ORDER BY k.i),
+       COALESCE((SELECT json_agg(ARRAY(SELECT a.attname::text
+                                         FROM unnest(i.indkey) WITH ORDINALITY k(attnum, o)
+                                         JOIN pg_attribute a
+                                           ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                                        WHERE k.o <= i.indnkeyatts
+                                        ORDER BY k.o))
+                   FROM pg_index i
+                  WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid
+                    AND i.indpred IS NULL AND i.indexprs IS NULL), '[]'::json),
        c.relkind = 'v',
        EXISTS (SELECT 1 FROM pg_options_to_table(c.reloptions)
                 WHERE CASE WHEN option_name IN ('security_barrier', 'security_invoker')
@@ -118,6 +129,7 @@ type TableRow = (
     Option<String>,
     bool,
     Vec<String>,
+    Json<Vec<Vec<String>>>,
     bool,
     bool,
 );
@@ -235,7 +247,7 @@ impl Catalog {
     /// `BYPASSRLS`;
     /// [`Error::InvalidView`] when a view's keys are declared of what is no
     /// view the role can read, or name a column it cannot read, or a target
-    /// by other columns than its primary key;
+    /// by other columns than a key of it;
     /// [`Error::DuplicateSubject`] when it can read two tables or views of
     /// one name in two of the schemas; [`Error::Database`] when a query
     /// fails.
@@ -290,17 +302,26 @@ impl Catalog {
             tables: tables
                 .into_iter()
                 .map(
-                    |(id, schema, name, description, readable, primary_key, view, guarded)| {
-                        RawTable {
-                            id,
-                            schema,
-                            name,
-                            description,
-                            readable,
-                            primary_key,
-                            view,
-                            guarded,
-                        }
+                    |(
+                        id,
+                        schema,
+                        name,
+                        description,
+                        readable,
+                        primary_key,
+                        Json(unique_keys),
+                        view,
+                        guarded,
+                    )| RawTable {
+                        id,
+                        schema,
+                        name,
+                        description,
+                        readable,
+                        primary_key,
+                        unique_keys,
+                        view,
+                        guarded,
                     },
                 )
                 .collect(),

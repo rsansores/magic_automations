@@ -45,8 +45,8 @@ pub enum Error {
     /// A view's keys were declared ([`View`](crate::View)) so that they
     /// cannot be: no view of the schemas introspected is so named, or the
     /// role cannot read it; a column is repeated, or not one the role can
-    /// read; the subject referenced is not there, or its primary key is not
-    /// the columns referenced; or the view is declared twice, or two of its
+    /// read; the subject referenced is not there, or the columns referenced
+    /// are no key of it; or the view is declared twice, or two of its
     /// references are from the same columns.
     #[error("the keys declared of the view `{view}`: {reason}")]
     InvalidView {

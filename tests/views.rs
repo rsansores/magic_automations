@@ -372,6 +372,40 @@ async fn a_view_declares_a_primary_key_and_a_reference_to_another_view(pool: PgP
         .unwrap()
         .is_many());
 
+    // A unique key is referenced as a foreign key would reference it.
+    sqlx::raw_sql(
+        "CREATE TABLE machines (id int PRIMARY KEY, tenant_id int NOT NULL, UNIQUE (tenant_id, id));
+         CREATE VIEW machine_events WITH (security_barrier) AS
+         SELECT tenant_id, device_id AS machine_id, event_type_id FROM device_events;
+         GRANT SELECT ON machines, machine_events TO automations_reader;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let machine = |columns: &[&str]| {
+        Introspection::new().view(View::new("machine_events").references(
+            &["tenant_id", "machine_id"],
+            "machines",
+            columns,
+        ))
+    };
+    let catalog = Catalog::introspect_with(&pool, ROLE, &machine(&["tenant_id", "id"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog
+            .subject("machine_events")
+            .unwrap()
+            .relation("machine")
+            .unwrap()
+            .target(),
+        "machines"
+    );
+    let err = Catalog::introspect_with(&pool, ROLE, &machine(&["tenant_id", "tenant_id"]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidView { .. }), "{err}");
+
     let err = Catalog::introspect_with(
         &pool,
         ROLE,

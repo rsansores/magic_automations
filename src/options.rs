@@ -3,8 +3,9 @@ use crate::Error;
 use std::collections::HashSet;
 
 /// What [`Catalog::introspect_with`](crate::Catalog::introspect_with)
-/// reads: the schemas, `public` unless told, and the keys of the views
-/// among them, which the database does not hold.
+/// reads: the schemas, `public` unless told; the keys of the views among
+/// them, which the database does not hold; and the column that names a
+/// row's tenant, for the names of relations.
 ///
 /// ```
 /// use magic_automations::{Introspection, View};
@@ -29,7 +30,7 @@ impl Default for Introspection {
 }
 
 impl Introspection {
-    /// The schema `public`, and no view declared.
+    /// The schema `public`, no view declared and no tenant's column said.
     pub fn new() -> Self {
         Introspection {
             schemas: vec!["public".to_owned()],
@@ -118,8 +119,10 @@ impl View {
     /// A reference from its `columns` to the `target_columns` of `target`
     /// — a table or a view, named as its subject is — as a foreign key
     /// `FOREIGN KEY (columns) REFERENCES target (target_columns)` would be.
-    /// The columns referenced are the target's primary key, in any order;
-    /// its constraint's name is `<view>_<columns joined by _>_fkey`.
+    /// The columns referenced are a key of the target, in any order: a
+    /// table's primary key or one of its unique keys, as a foreign key's
+    /// are, or the primary key a view declares. Its constraint's name is
+    /// `<view>_<columns joined by _>_fkey`.
     #[must_use]
     pub fn references(mut self, columns: &[&str], target: &str, target_columns: &[&str]) -> Self {
         self.references.push(Reference {
@@ -202,13 +205,13 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
                 .map_err(|reason| invalid(format!("it references `{}`: {reason}", r.target)))?;
             readable(raw, table, &r.columns).map_err(invalid)?;
             readable(raw, target, &r.target_columns).map_err(invalid)?;
-            let key: HashSet<&String> = target.primary_key.iter().collect();
-            if key.is_empty() || key != r.target_columns.iter().collect() {
+            let referenced: HashSet<&String> = r.target_columns.iter().collect();
+            let is_key = |key: &Vec<String>| key.iter().collect::<HashSet<_>>() == referenced;
+            if !(is_key(&target.primary_key) || target.unique_keys.iter().any(is_key)) {
                 return Err(invalid(format!(
-                    "it references ({}) of `{}`, whose primary key is ({})",
+                    "it references ({}) of `{}`, which are not its primary key nor a unique key",
                     r.target_columns.join(", "),
                     target.name,
-                    target.primary_key.join(", ")
                 )));
             }
             keys.push(RawForeignKey {
@@ -274,6 +277,11 @@ mod tests {
                 Vec::new()
             } else {
                 vec!["tenant_id".into(), "id".into()]
+            },
+            unique_keys: if view {
+                Vec::new()
+            } else {
+                vec![vec!["tenant_id".into(), "id".into()], vec!["serial".into()]]
             },
             view,
             guarded: view,
@@ -367,6 +375,21 @@ mod tests {
     }
 
     #[test]
+    fn a_view_references_a_table_by_a_unique_key() {
+        let mut raw = raw();
+        raw.columns.push(column(2, "serial_id"));
+        let views = [View::new("device_events").references(&["serial_id"], "devices", &["serial"])];
+        declare(&mut raw, &views).unwrap();
+        let catalog = build("r", raw).unwrap();
+        let serial = catalog
+            .subject("device_events")
+            .unwrap()
+            .relation("serial")
+            .unwrap();
+        assert_eq!(serial.target_columns(), ["serial"]);
+    }
+
+    #[test]
     fn a_view_references_another_by_the_key_it_declares_whatever_their_order() {
         let mut raw = raw();
         raw.tables.push(relation(4, "kinds", true));
@@ -425,7 +448,7 @@ mod tests {
             ),
             (
                 events().references(&["device_id"], "devices", &["id"]),
-                "it references (id) of `devices`, whose primary key is (tenant_id, id)",
+                "it references (id) of `devices`, which are not its primary key nor a unique key",
             ),
             (
                 events().references(
@@ -433,7 +456,7 @@ mod tests {
                     "devices",
                     &["tenant_id", "serial"],
                 ),
-                "it references (tenant_id, serial) of `devices`, whose primary key is (tenant_id, id)",
+                "it references (tenant_id, serial) of `devices`, which are not its primary key nor a unique key",
             ),
             (
                 events()
@@ -447,7 +470,7 @@ mod tests {
             ),
             (
                 events().references(&["tenant_id", "id"], "device_events", &["tenant_id", "id"]),
-                "it references (tenant_id, id) of `device_events`, whose primary key is ()",
+                "it references (tenant_id, id) of `device_events`, which are not its primary key nor a unique key",
             ),
         ];
         for (view, reason) in cases {

@@ -69,6 +69,8 @@ pub(crate) struct RawTable {
     pub(crate) description: Option<String>,
     pub(crate) readable: bool,
     pub(crate) primary_key: Vec<String>,
+    /// The columns of each unique key, the primary key's among them.
+    pub(crate) unique_keys: Vec<Vec<String>>,
     pub(crate) view: bool,
     /// A view that is `security_barrier` or `security_invoker`.
     pub(crate) guarded: bool,
@@ -415,6 +417,7 @@ pub(crate) mod tests {
             description: Some(format!("The {name}.")),
             readable,
             primary_key: vec!["id".into()],
+            unique_keys: vec![vec!["id".into()]],
             view: false,
             guarded: false,
         }

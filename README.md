@@ -102,7 +102,7 @@ in a schema of the crate's own (`magic_automations`), one version per edit.
 
 ```toml
 [dependencies]
-magic_automations = "0.4"
+magic_automations = "0.5"
 ```
 
 1. Create the role automations read as, and grant it what users may
@@ -122,9 +122,9 @@ magic_automations = "0.4"
 - **A subject is a table or view the automations' role can read.**
   `SELECT` on it or on some of its columns, and `USAGE` on its schema.
   What the role is not granted is not in the catalogue, so what an
-  automation can see is what the database says it can. Which rows it sees is still row-level
-  security's to decide, when a fact is read — so the role must be one it
-  holds ([Security](#security)).
+  automation can see is what the database says it can. Which rows it sees
+  is still row-level security's to decide, when a fact is read — so the
+  role must be one it holds ([Security](#security)).
 - **A field is a column the role can read**, typed in a small closed set —
   text, integer, decimal, boolean, timestamp, date, uuid, json, an enum and
   its values, or *other* for the rest — and described by the column's
@@ -243,9 +243,9 @@ A relation's name comes from its own foreign key:
   `responsible_user`. Where every column is shared — `(tenant_id,
   user_id)` to `accounts (tenant_id, user_id)` — the tenant's alone is not
   counted, when `Introspection::tenant_column` names it. A key that leaves
-  not one such column is named after its constraint (name a composite key's constraint for the relation:
-  `CONSTRAINT line FOREIGN KEY (product_id, order_id) REFERENCES
-  order_lines (product_id, order_id)`);
+  not one such column is named after its constraint (name a composite
+  key's constraint for the relation: `CONSTRAINT line FOREIGN KEY
+  (product_id, order_id) REFERENCES order_lines (product_id, order_id)`);
 - one-to-many, back: `<the table holding the key>_by_<that name>`
   (`customers.orders_by_customer`, `districts.transfers_by_origin`,
   `users.agents_by_responsible_user`).
@@ -312,10 +312,11 @@ async fn events(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A reference names the target's primary key — a table's, or the key a
-view target declares — and its constraint is `<view>_<its columns>_fkey`.
-A declaration of what is no view the role can read, of a column it cannot
-read, of a target it cannot read or by other columns than its key, is
+A reference names a key of the target — a table's primary key or one of
+its unique keys, as a foreign key may, or the primary key a view target
+declares — and its constraint is `<view>_<its columns>_fkey`. A
+declaration of what is no view the role can read, of a column it cannot
+read, of a target it cannot read or by other columns than a key, is
 `Error::InvalidView`. Nothing declared is checked against the rows, so a
 view's key must name one row, as a constraint would make it. The index a
 walk to the view's rows uses is its table's, which the linter cannot see
