@@ -35,11 +35,14 @@ leaving the rule.
   strictly.
 - **`Engine::create_in` and `Engine::edit_in`** save a rule in a
   transaction of the application's, checked against the owner's shared
-  facts as they will be once it commits: the shared facts a saving makes or
+  facts as they will be once it commits, read once the transaction holds
+  the owner (**`Engine::lock_owner`**, which every save and rename of the
+  owner's rules holds, so that none comes between what was read and what
+  is saved): the shared facts a saving makes or
   changes, or a shared fact renamed and every rule that names it, are
   stored with the rules or not at all. **`Engine::rename_shared_in`**
-  renames a shared fact in every rule of the owner that names it, the rules
-  read and locked in that transaction, and refuses one that would not check
+  renames a shared fact in every rule of the owner that names it, the owner
+  held in that transaction, and refuses one that would not check
   renamed — its own fact named so, say — naming it (`Error::Renaming`).
   **`Engine::check_with`** checks a
   rule with shared facts given — each other rule a shared fact changed

@@ -610,21 +610,26 @@ with the shared facts as they will be — and answers them. The application
 stores what the saving makes and changes and saves the rule in one
 transaction of its own, `Engine::create_in` or `Engine::edit_in` checking
 the rule against those facts rather than what `SharedFacts` says before the
-transaction commits: a refusal of either stores neither.
+transaction commits: a refusal of either stores neither. It reads the
+owner's shared facts in that transaction once it holds the owner
+(`Engine::lock_owner`), which every save and rename of the owner's rules
+holds too: no rename comes between what it read and what it saves.
 
 ```rust,no_run
-use magic_automations::engine::{Engine, Error, RuleId, Saving, SharedFact};
+use magic_automations::engine::{Definition, Engine, Error, RuleId, Saving, SharedFact};
 
+# async fn stored(tx: &mut sqlx::PgConnection, owner: &str) -> Vec<SharedFact> { Vec::new() }
 async fn save(
     engine: &Engine,
     pool: &sqlx::PgPool,
     owner: &str,
-    editing: Option<(RuleId, &magic_automations::engine::Definition)>,
+    editing: Option<(RuleId, &Definition)>,
     saving: Saving,
-    stored: Vec<SharedFact>, // the owner's, as kept
 ) -> Result<RuleId, Error> {
-    let after = engine.check_saving(&saving, &stored, editing.map(|(_, previous)| previous))?;
     let mut tx = pool.begin().await?;
+    engine.lock_owner(&mut tx, owner).await?;
+    let shared = stored(&mut tx, owner).await; // the owner's, as kept
+    let after = engine.check_saving(&saving, &shared, editing.map(|(_, previous)| previous))?;
     // The application's own: `saving.create` inserted and `saving.update`
     // updated in its shared facts, in `tx`.
     let id = match editing {
@@ -649,9 +654,8 @@ says which shared facts a rule names — so how many rules use one (the
 editor's `SharedFact::rules`, which is never stored), which, and whether
 one may be archived — and `Definition::rename_shared` renames one in a rule.
 A rename is the shared fact and every rule that names it, in one
-transaction: the application renames its shared fact and
-`Engine::rename_shared_in` renames it in every rule of the owner, read and
-locked in that transaction, each a new version — whose follow-ups and
+transaction, holding the owner: the application renames its shared fact
+and `Engine::rename_shared_in` renames it in every rule of the owner, each a new version — whose follow-ups and
 approvals that wait are cancelled, as any new version's are. It refuses a
 name that does not check, and a rule whose own fact has the new name or
 that would not check renamed (`Error::Renaming`, naming the rule).

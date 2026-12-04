@@ -2190,9 +2190,11 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         .unwrap();
     let shared = stored("acme").await;
     let rename = |to: &'static str| {
-        let (engine, pool, shared) = (engine.clone(), pool.clone(), shared.clone());
+        let (engine, pool) = (engine.clone(), pool.clone());
         async move {
             let mut tx = pool.begin().await.unwrap();
+            engine.lock_owner(&mut tx, "acme").await?;
+            let shared = Kept(pool.clone()).shared("acme").await.unwrap();
             sqlx::query(
                 "UPDATE shared_facts SET name = $1 WHERE owner = 'acme' AND name = 'spent_7d'",
             )
@@ -2266,7 +2268,7 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         .await
         .unwrap();
     let renaming = tokio::spawn(rename("spent_week"));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    waiting(&pool).await;
     assert!(!renaming.is_finished(), "the rename waits for the edit");
     editing.commit().await.unwrap();
     let renamed = renaming.await.unwrap().unwrap();
@@ -2298,11 +2300,81 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
     assert!(same.is_empty());
     tx.commit().await.unwrap();
     assert_eq!(engine.rule(id).await.unwrap().version, 2);
+
+    // A save that comes while a rename is under way reads the shared facts
+    // once the rename is done: an editor still naming the old name is
+    // refused, not saved over the rename.
+    let mut renaming = pool.begin().await.unwrap();
+    engine.lock_owner(&mut renaming, "acme").await.unwrap();
+    sqlx::query("UPDATE shared_facts SET name = 'spent_month' WHERE owner = 'acme'")
+        .execute(&mut *renaming)
+        .await
+        .unwrap();
+    engine
+        .rename_shared_in(
+            &mut renaming,
+            "acme",
+            &shared,
+            "spent_week",
+            "spent_month",
+            None,
+        )
+        .await
+        .unwrap();
+    let previous = engine.rule(id).await.unwrap().definition;
+    let saving = {
+        let (engine, pool) = (engine.clone(), pool.clone());
+        let mut stale = previous.clone();
+        stale.condition = Some("spent_week > 2.0".into());
+        tokio::spawn(async move {
+            let mut tx = pool.begin().await?;
+            engine.lock_owner(&mut tx, "acme").await?;
+            let stored = Kept(pool.clone()).shared("acme").await.unwrap();
+            let after =
+                engine.check_saving(&Saving::new(stale.clone()), &stored, Some(&previous))?;
+            engine.edit_in(&mut tx, id, stale, &after, None).await?;
+            tx.commit().await?;
+            Ok::<_, Error>(())
+        })
+    };
+    waiting(&pool).await;
+    renaming.commit().await.unwrap();
+    match saving.await.unwrap() {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "definition.condition"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        engine
+            .rule(id)
+            .await
+            .unwrap()
+            .definition
+            .condition
+            .as_deref(),
+        Some("spent_month > 5.0")
+    );
     let run = engine
         .run(id, vec![vec![Value::Int(1)]], "r-1", None)
         .await
         .unwrap();
     assert_eq!(outcome(&engine.log(run).await.unwrap()).1, 1);
+}
+
+/// Until another transaction of the database waits for a lock.
+async fn waiting(pool: &PgPool) {
+    loop {
+        let waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waits {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn on_spent() -> Definition {

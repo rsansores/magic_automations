@@ -126,8 +126,9 @@ impl Engine {
         definition: Definition,
         by: Option<&str>,
     ) -> Result<Rule, Error> {
-        let shared = self.shared_of(owner).await?;
         let mut tx = self.pool().begin().await?;
+        self.lock_owner(&mut tx, owner).await?;
+        let shared = self.shared_of(owner).await?;
         let id = self
             .create_in(&mut tx, owner, name, definition, &shared, by)
             .await?;
@@ -142,13 +143,19 @@ impl Engine {
     /// rather than as [`SharedFacts`](super::SharedFacts) says now. The
     /// application stores the shared facts a [`Saving`](super::Saving)
     /// makes or changes in the same transaction: a refusal stores neither.
-    /// Nothing is committed here.
+    /// It reads the owner's shared facts once the transaction holds the
+    /// owner ([`Engine::lock_owner`]), so that no rename or other save of
+    /// the owner's comes between that read and this save. Nothing is
+    /// committed here.
     ///
     /// ```no_run
     /// # use magic_automations::engine::{Engine, Error, RuleId, Saving, SharedFact};
-    /// # async fn save(engine: &Engine, pool: &sqlx::PgPool, saving: Saving, stored: Vec<SharedFact>) -> Result<RuleId, Error> {
-    /// let after = engine.check_saving(&saving, &stored, None)?;
+    /// # async fn stored(tx: &mut sqlx::PgConnection) -> Vec<SharedFact> { Vec::new() }
+    /// # async fn save(engine: &Engine, pool: &sqlx::PgPool, saving: Saving) -> Result<RuleId, Error> {
     /// let mut tx = pool.begin().await?;
+    /// engine.lock_owner(&mut tx, "acme").await?;
+    /// // The application's own: the owner's shared facts, read in `tx`.
+    /// let after = engine.check_saving(&saving, &stored(&mut tx).await, None)?;
     /// // The application's own: `saving.create` and `saving.update` stored in `tx`.
     /// let id = engine.create_in(&mut tx, "acme", "Big spenders", saving.definition, &after, None).await?;
     /// tx.commit().await?;
@@ -173,6 +180,7 @@ impl Engine {
             return Err(Invalid::new("name", "a rule has a name").into());
         }
         let now = clamped(self.now());
+        self.lock_owner(&mut *conn, owner).await?;
         self.checked(&mut *conn, shared, &definition, None).await?;
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
@@ -209,20 +217,19 @@ impl Engine {
         definition: Definition,
         by: Option<&str>,
     ) -> Result<Rule, Error> {
-        // The owner's shared facts are read before the transaction, which
-        // holds no lock while the application answers.
-        let shared = self.shared_of(&self.rule(rule).await?.owner).await?;
+        let owner = self.rule(rule).await?.owner;
         let mut tx = self.pool().begin().await?;
+        self.lock_owner(&mut tx, &owner).await?;
+        let shared = self.shared_of(&owner).await?;
         self.edit_in(&mut tx, rule, definition, &shared, by).await?;
         tx.commit().await?;
         self.rule(rule).await
     }
 
     /// [`Engine::edit`], in the transaction `conn` is in and checked
-    /// against `shared`, as [`Engine::create_in`] is: what an application
-    /// saves with the shared facts it stores, or as each rule a shared fact
-    /// renamed rewrites ([`Definition::rename_shared`]), all or none.
-    /// Nothing is committed here.
+    /// against `shared`, read once the transaction holds the owner, as
+    /// [`Engine::create_in`] is: what an application saves with the shared
+    /// facts it stores. Nothing is committed here.
     ///
     /// # Errors
     ///
@@ -237,6 +244,13 @@ impl Engine {
         by: Option<&str>,
     ) -> Result<(), Error> {
         let now = clamped(self.now());
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT owner FROM magic_automations.rules WHERE id = $1")
+                .bind(rule.0)
+                .fetch_optional(&mut *conn)
+                .await?;
+        self.lock_owner(&mut *conn, &owner.ok_or(Error::UnknownRule(rule))?)
+            .await?;
         let previous = locked(&mut *conn, "r.id = $1", rule.0)
             .await?
             .pop()
@@ -273,22 +287,48 @@ impl Engine {
         Ok(())
     }
 
+    /// Holds `owner` for the transaction `conn` is in, until it ends: every
+    /// save of the owner's rules ([`Engine::create_in`],
+    /// [`Engine::edit_in`], [`Engine::rename_shared_in`], and
+    /// [`Engine::create`] and [`Engine::edit`] in theirs) holds it first,
+    /// so one waits for another. An application that keeps its owners'
+    /// shared facts in the database takes it before it reads them to save,
+    /// so that what it read is what is there when it saves. Taken again in
+    /// the same transaction, it is held already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn lock_owner(&self, conn: &mut PgConnection, owner: &str) -> Result<(), Error> {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtext('magic_automations.owner'), hashtext($1))",
+        )
+        .bind(owner)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
     /// Renames `owner`'s shared fact `from` to `to`, in every rule of the
     /// owner that names it, each a new version
     /// ([`Definition::rename_shared`]), in the transaction `conn` is in —
     /// the application's, which renames the shared fact where it keeps it,
     /// so that the fact and its rules are renamed together or not at all.
-    /// `shared` are the owner's shared facts before the rename. The rules
-    /// are read and locked in the transaction, so an edit saved meanwhile
-    /// is renamed too, never undone. Says the rules renamed. Nothing is
-    /// committed here.
+    /// `shared` are the owner's shared facts before the rename, read once
+    /// the transaction holds the owner ([`Engine::lock_owner`]); while it
+    /// does, no other save of the owner's comes between, so no rule is left
+    /// out of the rename or saved after it naming the old name. Says the
+    /// rules renamed. Nothing is committed here.
     ///
     /// ```no_run
     /// # use magic_automations::engine::{Engine, Error, SharedFact};
-    /// # async fn rename(engine: &Engine, pool: &sqlx::PgPool, stored: Vec<SharedFact>) -> Result<(), Error> {
+    /// # async fn stored(tx: &mut sqlx::PgConnection) -> Vec<SharedFact> { Vec::new() }
+    /// # async fn rename(engine: &Engine, pool: &sqlx::PgPool) -> Result<(), Error> {
     /// let mut tx = pool.begin().await?;
+    /// engine.lock_owner(&mut tx, "acme").await?;
+    /// let shared = stored(&mut tx).await;
     /// // The application's own: its shared fact `spent_30d` named `spent_month`, in `tx`.
-    /// engine.rename_shared_in(&mut tx, "acme", &stored, "spent_30d", "spent_month", None).await?;
+    /// engine.rename_shared_in(&mut tx, "acme", &shared, "spent_30d", "spent_month", None).await?;
     /// tx.commit().await?;
     /// # Ok(())
     /// # }
@@ -310,6 +350,7 @@ impl Engine {
         to: &str,
         by: Option<&str>,
     ) -> Result<Vec<RuleId>, Error> {
+        self.lock_owner(&mut *conn, owner).await?;
         let at = shared
             .iter()
             .position(|s| s.name == from)
