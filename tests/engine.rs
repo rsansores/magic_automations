@@ -1993,6 +1993,18 @@ async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) 
         ["spent_7d"]
     );
     assert_eq!(ran_for_ann(&shop, big.id, "r-1").await, (true, json!(10.0)));
+    // A change to the shared fact is checked against each other rule that
+    // names it: a text no number compares with.
+    let mut text = spent_7d();
+    text.formula = Aggregation::last("orders_by_customer", "status")
+        .by("placed_at")
+        .into();
+    let refused = shop.engine.check_with(&rule, &[text], None).unwrap_err();
+    assert_eq!(refused.part(), "condition");
+    assert!(shop
+        .engine
+        .check_with(&rule, &shop.shared.of("acme"), Some(&rule))
+        .is_ok());
     // Another owner shares nothing of that name.
     match shop
         .engine
@@ -2177,39 +2189,66 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         .await
         .unwrap();
     let shared = stored("acme").await;
-    let mut renamed = shared[0].clone();
-    renamed.name = "spent_week".into();
-    engine.check_shared(&renamed, &[]).unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("UPDATE shared_facts SET name = $2 WHERE owner = 'acme' AND name = $1")
-        .bind("spent_7d")
-        .bind("spent_week")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let facts = engine.facts();
-    for rule in engine.rules("acme").await.unwrap() {
-        if rule.definition.shared_uses(&facts, &shared).is_empty() {
-            continue;
-        }
-        let definition = rule
-            .definition
-            .rename_shared(&facts, &shared, "spent_7d", "spent_week");
-        engine
-            .edit_in(&mut tx, rule.id, definition, &[renamed.clone()], None)
+    let rename = |to: &'static str| {
+        let (engine, pool, shared) = (engine.clone(), pool.clone(), shared.clone());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query(
+                "UPDATE shared_facts SET name = $1 WHERE owner = 'acme' AND name = 'spent_7d'",
+            )
+            .bind(to)
+            .execute(&mut *tx)
             .await
             .unwrap();
+            let renamed = engine
+                .rename_shared_in(&mut tx, "acme", &shared, "spent_7d", to, None)
+                .await?;
+            tx.commit().await.unwrap();
+            Ok::<_, Error>(renamed)
+        }
+    };
+    // Not to a name a fact of a rule that names it has: that rule would read
+    // its own fact where it read the shared one.
+    let week = Aggregation::count("orders_by_customer")
+        .within(Window::Days(7))
+        .by("placed_at");
+    let own = Definition::new("customers", Trigger::Manual)
+        .fact(CalculatedFact::new("orders_week", week.into()))
+        .condition("spent_7d > 5.0 && orders_week > 0")
+        .action(notify("{{name}}"));
+    let blocking = engine.create("acme", "Own", own, None).await.unwrap();
+    match rename("orders_week").await {
+        Err(Error::Renaming { rule, invalid }) => {
+            assert_eq!((rule, invalid.part()), (blocking.id, "facts[0].name"))
+        }
+        other => panic!("{other:?}"),
     }
-    tx.commit().await.unwrap();
-    for id in [id, other.id] {
-        let rule = engine.rule(id).await.unwrap();
-        assert!(rule
+    assert_eq!(stored("acme").await, [spent_7d()]);
+    // Nor to a name that is no name.
+    assert!(matches!(rename("spent week").await, Err(Error::Invalid(i)) if i.part() == "name"));
+    // A rule edited meanwhile is renamed as it is now.
+    let mut edited = on_spent();
+    edited.condition = Some("spent_7d > 1.0".into());
+    engine.edit(other.id, edited, None).await.unwrap();
+    let renamed = rename("spent_week").await.unwrap();
+    assert_eq!(renamed, [id, other.id, blocking.id]);
+    assert_eq!(
+        engine
+            .rule(other.id)
+            .await
+            .unwrap()
             .definition
             .condition
-            .unwrap()
-            .starts_with("spent_week > "));
-        assert_eq!(rule.version, 2);
-    }
+            .as_deref(),
+        Some("spent_week > 1.0")
+    );
+    let first = engine.rule(id).await.unwrap();
+    assert_eq!(
+        first.definition.condition.as_deref(),
+        Some("spent_week > 5.0")
+    );
+    assert_eq!(first.version, 2);
+    assert_eq!(engine.rule(other.id).await.unwrap().version, 3);
     let run = engine
         .run(id, vec![vec![Value::Int(1)]], "r-1", None)
         .await

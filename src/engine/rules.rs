@@ -257,6 +257,92 @@ impl Engine {
         Ok(())
     }
 
+    /// Renames `owner`'s shared fact `from` to `to`, in every rule of the
+    /// owner that names it, each a new version
+    /// ([`Definition::rename_shared`]), in the transaction `conn` is in —
+    /// the application's, which renames the shared fact where it keeps it,
+    /// so that the fact and its rules are renamed together or not at all.
+    /// `shared` are the owner's shared facts before the rename. The rules
+    /// are read and locked in the transaction, so an edit saved meanwhile
+    /// is renamed too, never undone. Says the rules renamed. Nothing is
+    /// committed here.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, Error, SharedFact};
+    /// # async fn rename(engine: &Engine, pool: &sqlx::PgPool, stored: Vec<SharedFact>) -> Result<(), Error> {
+    /// let mut tx = pool.begin().await?;
+    /// // The application's own: its shared fact `spent_30d` named `spent_month`, in `tx`.
+    /// engine.rename_shared_in(&mut tx, "acme", &stored, "spent_30d", "spent_month", None).await?;
+    /// tx.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when no shared fact is named `from`, or the fact
+    /// renamed does not check ([`Engine::check_shared`]: `name`);
+    /// [`Error::Renaming`] when a rule that names it would not check
+    /// renamed: a fact of its own is named `to`, or something else of it
+    /// no longer checks.
+    pub async fn rename_shared_in(
+        &self,
+        conn: &mut PgConnection,
+        owner: &str,
+        shared: &[SharedFact],
+        from: &str,
+        to: &str,
+        by: Option<&str>,
+    ) -> Result<Vec<RuleId>, Error> {
+        let at = shared
+            .iter()
+            .position(|s| s.name == from)
+            .ok_or_else(|| Invalid::new("name", format!("no shared fact is named `{from}`")))?;
+        let mut after = shared.to_vec();
+        let mut fact = after.remove(at);
+        fact.name = to.to_owned();
+        self.check_shared(&fact, &after)?;
+        after.push(fact.clone());
+        let rows: Vec<RuleRow> = sqlx::query_as(&format!(
+            "{RULE} WHERE r.owner = $1 ORDER BY r.id FOR UPDATE OF r"
+        ))
+        .bind(owner)
+        .fetch_all(&mut *conn)
+        .await?;
+        let facts = self.facts();
+        let mut renamed = Vec::new();
+        for rule in rows.into_iter().map(Rule::from) {
+            let definition = &rule.definition;
+            if !definition
+                .shared_uses(&facts, shared)
+                .iter()
+                .any(|n| n == from)
+            {
+                continue;
+            }
+            let blocked = |invalid| Error::Renaming {
+                rule: rule.id,
+                invalid,
+            };
+            if let Some(i) = (fact.subject == definition.subject)
+                .then(|| definition.facts.iter().position(|f| f.name == to))
+                .flatten()
+            {
+                return Err(blocked(Invalid::new(
+                    format!("facts[{i}].name"),
+                    format!("a fact of the rule's own is named `{to}`"),
+                )));
+            }
+            let next = definition.rename_shared(&facts, shared, from, to);
+            match self.edit_in(&mut *conn, rule.id, next, &after, by).await {
+                Err(Error::Invalid(invalid)) => return Err(blocked(invalid)),
+                other => other?,
+            }
+            renamed.push(rule.id);
+        }
+        Ok(renamed)
+    }
+
     /// Starts the rule: its triggers run it, a sweep from its next tick.
     ///
     /// # Errors

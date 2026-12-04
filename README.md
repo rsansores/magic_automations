@@ -649,14 +649,17 @@ says which shared facts a rule names — so how many rules use one (the
 editor's `SharedFact::rules`, which is never stored), which, and whether
 one may be archived — and `Definition::rename_shared` renames one in a rule.
 A rename is the shared fact and every rule that names it, in one
-transaction: the application renames its shared fact (`check_shared`
-checks the new name) and saves each rule renamed with `Engine::edit_in`,
-a new version of each — whose follow-ups and approvals that wait are
-cancelled, as any new version's are. A rule's own facts are in its
-definition, so they are archived and restored with it. `Engine::describe`
-is told the owner's shared facts (`Vocabulary::shared`): a fact the AI
-drafts is the rule's own, unless a shared one computes the same, which the
-draft names instead.
+transaction: the application renames its shared fact and
+`Engine::rename_shared_in` renames it in every rule of the owner, read and
+locked in that transaction, each a new version — whose follow-ups and
+approvals that wait are cancelled, as any new version's are. It refuses a
+name that does not check, and a rule whose own fact has the new name or
+that would not check renamed (`Error::Renaming`, naming the rule).
+
+A rule's own facts are in its definition, so they are archived and
+restored with it. `Engine::describe` is told the owner's shared facts
+(`Vocabulary::shared`): a fact the AI drafts is the rule's own, unless a
+shared one computes the same, which the draft names instead.
 
 ## Reading facts
 

@@ -37,7 +37,11 @@ leaving the rule.
   transaction of the application's, checked against the owner's shared
   facts as they will be once it commits: the shared facts a saving makes or
   changes, or a shared fact renamed and every rule that names it, are
-  stored with the rules or not at all. **`Engine::check_with`** checks a
+  stored with the rules or not at all. **`Engine::rename_shared_in`**
+  renames a shared fact in every rule of the owner that names it, the rules
+  read and locked in that transaction, and refuses one that would not check
+  renamed — its own fact named so, say — naming it (`Error::Renaming`).
+  **`Engine::check_with`** checks a
   rule with shared facts given — each other rule a shared fact changed
   would change, say; `Engine::check` knows none.
 - **`Definition::shared_uses`** says which of an owner's shared facts a rule

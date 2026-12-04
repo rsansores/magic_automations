@@ -283,6 +283,16 @@ pub enum Error {
     /// A description cannot be drafted from: empty, or too long.
     #[error("description: {0}")]
     Description(String),
+    /// A shared fact cannot be renamed: a rule that names it would not
+    /// check renamed — its own fact has the new name, or it no longer
+    /// checks for another reason, which `invalid` says.
+    #[error("rule {rule} keeps the shared fact from being renamed: {invalid}")]
+    Renaming {
+        /// The rule.
+        rule: RuleId,
+        /// What is wrong with it, renamed.
+        invalid: Invalid,
+    },
 }
 
 /// The engine. Cheap to clone: every clone is the same engine.

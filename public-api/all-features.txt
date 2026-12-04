@@ -218,6 +218,9 @@ pub magic_automations::engine::Error::NameTaken::name: alloc::string::String
 pub magic_automations::engine::Error::NameTaken::owner: alloc::string::String
 pub magic_automations::engine::Error::NoHistory
 pub magic_automations::engine::Error::Period(alloc::string::String)
+pub magic_automations::engine::Error::Renaming
+pub magic_automations::engine::Error::Renaming::invalid: magic_automations::engine::Invalid
+pub magic_automations::engine::Error::Renaming::rule: magic_automations::engine::RuleId
 pub magic_automations::engine::Error::Schema(alloc::string::String)
 pub magic_automations::engine::Error::Sweeping(magic_automations::engine::RuleId)
 pub magic_automations::engine::Error::UnknownRule(magic_automations::engine::RuleId)
@@ -759,6 +762,7 @@ pub async fn magic_automations::engine::Engine::edit_in(&self, &mut sqlx_postgre
 pub async fn magic_automations::engine::Engine::halt(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::halt_all(&self, bool) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::is_halted(&self) -> core::result::Result<bool, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::rename_shared_in(&self, &mut sqlx_postgres::connection::PgConnection, &str, &[magic_automations::engine::SharedFact], &str, &str, core::option::Option<&str>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RuleId>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::resume(&self, magic_automations::engine::RuleId) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::rule(&self, magic_automations::engine::RuleId) -> core::result::Result<magic_automations::engine::Rule, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::rules(&self, &str) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Rule>, magic_automations::engine::Error>

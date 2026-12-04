@@ -162,7 +162,7 @@ or, for a fact of the rule's subject, a copy is kept for this rule alone,
 which its conditions then name (`calculated.shared_warning`: `{n}` other
 rules, `{count}` with this one); editing one no other rule uses asks
 nothing. A change is sent in `saving.update`, the name kept: a shared fact
-is renamed where the host keeps it (`Definition::rename_shared` rewrites
+is renamed where the host keeps it (`Engine::rename_shared_in` rewrites
 each rule). The host's API never asks: the screen does.
 
 How the host keeps them:

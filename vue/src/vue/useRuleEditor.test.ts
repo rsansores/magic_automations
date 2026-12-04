@@ -535,6 +535,7 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     expect(e.others('customers_count')).toBe(0)
     e.editShared('customers_count')
     expect(e.factScope(0)).toEqual({ shared: true, changes: 'customers_count', subject: 'districts' })
+    expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d'])
     expect(e.listsAt(0).map((l) => l.path)).toContain('customers_by_district')
     expect(e.saving.value.update).toBeUndefined()
     // Its rows are the district's customers, dated by a field of theirs.
@@ -591,6 +592,28 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     await nextTick()
     expect(e.ownFacts.value).toEqual([])
     expect(e.dirty.value).toBe(false)
+    scope.stop()
+  })
+
+  it('shows a refusal of a change beside the fact it changes, and keeps one opened open', async () => {
+    const {
+      e,
+      scope,
+      invalid,
+      shared: catalogueRef,
+    } = shared(ref(rule({ condition: 'spent_30d > 1.0 && district.customers_count > 1' })))
+    // Opened and left as it was: not sent, and still open when the
+    // catalogue is read again.
+    e.changeShared('spent_30d')
+    e.changeShared('customers_count')
+    e.setWindow(1, [], null)
+    e.filter(1, []).setText('vip == true')
+    expect(e.saving.value.update?.map((f) => f.name)).toEqual(['customers_count'])
+    invalid.value = { part: 'update[0].formula.aggregate.filter', reason: 'no' }
+    expect(e.problemAt('facts[1].formula.aggregate.filter')).toBe('no')
+    catalogueRef.value = { ...sharedCatalogue, shared: [...sharedFacts.shared] }
+    await nextTick()
+    expect(e.ownFacts.value.map((f) => f.name)).toEqual(['spent_30d', 'customers_count'])
     scope.stop()
   })
 

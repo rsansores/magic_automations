@@ -201,10 +201,12 @@ export function useRuleEditor(options: RuleEditorOptions) {
     if (facts.length === 0) delete next.facts
     return next
   })
-  /** The shared facts the draft makes, and those it changes. */
+  /** The shared facts the draft makes, and those it changes, each with
+   * its place among the facts edited. */
   const sharing = computed(() => {
     const create: SharedFact[] = []
     const update: SharedFact[] = []
+    const at = { create: [] as number[], update: [] as number[] }
     ;(work.value.facts ?? []).forEach((fact, i) => {
       const scope = scopes.value[i]
       if (!scope?.shared) return
@@ -216,10 +218,10 @@ export function useRuleEditor(options: RuleEditorOptions) {
         formula: fact.formula,
       }
       if (was?.description != null) made.description = was.description
-      if (was) update.push(made)
-      else create.push(made)
+      ;(was ? update : create).push(made)
+      at[was ? 'update' : 'create'].push(i)
     })
-    return { create, update }
+    return { create, update, at }
   })
   /** What the host saves: the draft, and the shared facts it makes or
    * changes (`Engine::check_saving`). */
@@ -243,15 +245,18 @@ export function useRuleEditor(options: RuleEditorOptions) {
     },
     { deep: true },
   )
-  // A shared fact made or changed here that the catalogue now has as it
-  // is here was saved: it is the catalogue's, and leaves the rule's facts.
-  watch(catalogueShared, (shared) => {
+  // A shared fact made or changed here that the catalogue comes to have as
+  // it is here was saved: it is the catalogue's, and leaves the rule's
+  // facts. One opened and not changed, which the catalogue had already as
+  // it is, stays open.
+  watch(catalogueShared, (shared, before) => {
     const facts = work.value.facts ?? []
     const stored = facts.map((fact, i) => {
       const scope = scopes.value[i]
       const subject = scope?.subject ?? work.value.subject
-      const found = shared.find((s) => s.name === fact.name && s.subject === subject)
-      return scope?.shared === true && found !== undefined && same(found.formula, fact.formula)
+      const as = (list: readonly SharedFact[]) =>
+        list.some((s) => s.name === fact.name && s.subject === subject && same(s.formula, fact.formula))
+      return scope?.shared === true && as(shared) && !as(before ?? [])
     })
     if (!stored.some(Boolean)) return
     forgetFilters()
@@ -437,7 +442,8 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The owner's shared facts the draft names, but those it changes here. */
   const sharedNamed = computed<SharedFact[]>(() => {
     const named = sharedUses(listing.value, work.value, catalogueShared.value)
-    return catalogueShared.value.filter((s) => named.includes(s.name))
+    const changed = scopes.value.map((s) => s.changes)
+    return catalogueShared.value.filter((s) => named.includes(s.name) && !changed.includes(s.name))
   })
   /** The shared facts the rule as saved names. */
   const savedNamed = computed(() => sharedUses(listing.value, saved.value, catalogueShared.value))
@@ -878,12 +884,11 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const match = /^(facts|create|update)\[(\d+)\](.*)$/.exec(rule)
     if (!match) return rule
     const [, list, n, rest] = match
-    const which = (i: number) => {
-      const scope = scopes.value[i]
-      if (list === 'facts') return !scope?.shared
-      return scope?.shared === true && (list === 'update') === (scope.changes != null)
-    }
-    const index = scopes.value.map((_, i) => i).filter(which)[Number(n)]
+    const places =
+      list === 'facts'
+        ? scopes.value.map((_, i) => i).filter((i) => !scopes.value[i]?.shared)
+        : sharing.value.at[list as 'create' | 'update']
+    const index = places[Number(n)]
     if (index === undefined) return rule
     const within = /^\.(subject|description)$/.test(rest ?? '') ? '' : rest
     return `facts[${index}]${within}`
