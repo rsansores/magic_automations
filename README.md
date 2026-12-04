@@ -1106,32 +1106,66 @@ nested 4 deep): a refusal says `too_long` or `too_many` at the part.
 With the `utoipa` feature, `Definition`, `Saving`, `Rule`, `Version`,
 `Invalid`, `RuleId`, `RuleStatus` and every type a rule holds implement
 `utoipa::ToSchema`, so an API that takes or answers one names it in its own
-types and its document holds them all:
-
-```rust,ignore
-#[derive(utoipa::ToSchema, serde::Deserialize)]
-struct CreateRule {
-    /// The rule's name.
-    name: String,
-    /// The rule, and the shared facts it creates or changes.
-    saving: magic_automations::engine::Saving,
-}
-```
+types and its document holds them all. A rule's name is the application's
+field: `engine::LONGEST_NAME` is the longest a create or a rename takes.
 
 Every schema is named `Automation…` (`AutomationDefinition`,
 `AutomationAction`), so none takes the place of one of the application's,
 and is a contract a stranger can call from: every type and property
-described, every text, number and list bounded as the engine checks it
-(the bounds above, a confidence from 0 to 1, a most per hour from 1, an
-interval, a window, a schedule and a time of day as patterned text), and
-every union a `oneOf` of named alternatives with a discriminator mapping
-each tag to one — a trigger by `on`, an action by `do`, the actions that
-run after another a `$ref` back to `AutomationAction`. A formula and a
-message's content are objects of exactly one property; an event's key the
-text `subject` or an object with a `body`. An operation's input is the
-operation's, any JSON within the bounds (`AutomationOperationInput`): an
-application that publishes its operations' inputs puts their schema in its
-place.
+described, and every text, number and list sent bounded as the engine
+checks it (the bounds above, a confidence from 0 to 1, a most per hour from
+1; an interval, a window, a schedule and a time of day as patterned text,
+to the engine's ranges). A trigger (`on`) and an action (`do`) are a
+`oneOf` of named alternatives with a discriminator mapping each tag to one;
+the actions that run after another are a `$ref` back to
+`AutomationAction`. A formula and a message's content, whose JSON is an
+object of one key, are objects of exactly one of their properties; an
+event's key the text `subject` or an object with a `body`.
+
+An operation's input is the operation's. Unsaid, it is any JSON within the
+bounds (`AutomationOperationInput`), an object of free keys among it; an
+application whose document is to hold no free-form object says each
+operation's input with `openapi::OperationInputs`, and an execute action is
+then one alternative per operation, told apart by `operation`:
+
+```rust
+# #[cfg(feature = "utoipa")]
+# mod example {
+use magic_automations::engine::{Invalid, Rule, Saving};
+use magic_automations::openapi::OperationInputs;
+use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
+use utoipa::{Modify, OpenApi};
+
+#[derive(utoipa::ToSchema, serde::Deserialize)]
+struct CreateRule {
+    /// The rule's name.
+    #[schema(max_length = 255)]
+    name: String,
+    /// The rule, and the shared facts it creates or changes.
+    saving: Saving,
+}
+
+#[derive(OpenApi)]
+#[openapi(components(schemas(CreateRule, Rule, Invalid)))]
+struct Api;
+
+fn document() -> utoipa::openapi::OpenApi {
+    let order = ObjectBuilder::new()
+        .schema_type(Type::String)
+        .max_length(Some(36))
+        .description(Some("The order, by its id."));
+    let hold = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .description(Some("Which order to hold."))
+        .property("order", order)
+        .required("order")
+        .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)));
+    let mut api = Api::openapi();
+    OperationInputs::new().operation("hold_order", hold).modify(&mut api);
+    api
+}
+# }
+```
 
 ## Security
 

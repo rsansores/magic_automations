@@ -4,7 +4,7 @@
 //! types and read by its tests. A change on either side shows on the other.
 //! `UPDATE_CONTRACT=1` writes them anew.
 
-use super::check::{self, check, Invalid, Mode, MOST_FACTS, MOST_TERMS};
+use super::check::{self, check, Invalid, Mode, MOST_FACTS, MOST_LISTED, MOST_TERMS};
 use super::*;
 use crate::catalog::tests::sample;
 use crate::{Aggregation, FactKind, Facts, Formula, ListedFact, ListedRelation, ListedSubject};
@@ -764,6 +764,22 @@ fn the_package_knows_the_longest_description() {
     assert!(source.contains(&format!("export const LONGEST_DESCRIPTION = {most}\n")));
 }
 
+/// The package bounds a rule as the crate does.
+#[test]
+fn the_package_bounds_a_rule_as_the_crate_does() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vue/src/core/check.ts");
+    let source = std::fs::read_to_string(path).unwrap();
+    for (name, most) in [
+        ("MOST_ACTIONS", check::MOST_ACTIONS),
+        ("DEEPEST", check::DEEPEST),
+        ("LONGEST_TEXT", check::LONGEST_TEXT),
+        ("MOST_LISTED", MOST_LISTED),
+    ] {
+        let written = format!("export const {name} = {}\n", most).replace("10000", "10_000");
+        assert!(source.contains(&written), "check.ts: {written}");
+    }
+}
+
 /// The package names and bounds a rule's calculated facts as the crate
 /// does.
 #[test]
@@ -1204,12 +1220,39 @@ fn the_package_refuses_what_the_crate_refuses() {
             ),
         ),
         ("too many calculated facts", too_many),
+        (
+            "too many event types",
+            Definition::new(
+                "customers",
+                Trigger::Event {
+                    types: (0..=MOST_LISTED)
+                        .map(|i| format!("customer.{i}.v1"))
+                        .collect(),
+                    key: EventKey::Subject,
+                },
+            )
+            .action(notify("x")),
+        ),
+        (
+            "too many variables",
+            manual().action(Action::Send {
+                channel: Channel::WhatsApp,
+                to: "x".into(),
+                content: Content::Template {
+                    name: "t".into(),
+                    language: None,
+                    variables: (0..=MOST_LISTED)
+                        .map(|i| Variable::new(i.to_string(), "v"))
+                        .collect(),
+                },
+            }),
+        ),
         ("too long a formula", fact("n", long)),
     ]);
     let verdicts: Vec<serde_json::Value> = cases
         .into_iter()
         .map(|(case, definition)| {
-            let refused = check(&definition, &facts, &[], Mode::Run, None).err();
+            let refused = check(&definition, &facts, &[], Mode::Save(None), None).err();
             let part = refused.as_ref().map(Invalid::part);
             let code = refused.as_ref().map(Invalid::code);
             serde_json::json!({ "case": case, "definition": definition, "refused": part, "code": code })

@@ -56,6 +56,9 @@ export const MOST_ACTIONS = 64
 export const DEEPEST = 4
 /** The longest text, in characters. */
 export const LONGEST_TEXT = 10_000
+/** The most items of a list a rule holds: event types, the facts the AI is
+ * told, the fields it extracts, a template's variables. */
+export const MOST_LISTED = 64
 
 /** The texts of an action, by the field the crate names them by. */
 function texts(action: Action): [string, string][] {
@@ -171,7 +174,13 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   }
 
   const trigger = definition.trigger
+  /** A list longer than the most. */
+  const listed = (part: string, items: readonly unknown[]) => {
+    if (items.length > MOST_LISTED) add(part, 'too_many', { most: MOST_LISTED })
+  }
+
   if (trigger.on === 'event') {
+    listed('trigger.types', trigger.types)
     if (trigger.types.length === 0) add('trigger.types', 'no_event')
     trigger.types.forEach((type, i) => {
       if (!/^[!-~]{1,255}$/.test(type)) add(`trigger.types[${i}]`, 'event_type', { type })
@@ -198,6 +207,8 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   if (ask) {
     text('ask.question', ask.question)
     if (!(ask.threshold >= 0 && ask.threshold <= 1)) add('ask.threshold', 'threshold')
+    listed('ask.facts', ask.facts)
+    listed('ask.fields', ask.fields)
     ask.facts.forEach((path, i) => {
       if (!known(path)) add(`ask.facts[${i}]`, 'unknown_fact', { fact: path })
     })
@@ -236,6 +247,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
           if ('template' in action.content) {
             const template = action.content.template
             text(`${here}.content.name`, template.name)
+            listed(`${here}.content.template.variables`, template.variables)
             template.variables.forEach((v, j) => {
               if (v.name.trim() === '' || template.variables.slice(0, j).some((w) => w.name === v.name))
                 add(`${here}.content.variables[${j}]`, 'variable_name', { name: v.name })
@@ -249,6 +261,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
           text(`${here}.kind`, action.kind)
           break
         case 'ask':
+          listed(`${here}.facts`, action.facts)
           action.facts.forEach((path, j) => {
             if (!known(path)) add(`${here}.facts[${j}]`, 'unknown_fact', { fact: path })
           })

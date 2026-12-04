@@ -12,14 +12,18 @@ and a rule renamed.
   action, channels and contents, calculated and shared facts, formulas,
   aggregations, functions and windows. Each schema is named
   `Automation…`; every type and property is described; every text, number
-  and list is bounded as the engine checks it, the bounds its own
-  constants; an interval, a window, a schedule and a time of day are
-  patterned text; a trigger (`on`) and an action (`do`) are a `oneOf` of
-  named alternatives with a discriminator mapping, what runs after an
-  action a `$ref` back to `AutomationAction`; a formula and a content are
-  objects of exactly one property. An operation's input is any JSON within
-  the bounds (`AutomationOperationInput`), for an application to replace
-  with its operations' own.
+  and list sent is bounded as the engine checks it, the bounds its own
+  constants; an interval, a window, a schedule and a time of day are text
+  patterned to the engine's ranges; a trigger (`on`) and an action (`do`)
+  are a `oneOf` of named alternatives with a discriminator mapping, what
+  runs after an action a `$ref` back to `AutomationAction`; a formula and a
+  content, whose JSON is an object of one key, are objects of exactly one
+  property.
+- **`openapi::OperationInputs`**: the input of each operation an execute
+  action runs, laid over a document (`utoipa::Modify`), so that an execute
+  action is one alternative per operation, told apart by `operation`, and
+  the document holds no free-form object. Unsaid, an operation's input is
+  any JSON within the bounds (`AutomationOperationInput`).
 - **`Invalid::code`** — **`InvalidCode`**, a snake_case code beside `part`
   and `reason` for every refusal the crate makes (`unknown_key`,
   `missing_key`, `unknown_variant`, `two_variants` and `malformed` for JSON
@@ -34,19 +38,25 @@ and a rule renamed.
   unique index too, when the transaction's snapshot predates that rule —
   and with `Error::Archived` for an archived rule. It holds the owner,
   saves no version and cancels nothing; it answers the rule renamed.
+- **`engine::LONGEST_NAME`**: a rule's name is 255 characters at most, in
+  a create and a rename (`too_long`).
 - A rule saved holds no text longer than 10 000 characters and no list or
-  object of more than 64 items, an operation's input included: a refusal
-  says `too_long` or `too_many` at the part. A rule saved before is read
+  object of more than 64 items, an operation's input and its keys
+  included: a refusal says `too_long` or `too_many` at the part. A rule saved before is read
   and run as it was.
 - **`Cause::Empty`**: an empty condition, recheck or filter is refused as
-  empty (`empty`), rather than with the parser's message.
+  empty (`empty`), rather than with the parser's message. An interval, a
+  window, a schedule or a time of day that does not read is refused as
+  `interval`, `window`, `schedule` or `quiet_hours`, as the package says it.
 - **`magic_automations_vue`**: `Invalid` carries `code`, and the type
   `InvalidCode` is generated from the crate's; a `Problem`'s `code` is a
   **`ProblemCode`** — the crate's, or one that says more of it
   (**`REFINED`**, **`crateCode`**), the package's checks held to say the
-  crate's code where the crate refuses (`fixtures/verdicts.ts`). The
-  editor says the server's refusal by `refusal.<code>` when the host gives
-  that message, its reason otherwise.
+  crate's code where the crate refuses (`fixtures/verdicts.ts`, checked as
+  a save is). It refuses a list of more than **`MOST_LISTED`** (64) items
+  as the crate does, and `problem.too_many` says any such list. The editor
+  says the server's refusal by `refusal.<code>` when the host gives that
+  message, its reason otherwise.
 
 ## 0.10.0 — 2026-12-04
 

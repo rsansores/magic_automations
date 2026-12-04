@@ -1275,6 +1275,382 @@ export default [
     "refused": "facts"
   },
   {
+    "case": "too many event types",
+    "code": "too_many",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "key": "subject",
+        "on": "event",
+        "types": [
+          "customer.0.v1",
+          "customer.1.v1",
+          "customer.2.v1",
+          "customer.3.v1",
+          "customer.4.v1",
+          "customer.5.v1",
+          "customer.6.v1",
+          "customer.7.v1",
+          "customer.8.v1",
+          "customer.9.v1",
+          "customer.10.v1",
+          "customer.11.v1",
+          "customer.12.v1",
+          "customer.13.v1",
+          "customer.14.v1",
+          "customer.15.v1",
+          "customer.16.v1",
+          "customer.17.v1",
+          "customer.18.v1",
+          "customer.19.v1",
+          "customer.20.v1",
+          "customer.21.v1",
+          "customer.22.v1",
+          "customer.23.v1",
+          "customer.24.v1",
+          "customer.25.v1",
+          "customer.26.v1",
+          "customer.27.v1",
+          "customer.28.v1",
+          "customer.29.v1",
+          "customer.30.v1",
+          "customer.31.v1",
+          "customer.32.v1",
+          "customer.33.v1",
+          "customer.34.v1",
+          "customer.35.v1",
+          "customer.36.v1",
+          "customer.37.v1",
+          "customer.38.v1",
+          "customer.39.v1",
+          "customer.40.v1",
+          "customer.41.v1",
+          "customer.42.v1",
+          "customer.43.v1",
+          "customer.44.v1",
+          "customer.45.v1",
+          "customer.46.v1",
+          "customer.47.v1",
+          "customer.48.v1",
+          "customer.49.v1",
+          "customer.50.v1",
+          "customer.51.v1",
+          "customer.52.v1",
+          "customer.53.v1",
+          "customer.54.v1",
+          "customer.55.v1",
+          "customer.56.v1",
+          "customer.57.v1",
+          "customer.58.v1",
+          "customer.59.v1",
+          "customer.60.v1",
+          "customer.61.v1",
+          "customer.62.v1",
+          "customer.63.v1",
+          "customer.64.v1"
+        ]
+      }
+    },
+    "refused": "trigger.types"
+  },
+  {
+    "case": "too many variables",
+    "code": "too_many",
+    "definition": {
+      "actions": [
+        {
+          "channel": "whatsapp",
+          "content": {
+            "template": {
+              "name": "t",
+              "variables": [
+                {
+                  "name": "0",
+                  "value": "v"
+                },
+                {
+                  "name": "1",
+                  "value": "v"
+                },
+                {
+                  "name": "2",
+                  "value": "v"
+                },
+                {
+                  "name": "3",
+                  "value": "v"
+                },
+                {
+                  "name": "4",
+                  "value": "v"
+                },
+                {
+                  "name": "5",
+                  "value": "v"
+                },
+                {
+                  "name": "6",
+                  "value": "v"
+                },
+                {
+                  "name": "7",
+                  "value": "v"
+                },
+                {
+                  "name": "8",
+                  "value": "v"
+                },
+                {
+                  "name": "9",
+                  "value": "v"
+                },
+                {
+                  "name": "10",
+                  "value": "v"
+                },
+                {
+                  "name": "11",
+                  "value": "v"
+                },
+                {
+                  "name": "12",
+                  "value": "v"
+                },
+                {
+                  "name": "13",
+                  "value": "v"
+                },
+                {
+                  "name": "14",
+                  "value": "v"
+                },
+                {
+                  "name": "15",
+                  "value": "v"
+                },
+                {
+                  "name": "16",
+                  "value": "v"
+                },
+                {
+                  "name": "17",
+                  "value": "v"
+                },
+                {
+                  "name": "18",
+                  "value": "v"
+                },
+                {
+                  "name": "19",
+                  "value": "v"
+                },
+                {
+                  "name": "20",
+                  "value": "v"
+                },
+                {
+                  "name": "21",
+                  "value": "v"
+                },
+                {
+                  "name": "22",
+                  "value": "v"
+                },
+                {
+                  "name": "23",
+                  "value": "v"
+                },
+                {
+                  "name": "24",
+                  "value": "v"
+                },
+                {
+                  "name": "25",
+                  "value": "v"
+                },
+                {
+                  "name": "26",
+                  "value": "v"
+                },
+                {
+                  "name": "27",
+                  "value": "v"
+                },
+                {
+                  "name": "28",
+                  "value": "v"
+                },
+                {
+                  "name": "29",
+                  "value": "v"
+                },
+                {
+                  "name": "30",
+                  "value": "v"
+                },
+                {
+                  "name": "31",
+                  "value": "v"
+                },
+                {
+                  "name": "32",
+                  "value": "v"
+                },
+                {
+                  "name": "33",
+                  "value": "v"
+                },
+                {
+                  "name": "34",
+                  "value": "v"
+                },
+                {
+                  "name": "35",
+                  "value": "v"
+                },
+                {
+                  "name": "36",
+                  "value": "v"
+                },
+                {
+                  "name": "37",
+                  "value": "v"
+                },
+                {
+                  "name": "38",
+                  "value": "v"
+                },
+                {
+                  "name": "39",
+                  "value": "v"
+                },
+                {
+                  "name": "40",
+                  "value": "v"
+                },
+                {
+                  "name": "41",
+                  "value": "v"
+                },
+                {
+                  "name": "42",
+                  "value": "v"
+                },
+                {
+                  "name": "43",
+                  "value": "v"
+                },
+                {
+                  "name": "44",
+                  "value": "v"
+                },
+                {
+                  "name": "45",
+                  "value": "v"
+                },
+                {
+                  "name": "46",
+                  "value": "v"
+                },
+                {
+                  "name": "47",
+                  "value": "v"
+                },
+                {
+                  "name": "48",
+                  "value": "v"
+                },
+                {
+                  "name": "49",
+                  "value": "v"
+                },
+                {
+                  "name": "50",
+                  "value": "v"
+                },
+                {
+                  "name": "51",
+                  "value": "v"
+                },
+                {
+                  "name": "52",
+                  "value": "v"
+                },
+                {
+                  "name": "53",
+                  "value": "v"
+                },
+                {
+                  "name": "54",
+                  "value": "v"
+                },
+                {
+                  "name": "55",
+                  "value": "v"
+                },
+                {
+                  "name": "56",
+                  "value": "v"
+                },
+                {
+                  "name": "57",
+                  "value": "v"
+                },
+                {
+                  "name": "58",
+                  "value": "v"
+                },
+                {
+                  "name": "59",
+                  "value": "v"
+                },
+                {
+                  "name": "60",
+                  "value": "v"
+                },
+                {
+                  "name": "61",
+                  "value": "v"
+                },
+                {
+                  "name": "62",
+                  "value": "v"
+                },
+                {
+                  "name": "63",
+                  "value": "v"
+                },
+                {
+                  "name": "64",
+                  "value": "v"
+                }
+              ]
+            }
+          },
+          "do": "send",
+          "to": "x"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].content.template.variables"
+  },
+  {
     "case": "too long a formula",
     "code": "too_many_terms",
     "definition": {

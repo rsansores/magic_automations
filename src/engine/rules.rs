@@ -1,7 +1,7 @@
 //! Rules and their versions, as data: saving a rule checks it, editing one
 //! saves a version, and the switches that start and stop it.
 
-use super::check;
+use super::check::{self, LONGEST_NAME};
 use super::jobs::{self, Cancel};
 use super::{
     time, CancelCause, Definition, Engine, Error, Invalid, InvalidCode, OwnerFact, Rule, RuleId,
@@ -125,7 +125,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
+    /// [`Error::Invalid`] for a rule that does not check or a name that is
+    /// empty or longer than [`LONGEST_NAME`], [`Error::NameTaken`]
     /// for a name a live rule of the owner has, [`Error::Failure`] when the
     /// shared facts or the owner's cannot be read.
     pub async fn create(
@@ -178,7 +179,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a rule that does not check, [`Error::NameTaken`]
+    /// [`Error::Invalid`] for a rule that does not check or a name that is
+    /// empty or longer than [`LONGEST_NAME`], [`Error::NameTaken`]
     /// for a name a live rule of the owner has, [`Error::Failure`] when the
     /// owner's facts cannot be read.
     pub async fn create_in(
@@ -615,38 +617,17 @@ impl Engine {
         if !current.is_archived() {
             return Err(Error::NotArchived(rule));
         }
-        let taken: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM magic_automations.rules \
-                 WHERE owner = $1 AND name = $2 AND archived_at IS NULL)",
+        claim(
+            &mut *conn,
+            &current.owner,
+            &current.name,
+            sqlx::query(
+                "UPDATE magic_automations.rules SET archived_at = NULL, archived_by = NULL \
+                 WHERE id = $1",
+            )
+            .bind(rule.0),
         )
-        .bind(&current.owner)
-        .bind(&current.name)
-        .fetch_one(&mut *conn)
         .await?;
-        if taken {
-            return Err(Error::NameTaken {
-                owner: current.owner,
-                name: current.name,
-            });
-        }
-        // The index decides when the transaction's snapshot predates a
-        // create of the name, as under REPEATABLE READ.
-        let restored = sqlx::query(
-            "UPDATE magic_automations.rules SET archived_at = NULL, archived_by = NULL \
-             WHERE id = $1",
-        )
-        .bind(rule.0)
-        .execute(&mut *conn)
-        .await;
-        match restored {
-            Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => {
-                return Err(Error::NameTaken {
-                    owner: current.owner,
-                    name: current.name,
-                });
-            }
-            other => other?,
-        };
         self.rule_in(conn, rule).await
     }
 
@@ -659,7 +640,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for an empty name; [`Error::UnknownRule`];
+    /// [`Error::Invalid`] for an empty name, or one longer than
+    /// [`LONGEST_NAME`]; [`Error::UnknownRule`];
     /// [`Error::Archived`] for an archived rule, which is restored first;
     /// [`Error::NameTaken`] when another live rule of the owner has the
     /// name — found by the unique index, as when the transaction's snapshot
@@ -679,32 +661,15 @@ impl Engine {
         if current.name == name {
             return Ok(current);
         }
-        let taken = || Error::NameTaken {
-            owner: current.owner.clone(),
-            name: name.to_owned(),
-        };
-        let other: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM magic_automations.rules \
-                 WHERE owner = $1 AND name = $2 AND archived_at IS NULL)",
+        claim(
+            &mut *conn,
+            &current.owner,
+            name,
+            sqlx::query("UPDATE magic_automations.rules SET name = $2 WHERE id = $1")
+                .bind(rule.0)
+                .bind(name),
         )
-        .bind(&current.owner)
-        .bind(name)
-        .fetch_one(&mut *conn)
         .await?;
-        if other {
-            return Err(taken());
-        }
-        let renamed = sqlx::query("UPDATE magic_automations.rules SET name = $2 WHERE id = $1")
-            .bind(rule.0)
-            .bind(name)
-            .execute(&mut *conn)
-            .await;
-        match renamed {
-            Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => {
-                return Err(taken());
-            }
-            other => other?,
-        };
         self.rule_in(conn, rule).await
     }
 
@@ -870,7 +835,7 @@ impl Engine {
     }
 }
 
-/// Refuses a rule's name that is empty.
+/// Refuses a rule's name that is empty, or longer than the longest.
 fn named(name: &str) -> Result<(), Invalid> {
     if name.trim().is_empty() {
         return Err(Invalid::new(
@@ -879,7 +844,45 @@ fn named(name: &str) -> Result<(), Invalid> {
             "a rule has a name",
         ));
     }
+    if name.chars().count() > LONGEST_NAME {
+        return Err(Invalid::new(
+            InvalidCode::TooLong,
+            "name",
+            format!("a rule's name is {LONGEST_NAME} characters at most"),
+        ));
+    }
     Ok(())
+}
+
+/// Gives `owner`'s live rule that `update` changes the name `name`: refused
+/// when another live rule of the owner has it — by the unique index too,
+/// when the transaction's snapshot predates that rule, as under REPEATABLE
+/// READ, which leaves the transaction aborted.
+async fn claim(
+    conn: &mut PgConnection,
+    owner: &str,
+    name: &str,
+    update: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+) -> Result<(), Error> {
+    let taken = || Error::NameTaken {
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+    };
+    let other: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM magic_automations.rules \
+             WHERE owner = $1 AND name = $2 AND archived_at IS NULL)",
+    )
+    .bind(owner)
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await?;
+    if other {
+        return Err(taken());
+    }
+    match update.execute(conn).await {
+        Err(sqlx::Error::Database(e)) if e.constraint() == Some("rules_live_name") => Err(taken()),
+        other => other.map(drop).map_err(Into::into),
+    }
 }
 
 /// A sweep rule's first tick after `after`; none for a rule of another

@@ -9,21 +9,58 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
-/// The schemas of what is sent and of what is answered, by name.
-fn document() -> (Map<String, Value>, BTreeSet<String>) {
+/// The schemas of what is sent and of what is answered, by name, the
+/// operations' inputs said by `operations`.
+fn document_with(operations: &OperationInputs) -> (Map<String, Value>, BTreeSet<String>) {
     let mut schemas = Schemas::new();
     add_type::<Saving>(&mut schemas);
     add_type::<RuleId>(&mut schemas);
     add_type::<RuleStatus>(&mut schemas);
-    let sent: BTreeSet<String> = schemas.iter().map(|(n, _)| n.clone()).collect();
+    let mut sent: BTreeSet<String> = schemas.iter().map(|(n, _)| n.clone()).collect();
     add_type::<Rule>(&mut schemas);
     add_type::<Version>(&mut schemas);
     add_type::<Invalid>(&mut schemas);
-    let all = schemas
-        .into_iter()
-        .map(|(name, schema)| (name, serde_json::to_value(schema).unwrap()))
-        .collect();
+    let mut api = OpenApi::default();
+    api.components = Some(utoipa::openapi::Components::default());
+    if let Some(components) = api.components.as_mut() {
+        components.schemas = schemas.into_iter().collect();
+    }
+    operations.modify(&mut api);
+    let all: Map<String, Value> = serde_json::to_value(api).unwrap()["components"]["schemas"]
+        .as_object()
+        .unwrap()
+        .clone();
+    sent.retain(|name| all.contains_key(name));
+    sent.extend(
+        all.keys()
+            .filter(|name| name.starts_with("AutomationOperation"))
+            .cloned(),
+    );
     (all, sent)
+}
+
+/// [`document_with`] the default input of an operation: any JSON.
+fn document() -> (Map<String, Value>, BTreeSet<String>) {
+    document_with(&OperationInputs::new())
+}
+
+/// The operations of a shop, each input described and closed.
+fn operations() -> OperationInputs {
+    let input = |property: &str| {
+        serde_json::from_value::<Schema>(json!({
+            "type": "object",
+            "description": "What the operation acts on.",
+            "properties": {property: {"type": "string", "maxLength": 36, "description": "Its id."}},
+            "required": [property],
+            "additionalProperties": false
+        }))
+        .unwrap()
+    };
+    OperationInputs::new()
+        .operation("hold_order", input("order"))
+        .operation("hold", input("customer"))
+        .operation("hold-order", input("order"))
+        .operation("hold", input("any"))
 }
 
 /// The JSON types `schema` says.
@@ -128,12 +165,10 @@ fn breaches(
     if ty.contains(&"array") && !has("maxItems") {
         out.push(format!("{at}: a list with no length"));
     }
-    if ty.contains(&"object") {
-        let closed = schema["additionalProperties"] == json!(false) && has("properties");
-        let typed_map = schema["additionalProperties"]["$ref"].is_string() && has("maxProperties");
-        if !(closed || typed_map) {
-            out.push(format!("{at}: a free-form object"));
-        }
+    if ty.contains(&"object")
+        && !(has("properties") && schema["additionalProperties"] == json!(false))
+    {
+        out.push(format!("{at}: a free-form object"));
     }
     if ty.is_empty() {
         out.push(format!("{at}: no type"));
@@ -163,32 +198,74 @@ fn discriminated(
         out.push(format!("{at}: its mapping is not its alternatives"));
     }
     for (value, reference) in mapping {
-        let (name, alternative) = resolve(schemas, reference.as_str().unwrap_or_default());
-        let said = &alternative["properties"][tag];
-        let required = alternative["required"]
-            .as_array()
-            .is_some_and(|r| r.contains(&json!(tag)));
-        if said["enum"] != json!([value]) || !required {
-            out.push(format!("{at}: {name} does not say `{tag}: {value}`"));
-        }
+        says(
+            schemas,
+            at,
+            reference.as_str().unwrap_or_default(),
+            tag,
+            value,
+            out,
+        );
     }
 }
 
-#[test]
-fn every_schema_keeps_the_contract() {
-    let (schemas, sent) = document();
-    let mut out = Vec::new();
-    for (name, schema) in &schemas {
-        assert!(name.starts_with("Automation"), "{name}");
-        breaches(&schemas, name, schema, sent.contains(name), &mut out);
+/// Whether the schema `reference` names says `tag: value`, and nothing
+/// else of `tag`: itself, or each alternative of it.
+fn says(
+    schemas: &Map<String, Value>,
+    at: &str,
+    reference: &str,
+    tag: &str,
+    value: &str,
+    out: &mut Vec<String>,
+) {
+    let (name, alternative) = resolve(schemas, reference);
+    if let Some(alternatives) = alternative["oneOf"].as_array() {
+        for inner in alternatives {
+            says(
+                schemas,
+                at,
+                inner["$ref"].as_str().unwrap_or_default(),
+                tag,
+                value,
+                out,
+            );
+        }
+        return;
     }
-    assert!(out.is_empty(), "{}", out.join("\n"));
+    let said = &alternative["properties"][tag];
+    let required = alternative["required"]
+        .as_array()
+        .is_some_and(|r| r.contains(&json!(tag)));
+    if said["enum"] != json!([value]) || !required {
+        out.push(format!("{at}: {name} does not say `{tag}: {value}`"));
+    }
+}
+
+/// Everything the schemas of `document` owe a caller and do not keep.
+fn every_breach((schemas, sent): &(Map<String, Value>, BTreeSet<String>)) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, schema) in schemas {
+        assert!(name.starts_with("Automation"), "{name}");
+        breaches(schemas, name, schema, sent.contains(name), &mut out);
+    }
+    out
+}
+
+#[test]
+fn every_schema_keeps_the_contract_once_the_operations_are_said() {
+    let said = document_with(&operations());
+    assert_eq!(every_breach(&said), Vec::<String>::new());
+    let (schemas, sent) = &said;
     for name in [
         "AutomationDefinition",
         "AutomationTrigger",
         "AutomationAction",
         "AutomationApprovalAction",
-        "AutomationOperationInput",
+        "AutomationExecuteAction",
+        "AutomationOperationHoldOrder",
+        "AutomationOperationHold",
+        "AutomationOperationHoldOrder1",
         "AutomationFormula",
         "AutomationAggregation",
         "AutomationSharedFact",
@@ -196,6 +273,22 @@ fn every_schema_keeps_the_contract() {
         assert!(sent.contains(name), "{name} is not among what is sent");
     }
     assert!(!sent.contains("AutomationRule"));
+    assert!(!schemas.contains_key("AutomationOperationInput"));
+    // The operation said twice is its last input.
+    assert_eq!(
+        schemas["AutomationOperationHold"]["properties"]["input"]["required"],
+        json!(["any"])
+    );
+}
+
+/// Unsaid, an operation's input is any JSON within the bounds: the one
+/// free-form object of the document.
+#[test]
+fn an_operations_input_unsaid_is_the_one_free_form_object() {
+    assert_eq!(
+        every_breach(&document()),
+        ["AutomationOperationInput(0): a free-form object"]
+    );
 }
 
 /// A host that names a rule in a type of its own gets every schema it
@@ -212,14 +305,16 @@ fn a_host_document_holds_every_schema_a_rule_reaches() {
     #[openapi(components(schemas(Create, Rule, Invalid)))]
     struct Api;
 
-    let api = serde_json::to_value(<Api as utoipa::OpenApi>::openapi()).unwrap();
+    let mut api = <Api as utoipa::OpenApi>::openapi();
+    operations().modify(&mut api);
+    let api = serde_json::to_value(api).unwrap();
     let held: BTreeSet<&str> = api["components"]["schemas"]
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
-    let (schemas, _) = document();
+    let (schemas, _) = document_with(&operations());
     for name in schemas.keys() {
         if !["AutomationRuleStatus", "AutomationVersion"].contains(&name.as_str()) {
             assert!(held.contains(name.as_str()), "{name} is missing: {held:?}");
@@ -657,75 +752,108 @@ fn what_the_engine_refuses_the_schemas_refuse() {
     }
 }
 
-/// A schema, whether the engine reads a text as one, and texts.
-type Case<'a> = (&'a str, fn(&str) -> bool, &'a [&'a str]);
+/// The numbers a pattern of [`numbers`] takes are those of its range.
+#[test]
+fn a_range_of_numbers_is_a_pattern() {
+    for (least, most) in [
+        (0, 9),
+        (1, 9),
+        (5, 5),
+        (0, 0),
+        (7, 1234),
+        (60, 3600),
+        (1, 10_000),
+        (99, 101),
+    ] {
+        let pattern = Regex::new(&format!("^{}$", numbers(least, most))).unwrap();
+        for n in 0..=12_000u64 {
+            assert_eq!(
+                pattern.is_match(&n.to_string()),
+                (least..=most).contains(&n),
+                "{n} in {least}..={most}"
+            );
+        }
+        assert!(!pattern.is_match(&format!("0{least}")));
+    }
+}
 
-/// What the engine reads of each text it parses, its pattern takes.
+/// A schema, whether the engine reads a text as one, and texts.
+type Case<'a> = (&'a str, fn(&str) -> bool, Vec<String>);
+
+/// What the engine reads of each text it parses, its pattern takes, and
+/// what it refuses its pattern refuses.
 #[test]
 fn each_pattern_takes_what_the_engine_reads() {
     let (schemas, _) = document();
     let pattern = |name: &str| Regex::new(schemas[name]["pattern"].as_str().unwrap()).unwrap();
+    let texts = |list: &[&str]| list.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    let longest = |seconds: u64| crate::engine::interval::LONGEST / seconds;
+    let around = |unit: &str, most: u64| -> Vec<String> {
+        [0, 1, 2, most - 1, most, most + 1, most * 10]
+            .into_iter()
+            .map(|n| format!("{n}{unit}"))
+            .collect()
+    };
+    let mut intervals = texts(&[
+        "90s", "15m", "0007d", "0d", "00", "7", "7w", "1.5h", " 7d", "d",
+    ]);
+    for (unit, seconds) in [("s", 1), ("m", 60), ("h", 3600), ("d", 86_400)] {
+        intervals.extend(around(unit, longest(seconds)));
+    }
+    let mut windows = texts(&["07d", "30x", "d", "0", "-1d"]);
+    windows.extend(around("h", u64::from(Window::MOST_HOURS)));
+    windows.extend(around("d", u64::from(Window::MOST_DAYS)));
+    windows.extend(around("sw", u64::from(Window::MOST_WEEKS)));
+    let mut every: Vec<String> = intervals.iter().map(|i| format!("every {i}")).collect();
+    every.extend(texts(&[
+        "every 59s",
+        "every 60s",
+        "every  15m",
+        "\tevery 15m ",
+        "daily 09:00",
+        "daily  08:00\t14:00 20:30 ",
+        "daily 09:00 09:00",
+        "every",
+        "daily",
+        "daily 9:00",
+        "hourly",
+        "every 15m daily",
+    ]));
     let cases: [Case; 4] = [
         (
             "AutomationInterval",
             |t| t.parse::<Interval>().is_ok(),
-            &[
-                "1s", "90s", "15m", "24h", "7d", "3650d", "0007d", "0d", "7", "7w", "1.5h", " 7d",
-            ],
+            intervals,
         ),
-        (
-            "AutomationWindow",
-            |t| t.parse::<Window>().is_ok(),
-            &[
-                "0d", "1h", "24h", "876000h", "30d", "36500d", "4sw", "5200sw", "0h", "0sw", "07d",
-                "30x", "d", "1000000h",
-            ],
-        ),
+        ("AutomationWindow", |t| t.parse::<Window>().is_ok(), windows),
         (
             "AutomationTimeOfDay",
             |t| t.parse::<TimeOfDay>().is_ok(),
-            &[
+            texts(&[
                 "00:00", "09:00", "23:59", "24:00", "9:00", "12:60", "12:00 ",
-            ],
+            ]),
         ),
         (
             "AutomationSchedule",
             |t| t.parse::<Schedule>().is_ok(),
-            &[
-                "every 1m",
-                "every 15m",
-                "every 24h",
-                "daily 09:00",
-                "daily 08:00 14:00 20:30",
-                "every 30s",
-                "every",
-                "daily",
-                "daily 9:00",
-                "hourly",
-            ],
+            every,
         ),
     ];
     for (name, reads, texts) in cases {
         let pattern = pattern(name);
         for text in texts {
-            if reads(text) {
-                assert!(
-                    pattern.is_match(text),
-                    "{name} refuses `{text}`, which reads"
-                );
-            } else if !["every 30s", "3650d", "1000000h"].contains(text) {
-                assert!(
-                    !pattern.is_match(text),
-                    "{name} takes `{text}`, which does not read"
-                );
+            // Two times of day alike are said, not patterned.
+            if text == "daily 09:00 09:00" {
+                continue;
             }
+            assert_eq!(pattern.is_match(&text), reads(&text), "{name}: `{text}`");
         }
     }
     let times: Vec<String> = (0..=Schedule::MOST_TIMES)
         .map(|i| format!("{:02}:{:02}", i / 2, (i % 2) * 30))
         .collect();
     for most in [Schedule::MOST_TIMES, Schedule::MOST_TIMES + 1] {
-        let daily = format!("daily {}", times[..most.min(times.len())].join(" "));
+        let daily = format!("daily {}", times[..most].join(" "));
         assert_eq!(
             pattern("AutomationSchedule").is_match(&daily),
             daily.parse::<Schedule>().is_ok(),

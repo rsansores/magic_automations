@@ -18,7 +18,7 @@ enum Unit {
 }
 
 /// The longest interval: ten years.
-const LONGEST: u64 = 10 * 365 * 24 * 60 * 60;
+pub(crate) const LONGEST: u64 = 10 * 365 * 24 * 60 * 60;
 
 /// Text that is no [`Interval`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

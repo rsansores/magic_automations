@@ -147,7 +147,8 @@ impl Definition {
 }
 
 /// What does not read at `part`, and why, as an [`Invalid`]: its code
-/// read from what the reader said.
+/// read from what the reader said, which `each_code_of_what_does_not_read`
+/// holds to every one.
 fn unreadable((part, reason): (String, String)) -> Invalid {
     let code = if reason.starts_with("unknown field") {
         InvalidCode::UnknownKey
@@ -157,6 +158,14 @@ fn unreadable((part, reason): (String, String)) -> Invalid {
         InvalidCode::UnknownVariant
     } else if reason.contains("` is beside `") {
         InvalidCode::TwoVariants
+    } else if reason.contains("` is no interval") {
+        InvalidCode::Interval
+    } else if reason.contains("` is no window") {
+        InvalidCode::Window
+    } else if reason.contains("` is no schedule") {
+        InvalidCode::Schedule
+    } else if reason.contains("` is no time of day") {
+        InvalidCode::QuietHours
     } else {
         InvalidCode::Malformed
     };
@@ -1239,6 +1248,52 @@ mod tests {
             };
             assert_eq!(refused.part(), expected, "{refused}");
             assert!(refused.reason().starts_with(reason), "{refused}");
+        }
+    }
+
+    #[test]
+    fn each_code_of_what_does_not_read() {
+        let (rule, _) = every_shape();
+        let cases: [(&str, serde_json::Value, InvalidCode); 10] = [
+            ("/colour", "red".into(), InvalidCode::UnknownKey),
+            (
+                "/trigger",
+                serde_json::json!({"types": ["a"]}),
+                InvalidCode::MissingKey,
+            ),
+            ("/actions/2/do", "shout".into(), InvalidCode::UnknownVariant),
+            (
+                "/actions/2/content",
+                serde_json::json!({"text": {"text": "x"}, "template": {"name": "x"}}),
+                InvalidCode::TwoVariants,
+            ),
+            ("/ask/threshold", "high".into(), InvalidCode::Malformed),
+            ("/guards/cooldown", "0s".into(), InvalidCode::Interval),
+            (
+                "/facts/0/formula/divide/0/aggregate/window",
+                "30x".into(),
+                InvalidCode::Window,
+            ),
+            (
+                "/trigger",
+                serde_json::json!({"on": "sweep", "schedule": "every 30s"}),
+                InvalidCode::Schedule,
+            ),
+            (
+                "/guards/quiet_hours/from",
+                "24:00".into(),
+                InvalidCode::QuietHours,
+            ),
+            ("/actions/0/after", "soon".into(), InvalidCode::Interval),
+        ];
+        for (at, value, code) in cases {
+            let mut typo = rule.clone();
+            match typo.pointer_mut(at) {
+                Some(place) => *place = value,
+                None => typo["colour"] = value,
+            }
+            let refused = Definition::from_json(typo).unwrap_err();
+            assert_eq!(refused.code(), code, "{at}: {refused}");
         }
     }
 

@@ -93,7 +93,8 @@
 //!   [`engine::Saving`], [`engine::Rule`], [`engine::Version`],
 //!   [`engine::Invalid`] and every type they hold — each schema named
 //!   `Automation…`, every text, number and list bounded as the engine
-//!   checks it, and every union a `oneOf` with a discriminator.
+//!   checks it; and `openapi::OperationInputs`, which says the input of
+//!   each operation an execute action runs.
 //!
 //! # Public dependencies
 //!
@@ -107,6 +108,9 @@
 //!   are held as `dyn`; an application implements them with it too.
 //! - [`async_nats`](https://docs.rs/async-nats) 0.50, with `jetstream`: the
 //!   JetStream context the listener reads through.
+//! - [`utoipa`](https://docs.rs/utoipa) 5, with `utoipa`: the schemas
+//!   ([`utoipa::ToSchema`](https://docs.rs/utoipa/5/utoipa/trait.ToSchema.html))
+//!   and the document an operation's inputs are laid over.
 //!
 //! A moment is a [`std::time::SystemTime`]. CEL is [cel](https://docs.rs/cel),
 //! inside the crate: no type of it is in the API.
@@ -125,7 +129,7 @@ mod lint;
 mod listing;
 mod model;
 #[cfg(feature = "utoipa")]
-mod openapi;
+pub mod openapi;
 mod options;
 mod path;
 mod query;

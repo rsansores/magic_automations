@@ -32,6 +32,11 @@ pub enum Window {
 pub struct WindowError(String);
 
 impl Window {
+    /// The most hours, days and weeks of a window: a hundred years.
+    pub(crate) const MOST_HOURS: u32 = 876_000;
+    pub(crate) const MOST_DAYS: u32 = 36_500;
+    pub(crate) const MOST_WEEKS: u32 = 5_200;
+
     /// How many hours, days or weeks.
     pub fn count(self) -> u32 {
         match self {
@@ -43,9 +48,9 @@ impl Window {
     /// years.
     pub(crate) fn check(self) -> Result<Self, WindowError> {
         let (least, most) = match self {
-            Window::Hours(_) => (1, 876_000),
-            Window::Days(_) => (0, 36_500),
-            Window::SameWeekday(_) => (1, 5_200),
+            Window::Hours(_) => (1, Self::MOST_HOURS),
+            Window::Days(_) => (0, Self::MOST_DAYS),
+            Window::SameWeekday(_) => (1, Self::MOST_WEEKS),
         };
         if (least..=most).contains(&self.count()) {
             Ok(self)

@@ -1992,6 +1992,20 @@ async fn a_rename_is_refused_a_taken_name_and_an_archived_rule(pool: PgPool) {
         rename(&shop, rule.id, "Paid").await,
         Err(Error::NameTaken { owner, name }) if owner == "acme" && name == "Paid"
     ));
+    let long = "x".repeat(engine::LONGEST_NAME + 1);
+    assert!(matches!(
+        rename(&shop, rule.id, &long).await,
+        Err(Error::Invalid(invalid)) if invalid.code() == engine::InvalidCode::TooLong
+    ));
+    assert!(matches!(
+        shop.engine.create("acme", &long, overdue(), None).await,
+        Err(Error::Invalid(invalid)) if invalid.part() == "name"
+    ));
+    let longest = "x".repeat(engine::LONGEST_NAME);
+    assert_eq!(
+        rename(&shop, rule.id, &longest).await.unwrap().name,
+        longest
+    );
     assert!(matches!(
         rename(&shop, engine::RuleId(999), "Gone").await,
         Err(Error::UnknownRule(_))

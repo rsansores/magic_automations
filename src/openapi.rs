@@ -1,17 +1,26 @@
 //! The schemas of what an application's HTTP API takes and answers of the
-//! engine, for its OpenAPI document (the `utoipa` feature): a rule, what an
-//! editor saves, a rule as it is now and each version of it, and why one
-//! is refused. Every text, number and list is bounded as the engine checks
-//! it; every union is a `oneOf` of named alternatives a property tells
-//! apart; every type and property is described for a reader who knows
-//! nothing of the crate.
+//! engine, for its OpenAPI document: `utoipa::ToSchema` for a rule
+//! ([`Definition`]), what an editor saves ([`Saving`]), a rule as it is now
+//! ([`Rule`]) and each version of it ([`Version`]), why one is refused
+//! ([`Invalid`]), and every type they hold.
 //!
 //! Each schema is named `Automation…`, so that it does not take the place
-//! of one of the application's.
+//! of one of the application's. Every type and property is described for a
+//! reader who knows nothing of the crate; every text, number and list sent
+//! is bounded as the engine checks it; a trigger (`on`) and an action (`do`)
+//! are a `oneOf` of named alternatives with a discriminator mapping each tag
+//! to one. A formula and a message's content, whose JSON is an object of
+//! one key, the variant, are objects of exactly one of their properties;
+//! an event's key is the text `subject` or an object with a `body`.
+//!
+//! An operation's input is the operation's: by default any JSON within the
+//! bounds, an object of free keys among it. An application whose document
+//! is to have none says its operations' inputs with [`OperationInputs`].
 
 use crate::engine::check::{
     DEEPEST, LONGEST_TEXT, MOST_ACTIONS, MOST_FACTS, MOST_LISTED, MOST_TERMS,
 };
+use crate::engine::interval::LONGEST;
 use crate::engine::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, Interval,
     Invalid, InvalidCode, QuietHours, Rule, RuleId, RuleStatus, Saving, Schedule, SharedFact,
@@ -23,8 +32,8 @@ use utoipa::openapi::schema::{
     AdditionalProperties, AnyOfBuilder, ArrayBuilder, Discriminator, KnownFormat, Object,
     ObjectBuilder, OneOfBuilder, Schema, SchemaFormat, SchemaType, Type,
 };
-use utoipa::openapi::{Ref, RefOr};
-use utoipa::{PartialSchema, ToSchema};
+use utoipa::openapi::{OpenApi, Ref, RefOr};
+use utoipa::{Modify, PartialSchema, ToSchema};
 
 /// The schemas a document holds, by name.
 type Schemas = Vec<(String, RefOr<Schema>)>;
@@ -47,16 +56,79 @@ const OPERATION_INPUT: &str = "AutomationOperationInput";
 const NAME: &str = "^[A-Za-z_][A-Za-z0-9_]*$";
 /// A fact path: names joined by dots.
 const PATH: &str = r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$";
-/// An interval: a whole number and a unit.
-const INTERVAL: &str = "^0*[1-9][0-9]*[smhd]$";
-/// A time of day, to the minute.
-const TIME_OF_DAY: &str = "^([01][0-9]|2[0-3]):[0-5][0-9]$";
-/// A window: hours, days (0 for today) or the same weekday of weeks.
-const WINDOW: &str = "^(0d|[1-9][0-9]{0,5}h|[1-9][0-9]{0,4}d|[1-9][0-9]{0,3}sw)$";
+/// A time of day, to the minute, unanchored.
+const TIME: &str = "(?:[01][0-9]|2[0-3]):[0-5][0-9]";
 /// An event type: printable ASCII without spaces.
 const EVENT_TYPE: &str = "^[!-~]{1,255}$";
 /// A JSON pointer: empty, or from `/`.
 const POINTER: &str = "^$|^/";
+
+/// A pattern of the whole numbers from `least` to `most`, written with no
+/// leading zero.
+fn numbers(least: u64, most: u64) -> String {
+    let mut parts = Vec::new();
+    let mut from = least;
+    while from <= most {
+        let top = (10u64.pow(from.to_string().len() as u32) - 1).min(most);
+        parts.push(same_length(&from.to_string(), &top.to_string()));
+        from = top + 1;
+    }
+    format!("(?:{})", parts.join("|"))
+}
+
+/// A pattern of the numbers from `low` to `high`, written with as many
+/// digits.
+fn same_length(low: &str, high: &str) -> String {
+    let (first, rest) = (low.as_bytes()[0] as char, low.len() - 1);
+    let last = high.as_bytes()[0] as char;
+    let any = match rest {
+        0 => String::new(),
+        1 => "[0-9]".to_owned(),
+        n => format!("[0-9]{{{n}}}"),
+    };
+    let digits = |from: char, to: char| {
+        if from == to {
+            from.to_string()
+        } else {
+            format!("[{from}-{to}]")
+        }
+    };
+    if low[1..].bytes().all(|b| b == b'0') && high[1..].bytes().all(|b| b == b'9') {
+        return format!("{}{any}", digits(first, last));
+    }
+    if first == last {
+        return format!("{first}(?:{})", same_length(&low[1..], &high[1..]));
+    }
+    let mut parts = vec![format!(
+        "{first}(?:{})",
+        same_length(&low[1..], &"9".repeat(rest))
+    )];
+    if (last as u8) - (first as u8) > 1 {
+        let (next, before) = ((first as u8 + 1) as char, (last as u8 - 1) as char);
+        parts.push(format!("{}{any}", digits(next, before)));
+    }
+    parts.push(format!(
+        "{last}(?:{})",
+        same_length(&"0".repeat(rest), &high[1..])
+    ));
+    parts.join("|")
+}
+
+/// An interval of `least` seconds at least and ten years at most, as a
+/// number of a unit: leading zeros, then the number.
+fn interval_of(least: u64) -> String {
+    let units = [("s", 1), ("m", 60), ("h", 60 * 60), ("d", 24 * 60 * 60)];
+    let each: Vec<String> = units
+        .iter()
+        .map(|(unit, seconds)| {
+            format!(
+                "{}{unit}",
+                numbers(least.div_ceil(*seconds).max(1), LONGEST / seconds)
+            )
+        })
+        .collect();
+    format!("0*(?:{})", each.join("|"))
+}
 
 /// `#/components/schemas/<name>`.
 fn location(name: &str) -> String {
@@ -91,6 +163,19 @@ fn text(least: usize, description: &str) -> ObjectBuilder {
         .min_length((least > 0).then_some(least))
         .max_length(Some(LONGEST_TEXT))
         .description(Some(description))
+}
+
+/// Text the engine answers: as long as it was when it was saved.
+fn said(least: usize, description: &str) -> ObjectBuilder {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .min_length((least > 0).then_some(least))
+        .description(Some(description))
+}
+
+/// [`said`], or null.
+fn said_or_null(least: usize, description: &str) -> ObjectBuilder {
+    said(least, description).schema_type(nullable(Type::String))
 }
 
 /// `ty`, or null.
@@ -413,7 +498,10 @@ component!(Schedule, "AutomationSchedule", schedule, none);
 fn schedule() -> RefOr<Schema> {
     let most = Schedule::MOST_TIMES;
     patterned(
-        &format!("^(every [0-9]+[smhd]|daily( ([01][0-9]|2[0-3]):[0-5][0-9]){{1,{most}}})$"),
+        &format!(
+            r"^\s*(?:every\s+{}|daily(?:\s+{TIME}){{1,{most}}})\s*$",
+            interval_of(60)
+        ),
         &format!(
             "When a sweep runs: `every` and an interval of one minute to 10 years, counted from \
              midnight UTC of 1 January 1970 whatever the rule's time zone (`every 15m`); or \
@@ -428,7 +516,7 @@ component!(Interval, "AutomationInterval", interval, none);
 
 fn interval() -> RefOr<Schema> {
     patterned(
-        INTERVAL,
+        &format!("^{}$", interval_of(1)),
         "A length of time: a whole number and a unit, s, m, h or d (`90s`, `15m`, `24h`, `7d`), \
          from 1 second to 10 years. A day is 24 hours.",
     )
@@ -439,7 +527,7 @@ component!(TimeOfDay, "AutomationTimeOfDay", time_of_day, none);
 
 fn time_of_day() -> RefOr<Schema> {
     patterned(
-        TIME_OF_DAY,
+        &format!("^{TIME}$"),
         "A time of day, to the minute, from `00:00` to `23:59`.",
     )
     .into()
@@ -694,6 +782,11 @@ fn operation_input() -> RefOr<Schema> {
             ObjectBuilder::new()
                 .schema_type(Type::Object)
                 .max_properties(Some(MOST_LISTED))
+                .property_names(Some(
+                    ObjectBuilder::new()
+                        .schema_type(Type::String)
+                        .max_length(Some(LONGEST_TEXT)),
+                ))
                 .additional_properties(Some(input()))
                 .description(Some("An object, its values inputs.")),
         )
@@ -1077,11 +1170,21 @@ component!(Window, "AutomationWindow", window, none);
 
 fn window() -> RefOr<Schema> {
     patterned(
-        WINDOW,
-        "How far back an aggregation looks from the moment it is read: `<n>h`, the last n \
-         hours, up to 876000; `<n>d`, the last n calendar days and today so far, in the rule's \
-         time zone, up to 36500 (`0d` is today); or `<n>sw`, the same weekday as today in each \
-         of the last n weeks, up to 5200.",
+        &format!(
+            "^(?:{}h|{}d|{}sw)$",
+            numbers(1, u64::from(Window::MOST_HOURS)),
+            numbers(0, u64::from(Window::MOST_DAYS)),
+            numbers(1, u64::from(Window::MOST_WEEKS)),
+        ),
+        &format!(
+            "How far back an aggregation looks from the moment it is read: `<n>h`, the last n \
+             hours, up to {}; `<n>d`, the last n calendar days and today so far, in the rule's \
+             time zone, up to {} (`0d` is today); or `<n>sw`, the same weekday as today in each \
+             of the last n weeks, up to {}.",
+            Window::MOST_HOURS,
+            Window::MOST_DAYS,
+            Window::MOST_WEEKS
+        ),
     )
     .into()
 }
@@ -1234,14 +1337,14 @@ fn rule() -> RefOr<Schema> {
         .required("id")
         .property(
             "owner",
-            text(
+            said(
                 0,
                 "Whose it is, as the application names them: a tenant, an account. No two \
                  rules of an owner that are not archived have one name.",
             ),
         )
         .required("owner")
-        .property("name", text(1, "Its name."))
+        .property("name", said(1, "Its name."))
         .required("name")
         .property("version", version_number("Its current version, from 1."))
         .required("version")
@@ -1280,7 +1383,7 @@ fn rule() -> RefOr<Schema> {
         .required("archived_at")
         .property(
             "archived_by",
-            text_or_null(0, "Who archived it, if the application said."),
+            said_or_null(0, "Who archived it, if the application said."),
         )
         .required("archived_by")
         .into()
@@ -1301,7 +1404,7 @@ fn version() -> RefOr<Schema> {
         .required("definition")
         .property(
             "created_by",
-            text_or_null(0, "Who saved it, if the application said."),
+            said_or_null(0, "Who saved it, if the application said."),
         )
         .required("created_by")
         .property("created_at", moment(false, "When it was saved."))
@@ -1320,7 +1423,7 @@ fn invalid() -> RefOr<Schema> {
     )
     .property(
         "part",
-        text(
+        said(
             0,
             "Where, as a path into what was sent: `condition`, `actions[0].then[1].to`, \
              `definition.condition` of what an editor saves. Empty for the whole.",
@@ -1332,7 +1435,7 @@ fn invalid() -> RefOr<Schema> {
         of::<InvalidCode>("What is wrong, as a code to word in any language."),
     )
     .required("code")
-    .property("reason", text(1, "What is wrong, in English."))
+    .property("reason", said(1, "What is wrong, in English."))
     .required("reason")
     .into()
 }
@@ -1355,6 +1458,143 @@ fn invalid_code() -> RefOr<Schema> {
              reads and does not check, each named for what is wrong.",
         ))
         .into()
+}
+
+/// The operations an application's executor runs, each with the schema of
+/// its input, laid over a document that holds the schemas of a rule
+/// ([`Modify`]): an execute action becomes one alternative per operation,
+/// told apart by `operation`, its `input` the operation's own schema in
+/// place of any JSON, so that the document holds no free-form object. A
+/// document without the schemas of a rule, or given no operation, is left
+/// as it is. Each input is described, as every type of the document is.
+///
+/// ```
+/// use magic_automations::openapi::OperationInputs;
+/// use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
+/// use utoipa::{Modify, OpenApi};
+///
+/// #[derive(OpenApi)]
+/// #[openapi(components(schemas(magic_automations::engine::Saving)))]
+/// struct Api;
+///
+/// let order = ObjectBuilder::new()
+///     .schema_type(Type::String)
+///     .max_length(Some(36))
+///     .description(Some("The order, by its id."));
+/// let hold = ObjectBuilder::new()
+///     .schema_type(Type::Object)
+///     .description(Some("Which order to hold."))
+///     .property("order", order)
+///     .required("order")
+///     .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)));
+/// let mut api = Api::openapi();
+/// OperationInputs::new()
+///     .operation("hold_order", hold)
+///     .modify(&mut api);
+/// let schemas = &api.components.unwrap().schemas;
+/// assert!(schemas.contains_key("AutomationOperationHoldOrder"));
+/// assert!(!schemas.contains_key("AutomationOperationInput"));
+/// ```
+#[derive(Clone, Default)]
+pub struct OperationInputs {
+    inputs: Vec<(String, RefOr<Schema>)>,
+}
+
+impl std::fmt::Debug for OperationInputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.inputs.iter().map(|(operation, _)| operation))
+            .finish()
+    }
+}
+
+impl OperationInputs {
+    /// No operation yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// With the operation `name`, whose input is `input`: the operation's
+    /// one, if it was given before.
+    #[must_use]
+    pub fn operation(mut self, name: impl Into<String>, input: impl Into<RefOr<Schema>>) -> Self {
+        let name = name.into();
+        self.inputs.retain(|(given, _)| *given != name);
+        self.inputs.push((name, input.into()));
+        self
+    }
+}
+
+impl Modify for OperationInputs {
+    fn modify(&self, openapi: &mut OpenApi) {
+        let Some(components) = openapi.components.as_mut() else {
+            return;
+        };
+        let schemas = &mut components.schemas;
+        if self.inputs.is_empty() || !schemas.contains_key(ACTION_EXECUTE) {
+            return;
+        }
+        schemas.remove(OPERATION_INPUT);
+        let mut alternatives: Vec<(&str, String)> = Vec::new();
+        for (i, (operation, input)) in self.inputs.iter().enumerate() {
+            let mut name = format!("AutomationOperation{}", pascal(operation));
+            if schemas.contains_key(&name) || alternatives.iter().any(|(_, n)| *n == name) {
+                name = format!("{name}{i}");
+            }
+            schemas.insert(name.clone(), operation_action(operation, input.clone()));
+            alternatives.push((operation, name));
+        }
+        let pairs: Vec<(&str, &str)> = alternatives
+            .iter()
+            .map(|(operation, name)| (*operation, name.as_str()))
+            .collect();
+        schemas.insert(
+            ACTION_EXECUTE.to_owned(),
+            union(
+                "operation",
+                &pairs,
+                "An operation of the application, as `operation` says: a write it makes, with \
+                 its input.",
+            ),
+        );
+    }
+}
+
+/// `name` in PascalCase, of its ASCII letters and digits.
+fn pascal(name: &str) -> String {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let (first, rest) = word.split_at(1);
+            format!("{}{rest}", first.to_ascii_uppercase())
+        })
+        .collect()
+}
+
+/// An execute action of `operation`, with `input`.
+fn operation_action(operation: &str, input: RefOr<Schema>) -> RefOr<Schema> {
+    let input = match input {
+        RefOr::Ref(mut reference) if reference.description.is_empty() => {
+            reference.description = "Its input.".to_owned();
+            RefOr::Ref(reference)
+        }
+        other => other,
+    };
+    doing(
+        "execute",
+        &format!("The operation `{operation}` of the application, with its input."),
+    )
+    .property(
+        "operation",
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .enum_values(Some([operation]))
+            .description(Some("The operation, by the name the application knows it.")),
+    )
+    .required("operation")
+    .property("input", input)
+    .required("input")
+    .into()
 }
 
 #[cfg(test)]

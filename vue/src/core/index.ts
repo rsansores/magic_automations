@@ -120,7 +120,7 @@ export {
 } from './formula.js'
 export type { Arithmetic, ListOption, WindowUnit, WindowLength, TermPath } from './formula.js'
 export { valueAt, gapsLeft, LONGEST_DESCRIPTION } from './describe.js'
-export { problemsOf, crateCode, REFINED, MOST_ACTIONS, DEEPEST, LONGEST_TEXT } from './check.js'
+export { problemsOf, crateCode, REFINED, MOST_ACTIONS, DEEPEST, LONGEST_TEXT, MOST_LISTED } from './check.js'
 export type { Problem, ProblemCode, Sharing } from './check.js'
 export { withSharedFacts, sharedUses, renameShared, renameUses } from './shared.js'
 export { namesOf } from './names.js'

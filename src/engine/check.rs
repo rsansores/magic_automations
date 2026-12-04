@@ -17,6 +17,9 @@ pub(crate) const MOST_ACTIONS: usize = 64;
 /// The most actions deep a rule nests what runs after another.
 pub(crate) const DEEPEST: usize = 4;
 
+/// The longest name a rule has, in characters.
+pub const LONGEST_NAME: usize = 255;
+
 /// The longest text a rule holds, in characters.
 pub(crate) const LONGEST_TEXT: usize = 10_000;
 
@@ -777,8 +780,10 @@ fn examine<'a>(
     let (reads, mut problems) = (checker.reads, checker.problems);
     if let Mode::Save(_) = mode {
         // What is too big is said first, and in its place alone.
-        let json = serde_json::to_value(definition).unwrap_or_default();
-        let mut big = oversized("", &json);
+        let mut big = match serde_json::to_value(definition) {
+            Ok(json) => oversized("", &json),
+            Err(e) => vec![Invalid::new(InvalidCode::Malformed, "", e.to_string())],
+        };
         problems.retain(|p| !big.iter().any(|b| inside(&p.part, &b.part)));
         big.append(&mut problems);
         problems = big;
@@ -821,6 +826,13 @@ fn oversized(part: &str, json: &serde_json::Value) -> Vec<Invalid> {
             part,
             format!("an object has {MOST_LISTED} keys at most"),
         )],
+        serde_json::Value::Object(map) if map.keys().any(|k| k.chars().count() > LONGEST_TEXT) => {
+            vec![Invalid::new(
+                InvalidCode::TooLong,
+                part,
+                format!("a key of it is longer than {LONGEST_TEXT} characters"),
+            )]
+        }
         serde_json::Value::Array(items) => items
             .iter()
             .enumerate()
@@ -1472,6 +1484,16 @@ mod tests {
                 "actions[1].input.nested[0].k0".to_owned(),
                 InvalidCode::TooLong
             )
+        );
+        let mut key = serde_json::Map::new();
+        key.insert(long.clone(), "x".into());
+        let keyed = valid.clone().action(Action::Execute {
+            operation: "hold".into(),
+            input: key.into(),
+        });
+        assert_eq!(
+            refused(&keyed),
+            ("actions[1].input".to_owned(), InvalidCode::TooLong)
         );
         // A rule read to run is not refused what it was saved with.
         assert!(check(&input(1, &long), &facts(), &[], Mode::Run, None).is_ok());

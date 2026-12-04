@@ -1957,6 +1957,7 @@ impl core::marker::Unpin for magic_automations::engine::Vocabulary
 impl core::marker::UnsafeUnpin for magic_automations::engine::Vocabulary
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Vocabulary
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Vocabulary
+pub const magic_automations::engine::LONGEST_NAME: usize
 pub const magic_automations::engine::SCHEMA_VERSION: i32
 pub trait magic_automations::engine::ActionExecutor: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::ActionExecutor::check(&self, &str, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>
@@ -1986,6 +1987,26 @@ pub trait magic_automations::engine::SharedFacts: core::marker::Send + core::mar
 pub fn magic_automations::engine::SharedFacts::shared<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub async fn magic_automations::engine::install(&sqlx_postgres::PgPool) -> core::result::Result<(), magic_automations::engine::Error>
 pub fn magic_automations::engine::migration(i32) -> core::option::Option<alloc::string::String>
+pub mod magic_automations::openapi
+pub struct magic_automations::openapi::OperationInputs
+impl magic_automations::openapi::OperationInputs
+pub fn magic_automations::openapi::OperationInputs::new() -> Self
+pub fn magic_automations::openapi::OperationInputs::operation(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>>) -> Self
+impl core::clone::Clone for magic_automations::openapi::OperationInputs
+pub fn magic_automations::openapi::OperationInputs::clone(&self) -> Self
+impl core::default::Default for magic_automations::openapi::OperationInputs
+pub fn magic_automations::openapi::OperationInputs::default() -> Self
+impl core::fmt::Debug for magic_automations::openapi::OperationInputs
+pub fn magic_automations::openapi::OperationInputs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl utoipa::Modify for magic_automations::openapi::OperationInputs
+pub fn magic_automations::openapi::OperationInputs::modify(&self, &mut utoipa::openapi::OpenApi)
+impl core::marker::Freeze for magic_automations::openapi::OperationInputs
+impl core::marker::Send for magic_automations::openapi::OperationInputs
+impl core::marker::Sync for magic_automations::openapi::OperationInputs
+impl core::marker::Unpin for magic_automations::openapi::OperationInputs
+impl core::marker::UnsafeUnpin for magic_automations::openapi::OperationInputs
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::openapi::OperationInputs
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::openapi::OperationInputs
 pub enum magic_automations::Cardinality
 pub magic_automations::Cardinality::ManyToOne
 pub magic_automations::Cardinality::OneToMany
