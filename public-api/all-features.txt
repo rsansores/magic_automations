@@ -8,6 +8,7 @@ pub fn magic_automations::engine::jetstream::Listener::filter(self, impl core::c
 pub async fn magic_automations::engine::jetstream::Listener::listen(&self, &async_nats::jetstream::context::Context, &magic_automations::engine::Engine) -> core::result::Result<(), magic_automations::engine::Error>
 pub fn magic_automations::engine::jetstream::Listener::max_age(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::jetstream::Listener::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::jetstream::Listener::owner(self, impl core::ops::function::Fn(&async_nats::message::Message) -> core::option::Option<alloc::string::String> + core::marker::Send + core::marker::Sync + 'static) -> Self
 impl core::clone::Clone for magic_automations::engine::jetstream::Listener
 pub fn magic_automations::engine::jetstream::Listener::clone(&self) -> Self
 impl core::fmt::Debug for magic_automations::engine::jetstream::Listener
@@ -17,8 +18,8 @@ impl core::marker::Send for magic_automations::engine::jetstream::Listener
 impl core::marker::Sync for magic_automations::engine::jetstream::Listener
 impl core::marker::Unpin for magic_automations::engine::jetstream::Listener
 impl core::marker::UnsafeUnpin for magic_automations::engine::jetstream::Listener
-impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::jetstream::Listener
-impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::jetstream::Listener
+impl !core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::jetstream::Listener
+impl !core::panic::unwind_safe::UnwindSafe for magic_automations::engine::jetstream::Listener
 pub const magic_automations::engine::jetstream::OWNER_HEADER: &str
 #[non_exhaustive] pub enum magic_automations::engine::Action
 pub magic_automations::engine::Action::Approval

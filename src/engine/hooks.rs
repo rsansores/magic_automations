@@ -636,13 +636,11 @@ pub trait History: Send + Sync {
     /// The events of `owner` — the rule's, as
     /// [`Rule::owner`](super::Rule::owner) names it — of `types` from `from`
     /// up to `to`, in order, each with its time: what an event rule is
-    /// tested against. Only that owner's: a backtest counts every event it
-    /// is given among its moments, and refuses a period with more than it
-    /// evaluates ([`Builder::most_moments`](super::Builder::most_moments)),
-    /// so another owner's events would tell how active that owner was, and
-    /// could hold this owner's test back. An event whose
-    /// [`Event::owner`](super::Event::owner) is not `owner` is dropped all
-    /// the same.
+    /// tested against. Only that owner's, each with its
+    /// [`Event::owner`](super::Event::owner): the application reads and
+    /// hands over no other owner's events, and the engine drops any it is
+    /// given whose owner is not `owner`, before it counts the moments a
+    /// period holds ([`Builder::most_moments`](super::Builder::most_moments)).
     async fn events(
         &self,
         owner: &str,

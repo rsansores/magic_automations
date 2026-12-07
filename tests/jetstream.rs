@@ -21,10 +21,11 @@ use std::time::{Duration, SystemTime};
 #[event(
     type = "customer.paid",
     version = 1,
-    subject = "customers.{id}.paid",
+    subject = "customers.{owner}.{id}.paid",
     ce_subject = "{id}"
 )]
 struct CustomerPaid {
+    owner: String,
     id: i64,
 }
 
@@ -176,14 +177,16 @@ impl Shop {
         }
     }
 
-    /// Emits payments of `ids` through the shop's outbox, which names no
-    /// owner.
-    async fn emit(&self, ids: &[i64]) {
+    /// Emits `owner`'s payments of `ids` through the shop's outbox: the
+    /// owner in the subject, and no `ce-owner`.
+    async fn emit(&self, owner: &str, ids: &[i64]) {
         let mut tx = self.pool.begin().await.unwrap();
         for &id in ids {
-            magic_events::emit(&mut tx, &CustomerPaid { id })
-                .await
-                .unwrap();
+            let paid = CustomerPaid {
+                owner: owner.to_owned(),
+                id,
+            };
+            magic_events::emit(&mut tx, &paid).await.unwrap();
         }
         tx.commit().await.unwrap();
     }
@@ -192,6 +195,22 @@ impl Shop {
         Listener::new(self.automations.clone(), self.events.clone())
             .filter(format!("{}.customers.>", self.events.to_lowercase()))
             .max_age(Duration::from_secs(60 * 60))
+    }
+
+    /// Waits until the engine's stream took `n` events and acknowledged
+    /// every one, or ten seconds passed; answers how many it took and kept.
+    async fn acknowledged(&self, n: u64) -> (u64, u64) {
+        let mut stream = self.jetstream.get_stream(&self.automations).await.unwrap();
+        let mut seen = (0, 0);
+        for _ in 0..500 {
+            let state = &stream.info().await.unwrap().state;
+            seen = (state.last_sequence, state.messages);
+            if seen == (n, 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        seen
     }
 
     /// Waits until `n` notices came, or ten seconds passed.
@@ -376,26 +395,58 @@ async fn an_event_with_no_owner_or_another_owners_runs_nothing(pool: PgPool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    shop.emit(&[1]).await;
+    shop.emit("acme", &[1]).await;
     shop.publish("globex", &[2]).await;
-    // Both handled and acknowledged: the engine's stream keeps nothing.
-    let mut stream = shop.jetstream.get_stream(&shop.automations).await.unwrap();
-    let mut seen = (0, 1);
-    for _ in 0..500 {
-        let state = &stream.info().await.unwrap().state;
-        seen = (state.last_sequence, state.messages);
-        if seen == (2, 0) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(seen, (2, 0), "two events came, and were acknowledged");
+    assert_eq!(
+        shop.acknowledged(2).await,
+        (2, 0),
+        "two events came, and were acknowledged"
+    );
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.log")
         .fetch_one(&shop.pool)
         .await
         .unwrap();
     assert_eq!(runs, 0, "no rule ran, nor logged either");
     assert!(shop.notices.0.lock().unwrap().is_empty());
+    listening.abort();
+    running.stop().await;
+    relay.stop().await;
+    shop.clean().await;
+}
+
+/// A listener that reads the owner where its publisher writes it — here, a
+/// token of a magic_events subject — runs the owner's rules for a relay's
+/// events, and no other owner's.
+#[sqlx::test]
+async fn a_listener_reads_the_owner_where_the_publisher_names_it(pool: PgPool) {
+    let shop = shop(pool).await;
+    active(&shop.engine, paid()).await;
+    let relay = shop.relay().await;
+    let listening = tokio::spawn({
+        // `<events>.customers.<owner>.<id>.paid`
+        let listener = shop
+            .listener()
+            .owner(|message| message.subject.split('.').nth(2).map(str::to_owned));
+        let (jetstream, engine) = (shop.jetstream.clone(), shop.engine.clone());
+        async move { listener.listen(&jetstream, &engine).await }
+    });
+    let running = shop.engine.start().await.unwrap();
+    for _ in 0..500 {
+        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.emit("globex", &[2]).await;
+    shop.emit("acme", &[1]).await;
+    assert_eq!(shop.notices(1).await, ["Ann paid"]);
+    assert_eq!(shop.acknowledged(2).await, (2, 0));
+    let runs: i64 = sqlx::query_scalar("SELECT count(DISTINCT run) FROM magic_automations.log")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 1, "acme's event alone ran acme's rule");
     listening.abort();
     running.stop().await;
     relay.stop().await;

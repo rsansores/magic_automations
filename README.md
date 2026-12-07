@@ -916,9 +916,10 @@ them — through a stream of its own that sources it: interest retention, so a
 message stays until the engine has handled it, and a `max_age`. An event the
 engine failed on comes again; what fired for it does not fire again. Each
 event names its owner in the extension attribute `owner`, the header
-`ce-owner` (`jetstream::OWNER_HEADER`); one without it is acknowledged,
-logged, and runs no rule. The publisher sets it: magic_events 0.2 writes
-no extension attribute.
+`ce-owner` (`jetstream::OWNER_HEADER`), or where `Listener::owner` reads
+it — a token of the subject, for a magic_events relay, which writes no
+`ce-owner`: `subject = "customers.{tenant}.{id}.paid"`. An event with no
+owner is acknowledged, logged, and runs no rule.
 
 ### Evaluation
 

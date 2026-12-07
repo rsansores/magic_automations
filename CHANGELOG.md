@@ -40,11 +40,14 @@ its owner's rules and events.
   event's type: before, it ran every owner's, and each logged the event.
   With the `jetstream` feature, the `Listener` reads the owner from the
   CloudEvents extension attribute `owner`, the header `ce-owner`
-  (**`jetstream::OWNER_HEADER`**), percent-encoded as every `ce-` header;
-  a message without it, or with it empty, is acknowledged, logged, and
-  handed to no rule. magic_events 0.2 writes no such header. Upgrading:
-  give every `Event` its owner, and publish `ce-owner` on every event of
-  the stream the `Listener` sources.
+  (**`jetstream::OWNER_HEADER`**), percent-encoded as every `ce-` header,
+  or as **`Listener::owner`** reads it off the message — a token of the
+  subject, for a publisher that names the tenant there, as a magic_events
+  0.2 relay can and writes no `ce-owner`. A message with no owner, or an
+  empty one, is acknowledged, logged, and handed to no rule. Upgrading:
+  give every `Event` its owner, and either publish `ce-owner` on every
+  event of the stream the `Listener` sources or tell it where the owner
+  is with `Listener::owner`.
 - **Breaking:** `History::events(owner, types, from, to)` is given the
   rule's owner (`Rule::owner`) first, and answers that owner's events
   alone: a backtest counts each event among its `moments` and holds them
