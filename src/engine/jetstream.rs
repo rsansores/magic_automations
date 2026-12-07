@@ -78,7 +78,8 @@ pub struct Listener {
 struct OwnerOf(Arc<ReadOwner>);
 
 /// A function that reads an event's owner off its message.
-type ReadOwner = dyn Fn(&async_nats::Message) -> Option<String> + Send + Sync;
+type ReadOwner =
+    dyn Fn(&async_nats::Message) -> Option<String> + Send + Sync + std::panic::RefUnwindSafe;
 
 impl std::fmt::Debug for OwnerOf {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -129,20 +130,26 @@ impl Listener {
     /// headers or its body — rather than from [`OWNER_HEADER`]: for a
     /// publisher that names the owner otherwise, as a
     /// [magic_events](https://github.com/rsansores/magic_events) event whose
-    /// subject holds its tenant (`customers.{tenant}.paid`). `None`, or an
-    /// empty owner, is no owner: the event runs no rule.
+    /// subject holds its tenant. What `owner` answers is the owner as it
+    /// is, not percent-decoded; `None`, or an empty owner, is no owner: the
+    /// event runs no rule.
     ///
     /// ```
     /// use magic_automations::engine::jetstream::Listener;
     ///
-    /// // `shop_events.<tenant>.customers.<id>.paid`
+    /// // `subject = "customers.{tenant}.{id}.paid"`, under the relay's
+    /// // prefix, a token of its own: `shop_events.customers.<tenant>.<id>.paid`.
     /// Listener::new("AUTOMATIONS", "SHOP_EVENTS")
-    ///     .owner(|message| message.subject.split('.').nth(1).map(str::to_owned));
+    ///     .owner(|message| message.subject.split('.').nth(2).map(str::to_owned));
     /// ```
     #[must_use]
     pub fn owner(
         mut self,
-        owner: impl Fn(&async_nats::Message) -> Option<String> + Send + Sync + 'static,
+        owner: impl Fn(&async_nats::Message) -> Option<String>
+            + Send
+            + Sync
+            + std::panic::RefUnwindSafe
+            + 'static,
     ) -> Self {
         self.owner = Some(OwnerOf(Arc::new(owner)));
         self
@@ -381,17 +388,16 @@ fn event_from(
     payload: &[u8],
     owner: Option<String>,
 ) -> Result<Event, Unread> {
-    let header = |name: &str| header(headers, name);
     let body = serde_json::from_slice(payload).map_err(|_| Unread::NoEvent)?;
-    let (Some(id), Some(ty)) = (header("ce-id"), header("ce-type")) else {
+    let (Some(id), Some(ty)) = (header(headers, "ce-id"), header(headers, "ce-type")) else {
         return Err(Unread::NoEvent);
     };
     let Some(owner) = owner.filter(|o| !o.is_empty()) else {
         return Err(Unread::NoOwner { id });
     };
     let mut event = Event::new(owner, id, ty, body);
-    event.subject = header("ce-subject");
-    event.time = header("ce-time")
+    event.subject = header(headers, "ce-subject");
+    event.time = header(headers, "ce-time")
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
         .map(|t| SystemTime::from(t.with_timezone(&chrono::Utc)));
     Ok(event)

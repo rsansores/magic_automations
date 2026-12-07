@@ -59,7 +59,8 @@ its owner's rules and events.
 - **Breaking: magic_channels 0.3** (from 0.1). `Channels` answers
   magic_channels' `Mailer`, `WhatsApp` and `Chat`, so an application moves
   to magic_channels 0.3 with this release: two versions' traits are two
-  traits. 0.3 adds `SettingsCheck`, which the engine does not ask, and makes
+  traits. 0.2 and 0.3 add to its API — `Message::reference`, the webhook
+  traits, and `SettingsCheck`, none of which the engine asks — and 0.3 makes
   a Meta answer with a 4xx that says Meta is down, overloaded or rate
   limited `SendError::Failed` rather than `Refused`: a `Send` action
   refused so is now a transient `Failure`, retried as any. Upgrading:
