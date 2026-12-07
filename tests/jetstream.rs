@@ -215,7 +215,13 @@ impl Shop {
 
     /// Waits until `n` notices came, or ten seconds passed.
     async fn notices(&self, n: usize) -> Vec<String> {
-        for _ in 0..500 {
+        self.notices_within(n, Duration::from_secs(10)).await
+    }
+
+    /// Waits until `n` notices came, or `within` passed.
+    async fn notices_within(&self, n: usize, within: Duration) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + within;
+        while tokio::time::Instant::now() < deadline {
             if self.notices.0.lock().unwrap().len() >= n {
                 break;
             }
@@ -327,7 +333,13 @@ async fn an_owners_event_sets_its_rule_off_once(pool: PgPool) {
         async move { listener.listen(&jetstream, &engine).await }
     });
     shop.publish("acme", &[1]).await;
-    assert_eq!(shop.notices(6).await.len(), 6);
+    // The listener aborted may have left a pull request the broker answers
+    // before it sees no one is there: the event then comes again once its
+    // acknowledgement is overdue (30 s), to the listener that is.
+    assert_eq!(
+        shop.notices_within(6, Duration::from_secs(45)).await.len(),
+        6
+    );
     again.abort();
     running.stop().await;
     relay.stop().await;
