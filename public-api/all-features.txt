@@ -326,12 +326,8 @@ pub fn magic_automations::engine::Format::name(self) -> &'static str
 impl core::clone::Clone for magic_automations::engine::Format
 pub fn magic_automations::engine::Format::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::engine::Format
-impl core::cmp::Ord for magic_automations::engine::Format
-pub fn magic_automations::engine::Format::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for magic_automations::engine::Format
 pub fn magic_automations::engine::Format::eq(&self, &Self) -> bool
-impl core::cmp::PartialOrd for magic_automations::engine::Format
-pub fn magic_automations::engine::Format::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for magic_automations::engine::Format
 pub fn magic_automations::engine::Format::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for magic_automations::engine::Format

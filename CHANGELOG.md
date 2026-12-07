@@ -14,8 +14,8 @@ application writes money.
   written as nothing.
 - **`Formatter`**, given by **`Builder::formatter`**: asked, as an action's
   texts and a question to the AI are filled, to write each formatted fact
-  — once per fact and format of the texts filled together — for the
-  rule's owner — a **`Formatting`**: the owner, the format, the
+  for the rule's owner, once per fact and format of the texts filled
+  together. It is given a **`Formatting`**: the owner, the format, the
   value and, for a timestamp, the offset of the rule's time zone at that
   moment (`utc_offset`, 0 for a date field, which is its own day whatever
   the zone). A transient `Failure` is retried as any action's. Unless the

@@ -9,7 +9,7 @@ use super::Action;
 use crate::{Value, ValueType};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::time::SystemTime;
 
@@ -23,7 +23,7 @@ pub(crate) type Variables = BTreeMap<String, String>;
 /// ([`InvalidCode::FormatType`](super::InvalidCode::FormatType)); one
 /// that is none of these, as
 /// [`InvalidCode::UnknownFormat`](super::InvalidCode::UnknownFormat).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -193,7 +193,7 @@ impl Bindings {
         let mut variables = self.variables();
         // Each fact and format written once, and each moment's offset read
         // once, however the texts write the placeholder.
-        let mut written: BTreeMap<(&str, Format), String> = BTreeMap::new();
+        let mut written: HashMap<(&str, Format), String> = HashMap::new();
         let mut offsets: BTreeMap<SystemTime, i32> = BTreeMap::new();
         let names: Vec<String> = texts.iter().flat_map(|text| names(text)).collect();
         for name in &names {
