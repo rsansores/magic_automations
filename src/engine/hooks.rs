@@ -640,7 +640,9 @@ pub trait History: Send + Sync {
     /// is given among its moments, and refuses a period with more than it
     /// evaluates ([`Builder::most_moments`](super::Builder::most_moments)),
     /// so another owner's events would tell how active that owner was, and
-    /// could hold this owner's test back.
+    /// could hold this owner's test back. An event whose
+    /// [`Event::owner`](super::Event::owner) is not `owner` is dropped all
+    /// the same.
     async fn events(
         &self,
         owner: &str,

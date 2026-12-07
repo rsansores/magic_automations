@@ -898,19 +898,27 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 
 | Trigger | Runs | Fires for |
 |---|---|---|
-| `Event { types, key }` | each event of those types, handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
+| `Event { types, key }` | each event of those types of the rule's owner (`Event::owner`), handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
 | `Sweep { schedule }` | at each tick: `every 15m`, `daily 09:00 18:30`, in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it |
 | `Manual` | only when asked | — |
 
 Any active rule runs when asked, too: `Engine::run(rule, keys, request,
 by)`, once per request id.
 
+An event is its owner's: `Event::new(owner, id, ty, body)`, and
+`Engine::handle` runs only that owner's rules for it — another owner's
+neither run nor log it.
+
 With the `jetstream` feature, `engine::jetstream::Listener` hands the
-engine the events of a stream — the CloudEvents a
-[magic_events](https://github.com/rsansores/magic_events) relay publishes —
-through a stream of its own that sources it: interest retention, so a
+engine the events of a stream — CloudEvents in binary mode, as a
+[magic_events](https://github.com/rsansores/magic_events) relay publishes
+them — through a stream of its own that sources it: interest retention, so a
 message stays until the engine has handled it, and a `max_age`. An event the
-engine failed on comes again; what fired for it does not fire again.
+engine failed on comes again; what fired for it does not fire again. Each
+event names its owner in the extension attribute `owner`, the header
+`ce-owner` (`jetstream::OWNER_HEADER`); one without it is acknowledged,
+logged, and runs no rule. The publisher sets it: magic_events 0.2 writes
+no extension attribute.
 
 ### Evaluation
 

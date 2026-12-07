@@ -4,6 +4,11 @@
 //! any other publisher's in its binary mode — and keeps each message until
 //! the engine has handled it.
 //!
+//! Each event names its owner in the CloudEvents extension attribute
+//! `owner` — the header [`OWNER_HEADER`], `ce-owner`, as every attribute in
+//! binary mode — and runs only that owner's rules. A message without one is
+//! acknowledged and logged, and runs no rule.
+//!
 //! The engine's stream keeps a message while a consumer still has to
 //! acknowledge it (interest retention), and no longer than its `max_age`: an
 //! engine away longer misses what expired. The events' stream is left as it
@@ -16,8 +21,15 @@ use async_nats::jetstream::consumer::{pull, AckPolicy, Consumer};
 use async_nats::jetstream::context::GetStreamErrorKind;
 use async_nats::jetstream::stream::{Config, RetentionPolicy, Source, StorageType};
 use async_nats::jetstream::{AckKind, Context, ErrorCode, Message};
+use async_nats::HeaderMap;
 use futures_util::StreamExt;
 use std::time::{Duration, SystemTime};
+
+/// The header of an event's owner ([`Event::owner`]): the CloudEvents
+/// extension attribute `owner`, in binary mode. Its value is the owner as
+/// [`Rule::owner`](super::Rule::owner) names it, percent-encoded as every
+/// `ce-` header.
+pub const OWNER_HEADER: &str = "ce-owner";
 
 /// How long the broker waits for an acknowledgement before it delivers an
 /// event again: a handler still at work says so every [`PROGRESS_EVERY`].
@@ -100,7 +112,9 @@ impl Listener {
     /// for it does not fire again. While the engine works, the broker is
     /// told so every 10 seconds. A message that is no event (no `ce-id`, no
     /// `ce-type`, a body that is not JSON) is logged and never delivered
-    /// again. The stream and the consumer are made, or brought to these
+    /// again; one with no owner ([`OWNER_HEADER`], empty or absent) is
+    /// logged, acknowledged, and handed to no rule — never to every
+    /// owner's. The stream and the consumer are made, or brought to these
     /// settings, first. Runs until the broker ends the consumer; spawn it,
     /// and abort it to stop.
     ///
@@ -237,10 +251,18 @@ impl Listener {
     /// Hands one message to the engine, and tells the broker what became of
     /// it.
     async fn deliver(&self, message: &Message, engine: &Engine) {
-        let Some(event) = event_of(message) else {
-            tracing::error!(subject = %message.subject, "automations: a message that is no event — terminated");
-            self.answer(message, AckKind::Term).await;
-            return;
+        let event = match event_of(message) {
+            Ok(event) => event,
+            Err(Unread::NoEvent) => {
+                tracing::error!(subject = %message.subject, "automations: a message that is no event — terminated");
+                self.answer(message, AckKind::Term).await;
+                return;
+            }
+            Err(Unread::NoOwner { id }) => {
+                tracing::warn!(subject = %message.subject, %id, "automations: an event with no `{OWNER_HEADER}` — acknowledged, and handed to no rule");
+                self.answer(message, AckKind::Ack).await;
+                return;
+            }
         };
         let handled = engine.handle(&event);
         tokio::pin!(handled);
@@ -280,24 +302,41 @@ impl Listener {
     }
 }
 
-/// The event a message carries in CloudEvents' binary mode: `ce-id`,
-/// `ce-type`, `ce-subject` and `ce-time` headers, percent-encoded, and a
-/// JSON body.
-fn event_of(message: &Message) -> Option<Event> {
+/// Why a message is not handed to the engine.
+#[derive(Debug, PartialEq)]
+enum Unread {
+    /// No `ce-id`, no `ce-type`, or a body that is not JSON.
+    NoEvent,
+    /// An event with no owner: its id.
+    NoOwner { id: String },
+}
+
+/// The event a message carries in CloudEvents' binary mode: `ce-owner`,
+/// `ce-id`, `ce-type`, `ce-subject` and `ce-time` headers, percent-encoded,
+/// and a JSON body.
+fn event_of(message: &Message) -> Result<Event, Unread> {
+    event_from(message.headers.as_ref(), &message.payload)
+}
+
+fn event_from(headers: Option<&HeaderMap>, payload: &[u8]) -> Result<Event, Unread> {
     let header = |name: &str| {
-        message
-            .headers
-            .as_ref()
+        headers
             .and_then(|h| h.get(name))
             .map(|v| decoded(v.as_str()))
     };
-    let body = serde_json::from_slice(&message.payload).ok()?;
-    let mut event = Event::new(header("ce-id")?, header("ce-type")?, body);
+    let body = serde_json::from_slice(payload).map_err(|_| Unread::NoEvent)?;
+    let (Some(id), Some(ty)) = (header("ce-id"), header("ce-type")) else {
+        return Err(Unread::NoEvent);
+    };
+    let Some(owner) = header(OWNER_HEADER).filter(|o| !o.is_empty()) else {
+        return Err(Unread::NoOwner { id });
+    };
+    let mut event = Event::new(owner, id, ty, body);
     event.subject = header("ce-subject");
     event.time = header("ce-time")
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
         .map(|t| SystemTime::from(t.with_timezone(&chrono::Utc)));
-    Some(event)
+    Ok(event)
 }
 
 /// A header value as the binding writes it, percent-decoded: as it was, when
@@ -331,5 +370,34 @@ mod tests {
         assert_eq!(decoded("caf%C3%A9"), "café");
         assert_eq!(decoded("100%"), "100%");
         assert_eq!(decoded("%zz"), "%zz");
+    }
+
+    #[test]
+    fn an_event_is_its_owners_and_one_with_no_owner_is_none() {
+        let headers = |owner: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert("ce-id", "e-1");
+            h.insert("ce-type", "order.placed.v1");
+            if let Some(owner) = owner {
+                h.insert(OWNER_HEADER, owner);
+            }
+            h
+        };
+        let event = event_from(Some(&headers(Some("acme%20north"))), b"{}").unwrap();
+        assert_eq!(
+            (event.owner.as_str(), event.id.as_str()),
+            ("acme north", "e-1")
+        );
+        for owner in [None, Some("")] {
+            assert_eq!(
+                event_from(Some(&headers(owner)), b"{}"),
+                Err(Unread::NoOwner { id: "e-1".into() })
+            );
+        }
+        assert_eq!(
+            event_from(Some(&headers(Some("acme"))), b"not json"),
+            Err(Unread::NoEvent)
+        );
+        assert_eq!(event_from(None, b"{}"), Err(Unread::NoEvent));
     }
 }

@@ -211,9 +211,11 @@ impl Engine {
         Ok((rows, reads.days))
     }
 
-    /// Runs the rules that listen to `event` for the rows it names, each
-    /// rule a run of its own: a rule fires once for an event however often
-    /// it is handed, its id the window of its idempotency key.
+    /// Runs the rules of the event's owner ([`Event::owner`]) that listen
+    /// to `event` for the rows it names, each rule a run of its own: a rule
+    /// fires once for an event however often it is handed, its id the
+    /// window of its idempotency key. Another owner's rules never run for
+    /// it, nor log it.
     ///
     /// # Errors
     ///
@@ -223,7 +225,7 @@ impl Engine {
     pub async fn handle(&self, event: &Event) -> Result<Vec<RunId>, Error> {
         let mut runs = Vec::new();
         let mut failed = None;
-        for rule in self.listening(&event.ty).await? {
+        for rule in self.listening(&event.owner, &event.ty).await? {
             let cause = Cause::Event {
                 id: event.id.clone(),
                 ty: event.ty.clone(),
@@ -1207,6 +1209,7 @@ mod tests {
             )
         };
         let event = Event::new(
+            "acme",
             "e1",
             "order.placed.v1",
             json!({"id": 7, "ids": ["a", "b", "a"], "x": {}}),
@@ -1229,7 +1232,7 @@ mod tests {
         );
         assert!(keys_of(&by(EventKey::Body("/x".into())), &event).is_err());
         assert!(keys_of(&by(EventKey::Body("/missing".into())), &event).is_err());
-        let anonymous = Event::new("e2", "order.placed.v1", json!({}));
+        let anonymous = Event::new("acme", "e2", "order.placed.v1", json!({}));
         assert!(keys_of(&by(EventKey::Subject), &anonymous).is_err());
     }
 

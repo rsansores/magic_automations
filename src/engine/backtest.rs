@@ -237,7 +237,7 @@ impl Engine {
                     let Some(at) = event.time.filter(|t| (from..=to).contains(t)) else {
                         continue;
                     };
-                    if !types.contains(&event.ty) {
+                    if event.owner != rule.owner || !types.contains(&event.ty) {
                         continue;
                     }
                     if let Ok(keys) = super::run::keys_of(definition, &event) {

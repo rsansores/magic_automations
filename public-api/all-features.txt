@@ -19,6 +19,7 @@ impl core::marker::Unpin for magic_automations::engine::jetstream::Listener
 impl core::marker::UnsafeUnpin for magic_automations::engine::jetstream::Listener
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::jetstream::Listener
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::jetstream::Listener
+pub const magic_automations::engine::jetstream::OWNER_HEADER: &str
 #[non_exhaustive] pub enum magic_automations::engine::Action
 pub magic_automations::engine::Action::Approval
 pub magic_automations::engine::Action::Approval::audience: alloc::string::String
@@ -1044,11 +1045,12 @@ impl !core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Engine
 #[non_exhaustive] pub struct magic_automations::engine::Event
 pub magic_automations::engine::Event::body: serde_json::value::Value
 pub magic_automations::engine::Event::id: alloc::string::String
+pub magic_automations::engine::Event::owner: alloc::string::String
 pub magic_automations::engine::Event::subject: core::option::Option<alloc::string::String>
 pub magic_automations::engine::Event::time: core::option::Option<std::time::SystemTime>
 pub magic_automations::engine::Event::ty: alloc::string::String
 impl magic_automations::engine::Event
-pub fn magic_automations::engine::Event::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> Self
+pub fn magic_automations::engine::Event::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> Self
 pub fn magic_automations::engine::Event::subject(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::engine::Event::time(self, std::time::SystemTime) -> Self
 impl core::clone::Clone for magic_automations::engine::Event

@@ -3,7 +3,8 @@
 ## Unreleased
 
 Formats in a rule's text: `{{balance | money}}`, written as the
-application writes money; and a backtest reads only its owner's events.
+application writes money; and an event runs, and a backtest reads, only
+its owner's rules and events.
 
 - **`{{path | format}}`**: a placeholder may ask its fact written as a
   **`Format`** — `number`, `money` or `percent` of an `int` or a `double`
@@ -33,13 +34,25 @@ application writes money; and a backtest reads only its owner's events.
   formatted placeholder too, its format kept, and
   `Definition::shared_uses` finds it there.
 - The AI that drafts a rule (`Engine::describe`) is told the formats.
+- **Breaking: an event is its owner's.** `Event` has an `owner`, as
+  `Rule::owner` names them, and `Event::new(owner, id, ty, body)` takes it
+  first. `Engine::handle` runs only that owner's active rules of the
+  event's type: before, it ran every owner's, and each logged the event.
+  With the `jetstream` feature, the `Listener` reads the owner from the
+  CloudEvents extension attribute `owner`, the header `ce-owner`
+  (**`jetstream::OWNER_HEADER`**), percent-encoded as every `ce-` header;
+  a message without it, or with it empty, is acknowledged, logged, and
+  handed to no rule. magic_events 0.2 writes no such header. Upgrading:
+  give every `Event` its owner, and publish `ce-owner` on every event of
+  the stream the `Listener` sources.
 - **Breaking:** `History::events(owner, types, from, to)` is given the
   rule's owner (`Rule::owner`) first, and answers that owner's events
   alone: a backtest counts each event among its `moments` and holds them
   to `Builder::most_moments`, so another owner's events disclosed that
-  owner's activity and could push this owner's test past the limit.
+  owner's activity and could push this owner's test past the limit. The
+  backtest drops an event whose `owner` is not the rule's all the same.
   Upgrading: add `owner: &str` before `types`, and return only that
-  owner's events.
+  owner's events, each with its owner.
 - **`magic_automations_vue`**: the type **`Format`**, generated from the
   crate's, and **`FORMATS`**, `formatsOf`, `formatTakes`, `formattedIn`
   and `pieceText`; a `Piece` of a text carries its `format`, and

@@ -215,11 +215,16 @@ pub struct Version {
     pub created_at: SystemTime,
 }
 
-/// An event, as an [event rule](Trigger::Event) takes it: a CloudEvent's
-/// id, type, subject and time, and its body.
+/// An event, as an [event rule](Trigger::Event) takes it: whose it is, a
+/// CloudEvent's id, type, subject and time, and its body.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Event {
+    /// Whose it is, as [`Rule::owner`] names them: only that owner's rules
+    /// take it ([`Engine::handle`], [`Engine::backtest`]). An event has an
+    /// owner, so none is handed to every owner's rules; one whose owner has
+    /// no rule of its type runs nothing.
+    pub owner: String,
     /// Its id: the same however often it is delivered, so a rule fires once
     /// for it.
     pub id: String,
@@ -234,9 +239,15 @@ pub struct Event {
 }
 
 impl Event {
-    /// The event `id` of type `ty`, saying `body`.
-    pub fn new(id: impl Into<String>, ty: impl Into<String>, body: serde_json::Value) -> Self {
+    /// `owner`'s event `id` of type `ty`, saying `body`.
+    pub fn new(
+        owner: impl Into<String>,
+        id: impl Into<String>,
+        ty: impl Into<String>,
+        body: serde_json::Value,
+    ) -> Self {
         Event {
+            owner: owner.into(),
             id: id.into(),
             ty: ty.into(),
             subject: None,

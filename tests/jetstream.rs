@@ -7,7 +7,7 @@
 use async_nats::jetstream::stream::RetentionPolicy;
 use async_nats::jetstream::Context;
 use async_trait::async_trait;
-use magic_automations::engine::jetstream::Listener;
+use magic_automations::engine::jetstream::{Listener, OWNER_HEADER};
 use magic_automations::engine::{
     self, Action, Ai, AiCondition, Cost, Decision, Definition, Engine, Error, EventKey, Failure,
     Notice, Notifier, Question, Reply, Trigger,
@@ -147,6 +147,37 @@ impl Shop {
             .unwrap()
     }
 
+    /// Publishes `owner`'s payments of `ids` to the events' stream, as a
+    /// publisher that names the owner does: `ce-owner` among the
+    /// CloudEvents headers.
+    async fn publish(&self, owner: &str, ids: &[i64]) {
+        for &id in ids {
+            let event = format!("{owner}-{id}-{}", named("paid"));
+            let mut headers = async_nats::HeaderMap::new();
+            headers.insert("ce-specversion", "1.0");
+            headers.insert("ce-id", event.as_str());
+            headers.insert("ce-source", "//shop");
+            headers.insert("ce-type", "customer.paid.v1");
+            headers.insert("ce-subject", id.to_string().as_str());
+            headers.insert(OWNER_HEADER, owner);
+            headers.insert("Nats-Msg-Id", event.as_str());
+            self.jetstream
+                .publish_with_headers(
+                    format!("{}.customers.{id}.paid", self.events.to_lowercase()),
+                    headers,
+                    serde_json::to_vec(&serde_json::json!({ "id": id }))
+                        .unwrap()
+                        .into(),
+                )
+                .await
+                .unwrap()
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Emits payments of `ids` through the shop's outbox, which names no
+    /// owner.
     async fn emit(&self, ids: &[i64]) {
         let mut tx = self.pool.begin().await.unwrap();
         for &id in ids {
@@ -213,7 +244,7 @@ async fn active(engine: &Engine, definition: Definition) {
 }
 
 #[sqlx::test]
-async fn an_event_emitted_in_a_transaction_sets_a_rule_off_once(pool: PgPool) {
+async fn an_owners_event_sets_its_rule_off_once(pool: PgPool) {
     let shop = shop(pool).await;
     active(
         &shop.engine,
@@ -239,7 +270,7 @@ async fn an_event_emitted_in_a_transaction_sets_a_rule_off_once(pool: PgPool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    shop.emit(&[1, 2]).await;
+    shop.publish("acme", &[1, 2]).await;
 
     assert_eq!(
         shop.notices(4).await,
@@ -276,7 +307,7 @@ async fn an_event_emitted_in_a_transaction_sets_a_rule_off_once(pool: PgPool) {
             (shop.listener(), shop.jetstream.clone(), shop.engine.clone());
         async move { listener.listen(&jetstream, &engine).await }
     });
-    shop.emit(&[1]).await;
+    shop.publish("acme", &[1]).await;
     assert_eq!(shop.notices(6).await.len(), 6);
     again.abort();
     running.stop().await;
@@ -307,7 +338,7 @@ async fn an_event_the_engine_failed_on_comes_again_and_fires_once(pool: PgPool) 
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    shop.emit(&[2]).await;
+    shop.publish("acme", &[2]).await;
     assert_eq!(shop.notices(1).await, ["Bob paid"]);
     let failed: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM magic_automations.log WHERE entry->>'kind' = 'ask_failed'",
@@ -318,6 +349,53 @@ async fn an_event_the_engine_failed_on_comes_again_and_fires_once(pool: PgPool) 
     assert_eq!(failed, 2, "delivered three times");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(shop.notices.0.lock().unwrap().len(), 1);
+    listening.abort();
+    running.stop().await;
+    relay.stop().await;
+    shop.clean().await;
+}
+
+/// An event that names no owner — as a magic_events relay publishes it,
+/// with no `ce-owner` — runs no rule, and is acknowledged; another owner's
+/// runs none of this owner's.
+#[sqlx::test]
+async fn an_event_with_no_owner_or_another_owners_runs_nothing(pool: PgPool) {
+    let shop = shop(pool).await;
+    active(&shop.engine, paid()).await;
+    let relay = shop.relay().await;
+    let listening = tokio::spawn({
+        let (listener, jetstream, engine) =
+            (shop.listener(), shop.jetstream.clone(), shop.engine.clone());
+        async move { listener.listen(&jetstream, &engine).await }
+    });
+    let running = shop.engine.start().await.unwrap();
+    for _ in 0..500 {
+        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.emit(&[1]).await;
+    shop.publish("globex", &[2]).await;
+    // Both handled and acknowledged: the engine's stream keeps nothing.
+    let mut stream = shop.jetstream.get_stream(&shop.automations).await.unwrap();
+    let mut seen = (0, 1);
+    for _ in 0..500 {
+        let state = &stream.info().await.unwrap().state;
+        seen = (state.last_sequence, state.messages);
+        if seen == (2, 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen, (2, 0), "two events came, and were acknowledged");
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_automations.log")
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0, "no rule ran, nor logged either");
+    assert!(shop.notices.0.lock().unwrap().is_empty());
     listening.abort();
     running.stop().await;
     relay.stop().await;

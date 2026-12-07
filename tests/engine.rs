@@ -283,8 +283,15 @@ impl History for Past {
         let mut at = from;
         while at < to {
             at += Duration::from_secs(24 * 60 * 60);
-            events
-                .push(Event::new(format!("{at:?}"), "customer.paid.v1", json!({"id": 2})).time(at));
+            events.push(
+                Event::new(
+                    "acme",
+                    format!("{at:?}"),
+                    "customer.paid.v1",
+                    json!({"id": 2}),
+                )
+                .time(at),
+            );
         }
         Ok(events)
     }
@@ -736,7 +743,7 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     let shop = shop(pool).await;
     let rule = active(&shop, "Paid", paid()).await;
     shop.owes("Ann", 4).await;
-    let event = Event::new("e-1", "customer.paid.v1", json!({"id": 2}));
+    let event = Event::new("acme", "e-1", "customer.paid.v1", json!({"id": 2}));
     let runs = shop.engine.handle(&event).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(fired(&shop.engine.log(runs[0]).await.unwrap()), 1);
@@ -749,7 +756,7 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     assert_eq!(shop.notices.titles(), ["Bob paid"]);
 
     // Ann still owes: her event does not fire.
-    let ann = Event::new("e-2", "customer.paid.v1", json!({"id": 1}));
+    let ann = Event::new("acme", "e-2", "customer.paid.v1", json!({"id": 1}));
     let run = shop.engine.handle(&ann).await.unwrap()[0];
     let log = shop.engine.log(run).await.unwrap();
     assert_eq!(outcome(&log), (1, 0, RunOutcome::Completed));
@@ -758,9 +765,9 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
         .any(|e| matches!(e.entry, Entry::Evaluated { holds: false, .. })));
 
     // An event of another type, or one that names no row, runs nothing.
-    let other = Event::new("e-3", "customer.created.v1", json!({"id": 2}));
+    let other = Event::new("acme", "e-3", "customer.created.v1", json!({"id": 2}));
     assert!(shop.engine.handle(&other).await.unwrap().is_empty());
-    let nameless = Event::new("e-4", "customer.paid.v1", json!({}));
+    let nameless = Event::new("acme", "e-4", "customer.paid.v1", json!({}));
     let run = shop.engine.handle(&nameless).await.unwrap()[0];
     assert!(matches!(
         outcome(&shop.engine.log(run).await.unwrap()).2,
@@ -768,7 +775,7 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     ));
 
     // A key the database refuses fails the run, and is not worth handing again.
-    let misnamed = Event::new("e-6", "customer.paid.v1", json!({"id": "abc"}));
+    let misnamed = Event::new("acme", "e-6", "customer.paid.v1", json!({"id": "abc"}));
     let run = shop.engine.handle(&misnamed).await.unwrap()[0];
     assert!(matches!(
         outcome(&shop.engine.log(run).await.unwrap()).2,
@@ -776,8 +783,65 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     ));
 
     shop.engine.deactivate(rule.id).await.unwrap();
-    let later = Event::new("e-5", "customer.paid.v1", json!({"id": 3}));
+    let later = Event::new("acme", "e-5", "customer.paid.v1", json!({"id": 3}));
     assert!(shop.engine.handle(&later).await.unwrap().is_empty());
+}
+
+/// An event runs its owner's rules and no other owner's, which neither run
+/// for it nor log it.
+#[sqlx::test]
+async fn an_event_runs_only_its_owners_rules(pool: PgPool) {
+    let shop = shop(pool).await;
+    let paid_for = |owner: &str| {
+        Definition::new(
+            "customers",
+            Trigger::Event {
+                types: vec!["customer.paid.v1".into()],
+                key: EventKey::Body("/id".into()),
+            },
+        )
+        .action(notify(&format!("{owner}: {{{{name}}}} paid")))
+    };
+    let mut rules = BTreeMap::new();
+    for owner in ["acme", "globex"] {
+        let rule = shop
+            .engine
+            .create(owner, "Paid", paid_for(owner), None)
+            .await
+            .unwrap();
+        shop.engine.activate(rule.id).await.unwrap();
+        rules.insert(owner, rule.id);
+    }
+    for (owner, id) in [("acme", 1), ("globex", 2)] {
+        let event = Event::new(
+            owner,
+            format!("e-{owner}"),
+            "customer.paid.v1",
+            json!({"id": id}),
+        );
+        let runs = shop.engine.handle(&event).await.unwrap();
+        assert_eq!(runs.len(), 1, "{owner}'s rule alone");
+        let log = shop.engine.log(runs[0]).await.unwrap();
+        assert!(log.iter().all(|e| e.rule == rules[owner]));
+    }
+    shop.work().await;
+    assert_eq!(
+        shop.notices.titles(),
+        ["acme: Ann paid", "globex: Bob paid"]
+    );
+    for owner in ["acme", "globex"] {
+        let logged = shop.engine.rule_log(rules[owner], None, 100).await.unwrap();
+        let causes: Vec<_> = logged
+            .iter()
+            .filter_map(|e| match &e.entry {
+                Entry::Triggered {
+                    by: Cause::Event { id, .. },
+                } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(causes, [format!("e-{owner}")]);
+    }
 }
 
 #[sqlx::test]
@@ -978,7 +1042,7 @@ async fn a_row_does_not_fire_within_the_cooldown(pool: PgPool) {
         paid().guards(Guards::default().cooldown(Interval::days(7))),
     )
     .await;
-    let fire = |id: &str| Event::new(id, "customer.paid.v1", json!({"id": 2}));
+    let fire = |id: &str| Event::new("acme", id, "customer.paid.v1", json!({"id": 2}));
     shop.engine.handle(&fire("a")).await.unwrap();
     shop.clock.advance(Duration::from_secs(6 * 24 * 60 * 60));
     let held = shop.engine.handle(&fire("b")).await.unwrap()[0];
@@ -1003,7 +1067,7 @@ async fn a_rule_fires_its_most_per_hour(pool: PgPool) {
         paid().guards(Guards::default().max_per_hour(2)),
     )
     .await;
-    let fire = |id: &str, row: i64| Event::new(id, "customer.paid.v1", json!({"id": row}));
+    let fire = |id: &str, row: i64| Event::new("acme", id, "customer.paid.v1", json!({"id": row}));
     for (id, row) in [("a", 1), ("b", 2)] {
         shop.owes("Ann", 0).await;
         shop.engine.handle(&fire(id, row)).await.unwrap();
@@ -1046,7 +1110,12 @@ async fn a_message_in_quiet_hours_waits_for_them_to_end(pool: PgPool) {
     shop.clock
         .set(Utc.with_ymd_and_hms(2026, 12, 3, 2, 59, 0).unwrap());
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
@@ -1056,7 +1125,12 @@ async fn a_message_in_quiet_hours_waits_for_them_to_end(pool: PgPool) {
         .set(Utc.with_ymd_and_hms(2026, 12, 3, 3, 0, 0).unwrap());
     let run = shop
         .engine
-        .handle(&Event::new("b", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "b",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap()[0];
     shop.work().await;
@@ -1092,14 +1166,24 @@ async fn nothing_fires_or_runs_while_a_kill_switch_is_on(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = active(&shop, "Paid", paid()).await;
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.engine.halt(rule.id).await.unwrap();
     assert_eq!(shop.engine.work().await.unwrap(), 0, "its jobs wait");
     assert!(shop
         .engine
-        .handle(&Event::new("b", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "b",
+            "customer.paid.v1",
+            json!({"id": 2})
+        ))
         .await
         .unwrap()
         .is_empty());
@@ -1140,7 +1224,12 @@ async fn an_action_that_fails_does_not_stop_the_others_and_a_refusal_is_not_retr
         Some(SendError::Refused("not a WhatsApp number".into())),
     );
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
@@ -1177,7 +1266,12 @@ async fn a_provider_that_failed_is_asked_again_later_as_often_as_allowed(pool: P
         .fail("whatsapp", Some(SendError::Failed("503".into())));
     let run = shop
         .engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap()[0];
     shop.work().await;
@@ -1227,7 +1321,12 @@ async fn a_job_whose_run_was_interrupted_is_never_run_again(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = active(&shop, "Paid", paid()).await;
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     // A process took it and stopped.
@@ -1603,7 +1702,7 @@ async fn no_event_or_sweep_runs_an_archived_rule(pool: PgPool) {
     ));
     shop.clock.set(noon() + Days::days(1));
     assert!(shop.engine.sweep_due().await.unwrap().is_empty());
-    let event = Event::new("e", "customer.paid.v1", json!({"id": 2}));
+    let event = Event::new("acme", "e", "customer.paid.v1", json!({"id": 2}));
     assert!(shop.engine.handle(&event).await.unwrap().is_empty());
     shop.work().await;
     assert!(shop.notices.titles().is_empty());
@@ -2229,7 +2328,7 @@ async fn the_ai_is_asked_only_of_the_rows_the_condition_holds_of(pool: PgPool) {
     shop.oracle.answers(Ok(
         Decision::new(true, 0.93, Cost::new(1500, 40, 0.0002)).field("date", "2026-12-05")
     ));
-    let event = |id: &str, row: i64| Event::new(id, "customer.paid.v1", json!({"id": row}));
+    let event = |id: &str, row: i64| Event::new("acme", id, "customer.paid.v1", json!({"id": row}));
     let run = shop.engine.handle(&event("a", 1)).await.unwrap()[0];
     shop.engine.handle(&event("b", 3)).await.unwrap();
     {
@@ -2452,7 +2551,12 @@ async fn the_log_says_what_set_a_run_off_what_it_read_decided_and_did(pool: PgPo
     let rule = active(&shop, "Paid", paid().action(email("Thanks, {{name}}"))).await;
     let run = shop
         .engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap()[0];
     shop.work().await;
@@ -2625,7 +2729,8 @@ impl History for Ledger {
 
 /// A backtest is given its rule's owner's events and no other's: another
 /// owner's activity is neither counted among its moments nor holds it to
-/// the most it evaluates.
+/// the most it evaluates. Another owner's event the history gives all the
+/// same is dropped.
 #[sqlx::test]
 async fn a_backtest_reads_only_its_owners_events(pool: PgPool) {
     let shop = shop(pool.clone()).await;
@@ -2638,6 +2743,7 @@ async fn a_backtest_reads_only_its_owners_events(pool: PgPool) {
             at += Duration::from_secs(hours * 60 * 60);
             events.push(
                 Event::new(
+                    owner,
                     format!("{owner}-{at:?}"),
                     "customer.paid.v1",
                     json!({"id": 2}),
@@ -2647,9 +2753,12 @@ async fn a_backtest_reads_only_its_owners_events(pool: PgPool) {
         }
         events
     };
-    // acme: a payment a day, 29 in November; globex: one an hour, 719.
+    // acme: a payment a day, 29 in November, and one of globex's filed
+    // among them; globex: one an hour, 719.
+    let mut acme = paid_every(24, "acme");
+    acme.push(paid_every(1, "globex").remove(0));
     let ledger = Ledger(BTreeMap::from([
-        ("acme".to_owned(), paid_every(24, "acme")),
+        ("acme".to_owned(), acme),
         ("globex".to_owned(), paid_every(1, "globex")),
     ]));
     let clock = shop.clock.clone();
@@ -2669,7 +2778,7 @@ async fn a_backtest_reads_only_its_owners_events(pool: PgPool) {
     }
 
     let acme = engine.backtest(rules["acme"], from, to).await.unwrap();
-    assert_eq!(acme.moments, 29, "acme's payments, and not globex's");
+    assert_eq!(acme.moments, 29, "acme's payments, and none of globex's");
     assert!(matches!(
         engine.backtest(rules["globex"], from, to).await,
         Err(Error::Period(_))
@@ -3537,7 +3646,7 @@ async fn the_ai_is_asked_once_of_a_row_in_a_window(pool: PgPool) {
     .await;
     shop.oracle
         .answers(Ok(Decision::new(false, 0.9, Cost::new(10, 1, 0.01))));
-    let event = Event::new("a", "customer.paid.v1", json!({"id": 1}));
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": 1}));
     shop.engine.handle(&event).await.unwrap();
     shop.oracle
         .answers(Ok(Decision::new(true, 0.9, Cost::new(10, 1, 0.01))));
@@ -3550,7 +3659,7 @@ async fn the_ai_is_asked_once_of_a_row_in_a_window(pool: PgPool) {
     assert_eq!(outcome(&log).1, 0);
 
     // A row that fired in its window is not asked of again.
-    let other = Event::new("b", "customer.paid.v1", json!({"id": 2}));
+    let other = Event::new("acme", "b", "customer.paid.v1", json!({"id": 2}));
     shop.engine.handle(&other).await.unwrap();
     shop.engine.handle(&other).await.unwrap();
     assert_eq!(shop.oracle.asked(), 2);
@@ -3655,13 +3764,23 @@ async fn pruning_drops_what_fired_and_finished_before_a_moment(pool: PgPool) {
         .fail("whatsapp", Some(SendError::Refused("no".into())));
     let rule2 = active(&shop, "Thanks", paid().action(whatsapp("Thanks"))).await;
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
     shop.clock.advance(Duration::from_secs(24 * 60 * 60));
     shop.engine
-        .handle(&Event::new("b", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "b",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap();
     let counts = || async {
@@ -4017,7 +4136,12 @@ async fn a_message_retried_by_hand_keeps_the_quiet_hours(pool: PgPool) {
     shop.outbox
         .fail("whatsapp", Some(SendError::Refused("no".into())));
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
@@ -4060,7 +4184,12 @@ async fn the_first_answer_stored_decides_a_window(pool: PgPool) {
     ));
     let run = shop
         .engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap()[0];
     let log = shop.engine.log(run).await.unwrap();
@@ -4233,7 +4362,12 @@ async fn an_engine_runs_on_a_pool_of_one(pool: PgPool) {
     shop.owes("Ann", 1).await;
     engine.sweep(rule.id).await.unwrap();
     engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap();
     while engine.work().await.unwrap() > 0 {}
@@ -4318,7 +4452,7 @@ async fn a_run_that_panics_is_worth_handing_again(pool: PgPool) {
     )
     .session(Panics(Arc::new(std::sync::atomic::AtomicBool::new(true))))
     .build();
-    let event = Event::new("a", "customer.paid.v1", json!({"id": 1}));
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": 1}));
     match panicking.handle(&event).await {
         Err(Error::Failure(failure)) => assert!(failure.is_transient()),
         other => panic!("{other:?}"),
