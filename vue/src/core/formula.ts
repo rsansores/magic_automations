@@ -20,7 +20,7 @@ import type {
   TimeWindow,
   ValueType,
 } from './contract/types.js'
-import { pieces } from './rule.js'
+import { pieceText, pieces } from './rule.js'
 
 /** What an aggregation makes of the rows, in the order a picker offers. */
 export const FUNCTIONS: readonly AggregateFunction[] = ['count', 'sum', 'avg', 'min', 'max', 'last']
@@ -460,7 +460,7 @@ export function renameFact(
   const text = (value: string) =>
     pieces(value).some((p) => 'name' in p && p.name === was)
       ? pieces(value)
-          .map((p) => ('text' in p ? p.text : `{{${p.name === was ? name : p.name}}}`))
+          .map((p) => pieceText('name' in p && p.name === was ? { ...p, name } : p))
           .join('')
       : value
   const told = (list: string[]) => list.map((f) => (f === was ? name : f))

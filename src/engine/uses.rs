@@ -5,7 +5,7 @@
 //! and to rename one.
 
 use super::check;
-use super::template::is_context;
+use super::template::{is_context, split};
 use super::{Definition, SharedFact};
 use crate::expr;
 use crate::facts::Target;
@@ -199,7 +199,8 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
         }
     }
 
-    /// `text` with each `{{path}}` that names a fact renamed.
+    /// `text` with each `{{path}}` that names a fact renamed, and each
+    /// `{{path | format}}`, its format kept.
     fn text(&mut self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -208,7 +209,7 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
                 break;
             };
             let inner = &rest[open + 2..open + 2 + close];
-            let path = inner.trim();
+            let (path, _) = split(inner.trim());
             out.push_str(&rest[..open + 2]);
             match (!is_context(path)).then(|| self.renamed(path)).flatten() {
                 Some(name) => out.push_str(&inner.replacen(path, &Self::with_last(path, &name), 1)),
@@ -303,7 +304,9 @@ mod tests {
                 after: crate::engine::Interval::days(1),
                 recheck: Some(format!("{path}  >  20.0")),
                 then: vec![
-                    notify(&format!("{{{{{path}}}}} spent, {{{{name}}}}")),
+                    notify(&format!(
+                        "{{{{{path}}}}} spent, {{{{name}}}}, {{{{ {path} | money }}}}"
+                    )),
                     Action::Execute {
                         operation: "hold".into(),
                         input: serde_json::json!({"why": [format!("{{{{{path}}}}}")]}),
@@ -358,7 +361,7 @@ mod tests {
         // Another fact, a field and a string that says the name stay.
         let others = Definition::new("customers", Trigger::Manual)
             .condition("paid > 0 && name == 'spent' && spent>1.0")
-            .action(notify("spent: {{spent}} {{ai.spent}}"));
+            .action(notify("spent: {{spent}} {{ai.spent}} {{spent|money}}"));
         let renamed = others.rename_shared(&facts, &shared, "spent", "total_spent");
         assert_eq!(
             renamed.condition.as_deref(),
@@ -366,7 +369,9 @@ mod tests {
         );
         assert_eq!(
             renamed.actions,
-            [notify("spent: {{total_spent}} {{ai.spent}}")]
+            [notify(
+                "spent: {{total_spent}} {{ai.spent}} {{total_spent|money}}"
+            )]
         );
         // A fact of the rule's own of that name is its own.
         let own = everywhere("customers", "spent").fact(CalculatedFact::new(

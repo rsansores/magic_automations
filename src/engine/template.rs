@@ -1,14 +1,116 @@
 //! The `{{…}}` in a rule's text: facts of the row, and what the AI and an
-//! earlier action said, filled as `magic_channels` fills a message.
+//! earlier action said, filled as `magic_channels` fills a message — a
+//! fact as it reads, or, as `{{path | format}}`, written by the
+//! application's [`Formatter`].
 
+use super::hooks::{Failure, Formatter, Formatting};
 use super::log::json;
 use super::Action;
-use crate::Value;
+use crate::{Value, ValueType};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sqlx::PgPool;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::time::SystemTime;
 
 /// The values a text is filled with, by name.
 pub(crate) type Variables = BTreeMap<String, String>;
+
+/// How a `{{path | format}}` of a text writes its fact: what the
+/// application's [`Formatter`] is asked for, in the language, currency and
+/// conventions it chooses. A format takes a fact of some types only, and
+/// a rule that asks one of another is refused when it is checked
+/// ([`InvalidCode::FormatType`](super::InvalidCode::FormatType)); one
+/// that is none of these, as
+/// [`InvalidCode::UnknownFormat`](super::InvalidCode::UnknownFormat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Format {
+    /// A number, as a number reads: `{{count | number}}`. An `int` or a
+    /// `double`.
+    Number,
+    /// An amount of money: `{{balance | money}}`. An `int` or a
+    /// `double`, in the currency the application chooses.
+    Money,
+    /// A fraction as a percentage: `{{share | percent}}`, `0.15` written
+    /// as 15 %. An `int` or a `double`.
+    Percent,
+    /// The day of a moment, in the rule's time zone: `{{due_at | date}}`.
+    /// A `timestamp`; a date field is its own day, whatever the zone.
+    Date,
+    /// A moment, its day and its time, in the rule's time zone:
+    /// `{{placed_at | datetime}}`. A `timestamp`.
+    #[serde(rename = "datetime")]
+    DateTime,
+}
+
+impl Format {
+    /// Every format.
+    pub(crate) const ALL: [Format; 5] = [
+        Format::Number,
+        Format::Money,
+        Format::Percent,
+        Format::Date,
+        Format::DateTime,
+    ];
+
+    /// As a placeholder names it: `money`, `datetime`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Number => "number",
+            Format::Money => "money",
+            Format::Percent => "percent",
+            Format::Date => "date",
+            Format::DateTime => "datetime",
+        }
+    }
+
+    /// The format a placeholder names `name`, if any.
+    pub(crate) fn named(name: &str) -> Option<Format> {
+        Format::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// Whether it writes a fact of type `ty`.
+    pub(crate) fn takes(self, ty: ValueType) -> bool {
+        match self {
+            Format::Number | Format::Money | Format::Percent => {
+                matches!(ty, ValueType::Int | ValueType::Double)
+            }
+            Format::Date | Format::DateTime => ty == ValueType::Timestamp,
+        }
+    }
+
+    /// What it takes, said.
+    pub(crate) fn takes_said(self) -> &'static str {
+        match self {
+            Format::Number | Format::Money | Format::Percent => "a number (`int` or `double`)",
+            Format::Date | Format::DateTime => "a `timestamp`",
+        }
+    }
+
+    fn of_moments(self) -> bool {
+        matches!(self, Format::Date | Format::DateTime)
+    }
+}
+
+impl fmt::Display for Format {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A placeholder's name cut into what it fills — a fact's path, or what
+/// was said — and the format it asks for, if any, each trimmed:
+/// `balance | money` is `balance` and `money`; `balance`, `balance` and
+/// none.
+pub(crate) fn split(name: &str) -> (&str, Option<&str>) {
+    match name.split_once('|') {
+        Some((path, format)) => (path.trim(), Some(format.trim())),
+        None => (name, None),
+    }
+}
 
 /// What a job's text is filled with: the facts of its row as they were
 /// read, and what the AI and the actions before it said.
@@ -16,14 +118,34 @@ pub(crate) type Variables = BTreeMap<String, String>;
 pub(crate) struct Bindings {
     pub(crate) facts: BTreeMap<String, serde_json::Value>,
     pub(crate) context: BTreeMap<String, String>,
+    /// The facts that are days, not moments — a date field, read as its
+    /// midnight in UTC — that a `date` or `datetime` writes: each its own
+    /// day, whatever the rule's time zone.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) days: BTreeSet<String>,
+}
+
+/// What a formatted placeholder is written with: the application's
+/// formatter, whose texts — its owner's — and in which time zone, and the
+/// database, which knows the zones.
+pub(crate) struct Writer<'a> {
+    pub(crate) formatter: &'a dyn Formatter,
+    pub(crate) pool: &'a PgPool,
+    pub(crate) owner: &'a str,
+    pub(crate) time_zone: &'a str,
 }
 
 impl Bindings {
-    /// The facts of `facts`, as read.
-    pub(crate) fn of(facts: &BTreeMap<String, Value>) -> Self {
+    /// The facts of `facts`, as read; of them, `days` are days.
+    pub(crate) fn of(facts: &BTreeMap<String, Value>, days: &[String]) -> Self {
         Bindings {
             facts: facts.iter().map(|(k, v)| (k.clone(), json(v))).collect(),
             context: BTreeMap::new(),
+            days: days
+                .iter()
+                .filter(|d| facts.contains_key(*d))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -45,6 +167,7 @@ impl Bindings {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             context: self.context.clone(),
+            days: self.days.clone(),
         }
     }
 
@@ -55,6 +178,97 @@ impl Bindings {
             .map(|(k, v)| (k.clone(), text(v)))
             .chain(self.context.iter().map(|(k, v)| (k.clone(), v.clone())))
             .collect()
+    }
+
+    /// Every value `texts` name, as text: [`Bindings::variables`], and
+    /// each `{{path | format}}` of them written by `writer`'s formatter —
+    /// a null fact as nothing, without asking it. A placeholder whose fact
+    /// has no value here is left out, and the text it is in fails to fill,
+    /// saying so.
+    pub(crate) async fn variables_for(
+        &self,
+        texts: &[&str],
+        writer: &Writer<'_>,
+    ) -> Result<Variables, Failure> {
+        let mut variables = self.variables();
+        // Each fact and format written once, and each moment's offset read
+        // once, however the texts write the placeholder.
+        let mut written: HashMap<(&str, Format), String> = HashMap::new();
+        let mut offsets: BTreeMap<SystemTime, i32> = BTreeMap::new();
+        let names: Vec<String> = texts.iter().flat_map(|text| names(text)).collect();
+        for name in &names {
+            let (path, Some(format)) = split(name) else {
+                continue;
+            };
+            if variables.contains_key(name) {
+                continue;
+            }
+            let format = Format::named(format).ok_or_else(|| {
+                Failure::permanent(format!("`{name}`: no format is named `{format}`"))
+            })?;
+            let Some(fact) = self.facts.get(path) else {
+                continue;
+            };
+            if let Some(text) = written.get(&(path, format)) {
+                variables.insert(name.clone(), text.clone());
+                continue;
+            }
+            let text = match self.value(path, fact, format)? {
+                Value::Null => String::new(),
+                value => {
+                    let utc_offset = match &value {
+                        Value::Timestamp(t) if !self.days.contains(path) => match offsets.get(t) {
+                            Some(offset) => *offset,
+                            None => {
+                                let offset = utc_offset(writer.pool, writer.time_zone, *t).await?;
+                                offsets.insert(*t, offset);
+                                offset
+                            }
+                        },
+                        _ => 0,
+                    };
+                    let formatting = Formatting {
+                        owner: writer.owner.to_owned(),
+                        format,
+                        value,
+                        utc_offset,
+                    };
+                    writer.formatter.format(&formatting).await?
+                }
+            };
+            written.insert((path, format), text.clone());
+            variables.insert(name.clone(), text);
+        }
+        Ok(variables)
+    }
+
+    /// The fact of `path`, as read, as a value `format` writes: refused,
+    /// for good, when it is not one — the rule checked it is.
+    fn value(
+        &self,
+        path: &str,
+        fact: &serde_json::Value,
+        format: Format,
+    ) -> Result<Value, Failure> {
+        let value = match fact {
+            serde_json::Value::Null => Some(Value::Null),
+            serde_json::Value::Number(n) if !format.of_moments() => n
+                .as_i64()
+                .map(Value::Int)
+                .or_else(|| n.as_f64().map(Value::Double)),
+            serde_json::Value::String(_) if format.of_moments() => {
+                crate::value::rfc3339::deserialize(fact.clone())
+                    .ok()
+                    .map(Value::Timestamp)
+            }
+            _ => None,
+        };
+        value.ok_or_else(|| {
+            Failure::permanent(format!(
+                "`{path}` is `{fact}`, which `{format}` does not write: it writes {}",
+                format.takes_said()
+            ))
+        })
     }
 
     /// The facts of `paths`, as values.
@@ -87,6 +301,26 @@ pub(crate) fn names(text: &str) -> Vec<String> {
 /// fact: `ai.…` or `document.…`.
 pub(crate) fn is_context(name: &str) -> bool {
     name.starts_with("ai.") || name.starts_with("document.")
+}
+
+/// The offset from UTC of `time_zone` at `moment`, in seconds east, as
+/// the database knows the zone: a time zone that is none — the rule was
+/// checked — is UTC, as a rule's schedule reads it.
+/// An infinite moment has none.
+async fn utc_offset(pool: &PgPool, time_zone: &str, moment: SystemTime) -> Result<i32, Failure> {
+    if crate::value::rfc3339(moment).ends_with("infinity") {
+        return Ok(0);
+    }
+    let (z, zone) = super::time::zone(2, time_zone);
+    sqlx::query_scalar::<_, i32>(&format!(
+        "SELECT EXTRACT(EPOCH FROM ($1::timestamptz AT TIME ZONE {z}) \
+                                 - ($1::timestamptz AT TIME ZONE 'UTC'))::int4"
+    ))
+    .bind(crate::value::clamped(moment))
+    .bind(zone)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| Failure::transient(format!("the offset of `{time_zone}`: {e}")))
 }
 
 /// `text`, every name filled from `variables`.
@@ -217,7 +451,7 @@ mod tests {
             ("count".to_owned(), Value::Int(-3)),
             ("at".to_owned(), Value::Timestamp(std::time::UNIX_EPOCH)),
         ]);
-        let bindings = Bindings::of(&facts).with("ai.answer", "yes");
+        let bindings = Bindings::of(&facts, &[]).with("ai.answer", "yes");
         let variables = bindings.variables();
         assert_eq!(variables["none"], "");
         assert_eq!(variables["total"], "500.01");

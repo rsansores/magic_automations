@@ -91,6 +91,11 @@ describe('the rule editor', () => {
     expect(text(html)).toContain('note')
     // The template's variables.
     expect(html).toContain('>order_note<')
+    // A number is offered as it reads, and as each of its formats.
+    expect(html).toContain('<optgroup label="total">')
+    expect(html).toContain('value="total | money"')
+    expect(html).toContain('>as money<')
+    expect(html).not.toContain('value="status | money"')
   })
 
   it('offers an owner’s facts as fields, a list’s options as the values to pick', async () => {

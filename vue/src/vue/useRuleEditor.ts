@@ -48,6 +48,7 @@ import type {
   Definition,
   Drafted,
   EventKey,
+  Format,
   Guards,
   Invalid,
   Formula,
@@ -92,6 +93,7 @@ import {
   newTrigger,
   partIn,
   partOf,
+  formatsOf,
   pathOf,
   placeholdersAt,
   removeAction,
@@ -308,6 +310,16 @@ export function useRuleEditor(options: RuleEditorOptions) {
   )
   /** The fact a path reaches, however far. */
   const factOf = (path: string) => factAt(ruleListing.value, work.value.subject, path)
+  /** The formats a text may write each fact as, by its path: those of its
+   * type, for each that has any. */
+  const formatsByFact = computed(() => {
+    const by: Record<string, Format[]> = {}
+    for (const fact of facts.value) {
+      const formats = formatsOf(fact.valueType)
+      if (formats.length > 0) by[fact.path] = formats
+    }
+    return by
+  })
 
   const trigger = computed(() => work.value.trigger)
   const setTrigger = (kind: TriggerKind) => {
@@ -693,10 +705,12 @@ export function useRuleEditor(options: RuleEditorOptions) {
     )
     work.value = moveAction(work.value, path, by)
   }
-  /** What a text of the action at `path` may name: the facts, and what the
-   * AI and the actions before it said. */
+  /** What a text of the action at `path` may name: the facts, the formats
+   * each that has any may be written as, and what the AI and the actions
+   * before it said. */
   const placeholders = (path: ActionPath) => ({
     facts: facts.value.map((f) => f.path),
+    formats: formatsByFact.value,
     context: placeholdersAt(work.value, path),
   })
   const operations = computed(() => operationsOf(catalogue.value, work.value.subject))
@@ -950,6 +964,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     setSubject,
     facts,
     factOf,
+    formatsByFact,
     trigger,
     setTrigger,
     canListen,

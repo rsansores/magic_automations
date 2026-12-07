@@ -68,6 +68,24 @@ describe('a draft', () => {
     ])
   })
 
+  it('says the formats there are, and which a fact is not written as', () => {
+    const notify = (title: string): Definition => ({
+      ...emptyDefinition('customers'),
+      actions: [{ do: 'notify', audience: 'sales', title, body: '-' }],
+    })
+    expect(problemsOf(notify('{{orders_30d | euros}}'), catalogue)).toEqual([
+      {
+        part: 'actions[0].title',
+        code: 'unknown_format',
+        params: { name: 'orders_30d', format: 'euros', formats: 'number, money, percent, date, datetime' },
+      },
+    ])
+    expect(problemsOf(notify('{{name | money}}'), catalogue)).toEqual([
+      { part: 'actions[0].title', code: 'format_type', params: { name: 'name', format: 'money' } },
+    ])
+    expect(problemsOf(notify('{{orders_30d | money}} {{ orders_30d|percent }}'), catalogue)).toEqual([])
+  })
+
   it('needs a subject with a key, a trigger it can run on and an action', () => {
     expect(problemsOf(emptyDefinition('nothing'), catalogue).map((p) => p.part)).toEqual([
       'subject',

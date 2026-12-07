@@ -10,9 +10,9 @@ use magic_automations::engine::{
     self, Action, ActionExecutor, Ai, AiCondition, CalculatedFact, CancelCause, Cause, Channel,
     Channels, Content, Cost, Decision, Definition, Document, DocumentRequest, Documents,
     DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure,
-    Guard, Guards, History, Interval, JobState, MissingKind, Named, Notice, Notifier, Outcome,
-    Question, QuietHours, Reply, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger,
-    Variable, Vocabulary,
+    Format, Formatter, Formatting, Guard, Guards, History, Interval, InvalidCode, JobState,
+    MissingKind, Named, Neutral, Notice, Notifier, Outcome, Question, QuietHours, Reply,
+    RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
@@ -252,7 +252,8 @@ fn engine_key(key: &[Value]) -> String {
     }
 }
 
-/// Customers as they were: `customers_history`, a row per change.
+/// Customers as they were: `customers_history`, a row per change; and a
+/// payment by Bob each day, of `acme`'s.
 struct Past;
 
 #[async_trait]
@@ -270,16 +271,27 @@ impl History for Past {
 
     async fn events(
         &self,
+        owner: &str,
         _: &[String],
         from: SystemTime,
         to: SystemTime,
     ) -> Result<Vec<Event>, Failure> {
         let mut events = Vec::new();
+        if owner != "acme" {
+            return Ok(events);
+        }
         let mut at = from;
         while at < to {
             at += Duration::from_secs(24 * 60 * 60);
-            events
-                .push(Event::new(format!("{at:?}"), "customer.paid.v1", json!({"id": 2})).time(at));
+            events.push(
+                Event::new(
+                    "acme",
+                    format!("{at:?}"),
+                    "customer.paid.v1",
+                    json!({"id": 2}),
+                )
+                .time(at),
+            );
         }
         Ok(events)
     }
@@ -731,7 +743,7 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     let shop = shop(pool).await;
     let rule = active(&shop, "Paid", paid()).await;
     shop.owes("Ann", 4).await;
-    let event = Event::new("e-1", "customer.paid.v1", json!({"id": 2}));
+    let event = Event::new("acme", "e-1", "customer.paid.v1", json!({"id": 2}));
     let runs = shop.engine.handle(&event).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(fired(&shop.engine.log(runs[0]).await.unwrap()), 1);
@@ -744,7 +756,7 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     assert_eq!(shop.notices.titles(), ["Bob paid"]);
 
     // Ann still owes: her event does not fire.
-    let ann = Event::new("e-2", "customer.paid.v1", json!({"id": 1}));
+    let ann = Event::new("acme", "e-2", "customer.paid.v1", json!({"id": 1}));
     let run = shop.engine.handle(&ann).await.unwrap()[0];
     let log = shop.engine.log(run).await.unwrap();
     assert_eq!(outcome(&log), (1, 0, RunOutcome::Completed));
@@ -753,9 +765,9 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
         .any(|e| matches!(e.entry, Entry::Evaluated { holds: false, .. })));
 
     // An event of another type, or one that names no row, runs nothing.
-    let other = Event::new("e-3", "customer.created.v1", json!({"id": 2}));
+    let other = Event::new("acme", "e-3", "customer.created.v1", json!({"id": 2}));
     assert!(shop.engine.handle(&other).await.unwrap().is_empty());
-    let nameless = Event::new("e-4", "customer.paid.v1", json!({}));
+    let nameless = Event::new("acme", "e-4", "customer.paid.v1", json!({}));
     let run = shop.engine.handle(&nameless).await.unwrap()[0];
     assert!(matches!(
         outcome(&shop.engine.log(run).await.unwrap()).2,
@@ -763,7 +775,7 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     ));
 
     // A key the database refuses fails the run, and is not worth handing again.
-    let misnamed = Event::new("e-6", "customer.paid.v1", json!({"id": "abc"}));
+    let misnamed = Event::new("acme", "e-6", "customer.paid.v1", json!({"id": "abc"}));
     let run = shop.engine.handle(&misnamed).await.unwrap()[0];
     assert!(matches!(
         outcome(&shop.engine.log(run).await.unwrap()).2,
@@ -771,8 +783,65 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     ));
 
     shop.engine.deactivate(rule.id).await.unwrap();
-    let later = Event::new("e-5", "customer.paid.v1", json!({"id": 3}));
+    let later = Event::new("acme", "e-5", "customer.paid.v1", json!({"id": 3}));
     assert!(shop.engine.handle(&later).await.unwrap().is_empty());
+}
+
+/// An event runs its owner's rules and no other owner's, which neither run
+/// for it nor log it.
+#[sqlx::test]
+async fn an_event_runs_only_its_owners_rules(pool: PgPool) {
+    let shop = shop(pool).await;
+    let paid_for = |owner: &str| {
+        Definition::new(
+            "customers",
+            Trigger::Event {
+                types: vec!["customer.paid.v1".into()],
+                key: EventKey::Body("/id".into()),
+            },
+        )
+        .action(notify(&format!("{owner}: {{{{name}}}} paid")))
+    };
+    let mut rules = BTreeMap::new();
+    for owner in ["acme", "globex"] {
+        let rule = shop
+            .engine
+            .create(owner, "Paid", paid_for(owner), None)
+            .await
+            .unwrap();
+        shop.engine.activate(rule.id).await.unwrap();
+        rules.insert(owner, rule.id);
+    }
+    for (owner, id) in [("acme", 1), ("globex", 2)] {
+        let event = Event::new(
+            owner,
+            format!("e-{owner}"),
+            "customer.paid.v1",
+            json!({"id": id}),
+        );
+        let runs = shop.engine.handle(&event).await.unwrap();
+        assert_eq!(runs.len(), 1, "{owner}'s rule alone");
+        let log = shop.engine.log(runs[0]).await.unwrap();
+        assert!(log.iter().all(|e| e.rule == rules[owner]));
+    }
+    shop.work().await;
+    assert_eq!(
+        shop.notices.titles(),
+        ["acme: Ann paid", "globex: Bob paid"]
+    );
+    for owner in ["acme", "globex"] {
+        let logged = shop.engine.rule_log(rules[owner], None, 100).await.unwrap();
+        let causes: Vec<_> = logged
+            .iter()
+            .filter_map(|e| match &e.entry {
+                Entry::Triggered {
+                    by: Cause::Event { id, .. },
+                } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(causes, [format!("e-{owner}")]);
+    }
 }
 
 #[sqlx::test]
@@ -973,7 +1042,7 @@ async fn a_row_does_not_fire_within_the_cooldown(pool: PgPool) {
         paid().guards(Guards::default().cooldown(Interval::days(7))),
     )
     .await;
-    let fire = |id: &str| Event::new(id, "customer.paid.v1", json!({"id": 2}));
+    let fire = |id: &str| Event::new("acme", id, "customer.paid.v1", json!({"id": 2}));
     shop.engine.handle(&fire("a")).await.unwrap();
     shop.clock.advance(Duration::from_secs(6 * 24 * 60 * 60));
     let held = shop.engine.handle(&fire("b")).await.unwrap()[0];
@@ -998,7 +1067,7 @@ async fn a_rule_fires_its_most_per_hour(pool: PgPool) {
         paid().guards(Guards::default().max_per_hour(2)),
     )
     .await;
-    let fire = |id: &str, row: i64| Event::new(id, "customer.paid.v1", json!({"id": row}));
+    let fire = |id: &str, row: i64| Event::new("acme", id, "customer.paid.v1", json!({"id": row}));
     for (id, row) in [("a", 1), ("b", 2)] {
         shop.owes("Ann", 0).await;
         shop.engine.handle(&fire(id, row)).await.unwrap();
@@ -1041,7 +1110,12 @@ async fn a_message_in_quiet_hours_waits_for_them_to_end(pool: PgPool) {
     shop.clock
         .set(Utc.with_ymd_and_hms(2026, 12, 3, 2, 59, 0).unwrap());
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
@@ -1051,7 +1125,12 @@ async fn a_message_in_quiet_hours_waits_for_them_to_end(pool: PgPool) {
         .set(Utc.with_ymd_and_hms(2026, 12, 3, 3, 0, 0).unwrap());
     let run = shop
         .engine
-        .handle(&Event::new("b", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "b",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap()[0];
     shop.work().await;
@@ -1087,14 +1166,24 @@ async fn nothing_fires_or_runs_while_a_kill_switch_is_on(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = active(&shop, "Paid", paid()).await;
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.engine.halt(rule.id).await.unwrap();
     assert_eq!(shop.engine.work().await.unwrap(), 0, "its jobs wait");
     assert!(shop
         .engine
-        .handle(&Event::new("b", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "b",
+            "customer.paid.v1",
+            json!({"id": 2})
+        ))
         .await
         .unwrap()
         .is_empty());
@@ -1135,7 +1224,12 @@ async fn an_action_that_fails_does_not_stop_the_others_and_a_refusal_is_not_retr
         Some(SendError::Refused("not a WhatsApp number".into())),
     );
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
@@ -1172,7 +1266,12 @@ async fn a_provider_that_failed_is_asked_again_later_as_often_as_allowed(pool: P
         .fail("whatsapp", Some(SendError::Failed("503".into())));
     let run = shop
         .engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap()[0];
     shop.work().await;
@@ -1222,7 +1321,12 @@ async fn a_job_whose_run_was_interrupted_is_never_run_again(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = active(&shop, "Paid", paid()).await;
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     // A process took it and stopped.
@@ -1598,7 +1702,7 @@ async fn no_event_or_sweep_runs_an_archived_rule(pool: PgPool) {
     ));
     shop.clock.set(noon() + Days::days(1));
     assert!(shop.engine.sweep_due().await.unwrap().is_empty());
-    let event = Event::new("e", "customer.paid.v1", json!({"id": 2}));
+    let event = Event::new("acme", "e", "customer.paid.v1", json!({"id": 2}));
     assert!(shop.engine.handle(&event).await.unwrap().is_empty());
     shop.work().await;
     assert!(shop.notices.titles().is_empty());
@@ -2224,7 +2328,7 @@ async fn the_ai_is_asked_only_of_the_rows_the_condition_holds_of(pool: PgPool) {
     shop.oracle.answers(Ok(
         Decision::new(true, 0.93, Cost::new(1500, 40, 0.0002)).field("date", "2026-12-05")
     ));
-    let event = |id: &str, row: i64| Event::new(id, "customer.paid.v1", json!({"id": row}));
+    let event = |id: &str, row: i64| Event::new("acme", id, "customer.paid.v1", json!({"id": row}));
     let run = shop.engine.handle(&event("a", 1)).await.unwrap()[0];
     shop.engine.handle(&event("b", 3)).await.unwrap();
     {
@@ -2447,7 +2551,12 @@ async fn the_log_says_what_set_a_run_off_what_it_read_decided_and_did(pool: PgPo
     let rule = active(&shop, "Paid", paid().action(email("Thanks, {{name}}"))).await;
     let run = shop
         .engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap()[0];
     shop.work().await;
@@ -2596,6 +2705,84 @@ async fn a_backtest_says_what_would_have_fired_as_the_rows_were_and_does_nothing
             Err(Error::Period(_))
         ));
     }
+}
+
+/// Each owner's events, as an application that hosts many keeps them.
+struct Ledger(BTreeMap<String, Vec<Event>>);
+
+#[async_trait]
+impl History for Ledger {
+    fn table_at(&self, _: &Subject) -> Option<String> {
+        None
+    }
+
+    async fn events(
+        &self,
+        owner: &str,
+        _: &[String],
+        _: SystemTime,
+        _: SystemTime,
+    ) -> Result<Vec<Event>, Failure> {
+        Ok(self.0.get(owner).cloned().unwrap_or_default())
+    }
+}
+
+/// A backtest is given its rule's owner's events and no other's: another
+/// owner's activity is neither counted among its moments nor holds it to
+/// the most it evaluates. Another owner's event the history gives all the
+/// same is dropped.
+#[sqlx::test]
+async fn a_backtest_reads_only_its_owners_events(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let from: SystemTime = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
+    let to: SystemTime = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().into();
+    let paid_every = |hours: u64, owner: &str| -> Vec<Event> {
+        let mut at = from;
+        let mut events = Vec::new();
+        while at + Duration::from_secs(hours * 60 * 60) < to {
+            at += Duration::from_secs(hours * 60 * 60);
+            events.push(
+                Event::new(
+                    owner,
+                    format!("{owner}-{at:?}"),
+                    "customer.paid.v1",
+                    json!({"id": 2}),
+                )
+                .time(at),
+            );
+        }
+        events
+    };
+    // acme: a payment a day, 29 in November, and one of globex's filed
+    // among them; globex: one an hour, 719.
+    let mut acme = paid_every(24, "acme");
+    acme.push(paid_every(1, "globex").remove(0));
+    let ledger = Ledger(BTreeMap::from([
+        ("acme".to_owned(), acme),
+        ("globex".to_owned(), paid_every(1, "globex")),
+    ]));
+    let clock = shop.clock.clone();
+    let engine = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .clock(move || clock.now())
+    .history(ledger)
+    .most_moments(100)
+    .build();
+    let mut rules = BTreeMap::new();
+    for owner in ["acme", "globex"] {
+        let rule = engine.create(owner, "Paid", paid(), None).await.unwrap();
+        engine.activate(rule.id).await.unwrap();
+        rules.insert(owner, rule.id);
+    }
+
+    let acme = engine.backtest(rules["acme"], from, to).await.unwrap();
+    assert_eq!(acme.moments, 29, "acme's payments, and none of globex's");
+    assert!(matches!(
+        engine.backtest(rules["globex"], from, to).await,
+        Err(Error::Period(_))
+    ));
 }
 
 // A rule's own calculated facts.
@@ -3459,7 +3646,7 @@ async fn the_ai_is_asked_once_of_a_row_in_a_window(pool: PgPool) {
     .await;
     shop.oracle
         .answers(Ok(Decision::new(false, 0.9, Cost::new(10, 1, 0.01))));
-    let event = Event::new("a", "customer.paid.v1", json!({"id": 1}));
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": 1}));
     shop.engine.handle(&event).await.unwrap();
     shop.oracle
         .answers(Ok(Decision::new(true, 0.9, Cost::new(10, 1, 0.01))));
@@ -3472,7 +3659,7 @@ async fn the_ai_is_asked_once_of_a_row_in_a_window(pool: PgPool) {
     assert_eq!(outcome(&log).1, 0);
 
     // A row that fired in its window is not asked of again.
-    let other = Event::new("b", "customer.paid.v1", json!({"id": 2}));
+    let other = Event::new("acme", "b", "customer.paid.v1", json!({"id": 2}));
     shop.engine.handle(&other).await.unwrap();
     shop.engine.handle(&other).await.unwrap();
     assert_eq!(shop.oracle.asked(), 2);
@@ -3577,13 +3764,23 @@ async fn pruning_drops_what_fired_and_finished_before_a_moment(pool: PgPool) {
         .fail("whatsapp", Some(SendError::Refused("no".into())));
     let rule2 = active(&shop, "Thanks", paid().action(whatsapp("Thanks"))).await;
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
     shop.clock.advance(Duration::from_secs(24 * 60 * 60));
     shop.engine
-        .handle(&Event::new("b", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "b",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap();
     let counts = || async {
@@ -3939,7 +4136,12 @@ async fn a_message_retried_by_hand_keeps_the_quiet_hours(pool: PgPool) {
     shop.outbox
         .fail("whatsapp", Some(SendError::Refused("no".into())));
     shop.engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap();
     shop.work().await;
@@ -3982,7 +4184,12 @@ async fn the_first_answer_stored_decides_a_window(pool: PgPool) {
     ));
     let run = shop
         .engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 1})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
         .await
         .unwrap()[0];
     let log = shop.engine.log(run).await.unwrap();
@@ -4155,7 +4362,12 @@ async fn an_engine_runs_on_a_pool_of_one(pool: PgPool) {
     shop.owes("Ann", 1).await;
     engine.sweep(rule.id).await.unwrap();
     engine
-        .handle(&Event::new("a", "customer.paid.v1", json!({"id": 2})))
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 2}),
+        ))
         .await
         .unwrap();
     while engine.work().await.unwrap() > 0 {}
@@ -4240,7 +4452,7 @@ async fn a_run_that_panics_is_worth_handing_again(pool: PgPool) {
     )
     .session(Panics(Arc::new(std::sync::atomic::AtomicBool::new(true))))
     .build();
-    let event = Event::new("a", "customer.paid.v1", json!({"id": 1}));
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": 1}));
     match panicking.handle(&event).await {
         Err(Error::Failure(failure)) => assert!(failure.is_transient()),
         other => panic!("{other:?}"),
@@ -4379,4 +4591,269 @@ async fn a_sweep_that_lost_its_rule_holds_no_guarded_row(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(holding, 0);
+}
+
+/// The application's money and dates: what the neutral formatter writes,
+/// in angle brackets; and what it was asked.
+#[derive(Clone, Default)]
+struct Bracketed(Arc<Mutex<Vec<Formatting>>>);
+
+#[async_trait]
+impl Formatter for Bracketed {
+    async fn format(&self, formatting: &Formatting) -> Result<String, Failure> {
+        self.0.lock().unwrap().push(formatting.clone());
+        Ok(format!("<{}>", Neutral.format(formatting).await?))
+    }
+}
+
+/// Ann, three days overdue, signed up late on 1 December in Mexico City —
+/// the 2nd in UTC — born on 1 May 1990, with an order of 1234.5; Bob with
+/// no birthday and no order. What runs after a document and a follow-up
+/// writes to `later`.
+fn formatted() -> Definition {
+    let later = |title: &str, body: &str| Action::Notify {
+        audience: "later".into(),
+        title: title.into(),
+        body: body.into(),
+    };
+    Definition::new("customers", Trigger::Manual)
+        .time_zone("America/Mexico_City")
+        .fact(CalculatedFact::new(
+            "spent",
+            Aggregation::sum("orders_by_customer", "total").into(),
+        ))
+        .ask(AiCondition::new(
+            "Is {{overdue_days | number}} days late?",
+            ["overdue_days"],
+            0.5,
+        ))
+        .action(Action::Notify {
+            audience: "collections".into(),
+            title: "{{name}} owes {{ overdue_days | money }}".into(),
+            body: "since {{created_at | datetime}}, on {{created_at|date}}, born \
+                   {{birthday | date}} ({{birthday | datetime}}), {{overdue_days}} days"
+                .into(),
+        })
+        .action(whatsapp(
+            "{{overdue_days | percent}} {{overdue_days|percent}}",
+        ))
+        .action(Action::Execute {
+            operation: "block_customer".into(),
+            input: json!({"note": ["{{overdue_days | money}}"], "days": 3}),
+        })
+        .action(Action::Document {
+            kind: "statement".into(),
+            then: vec![later(
+                "{{name}}: {{birthday | date}}, {{spent | money}}",
+                "{{document.name}}",
+            )],
+        })
+        .action(Action::FollowUp {
+            after: Interval::days(1),
+            recheck: Some("overdue_days > 0".into()),
+            then: vec![later(
+                "{{name}} again: {{birthday | date}}, {{created_at | date}}",
+                "-",
+            )],
+        })
+}
+
+/// The titles and bodies of the notices to `audience`, in order.
+fn notices_to(shop: &Shop, audience: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = shop
+        .notices
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|n| n.audience == audience)
+        .map(|n| (n.title.clone(), n.body.clone()))
+        .collect();
+    found.sort();
+    found
+}
+
+#[sqlx::test]
+async fn a_placeholder_writes_its_fact_as_its_format_asks(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    sqlx::raw_sql(
+        "UPDATE customers SET overdue_days = 3, created_at = '2026-12-02T03:30:00Z';
+         UPDATE customers SET birthday = '1990-05-01' WHERE name = 'Ann';
+         INSERT INTO orders (id, customer_id, total)
+             VALUES ('6f1d6a52-0000-4000-8000-000000000001', 1, 1234.5);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rule = active(&shop, "Formatted", formatted()).await;
+    shop.engine
+        .run(
+            rule.id,
+            vec![vec![Value::Int(1)], vec![Value::Int(2)]],
+            "r-1",
+            None,
+        )
+        .await
+        .unwrap();
+    shop.work().await;
+    assert_eq!(
+        notices_to(&shop, "collections"),
+        [
+            (
+                "Ann owes 3.00".to_owned(),
+                "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born 1990-05-01 \
+                 (1990-05-01T00:00:00+00:00), 3 days"
+                    .to_owned()
+            ),
+            (
+                "Bob owes 3.00".to_owned(),
+                "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born  (), 3 days".to_owned()
+            ),
+        ],
+        "a moment in the rule's time zone, a date its own day, a null nothing"
+    );
+    let texts: Vec<String> = shop
+        .outbox
+        .sent("whatsapp")
+        .iter()
+        .map(|m| match &m.content {
+            magic_channels::Content::Body(body) => body.text.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["300% 300%", "300% 300%"]);
+    let inputs: Vec<serde_json::Value> = shop
+        .writes
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.input.clone())
+        .collect();
+    assert_eq!(inputs, vec![json!({"note": ["3.00"], "days": 3}); 2]);
+    let questions: Vec<String> = shop
+        .oracle
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|q| q.question.clone())
+        .collect();
+    assert_eq!(questions, ["Is 3 days late?"; 2]);
+    // After a document, the bindings it ran with: the birthday still a
+    // day, a calculated fact of the rule's own as money.
+    assert_eq!(
+        notices_to(&shop, "later"),
+        [
+            (
+                "Ann: 1990-05-01, 1234.50".to_owned(),
+                "Statement 1".to_owned()
+            ),
+            ("Bob: , 0.00".to_owned(), "Statement 2".to_owned()),
+        ]
+    );
+    // A follow-up reads the row again, and the birthday is a day still.
+    shop.clock.advance(Duration::from_secs(25 * 60 * 60));
+    shop.work().await;
+    let again: Vec<String> = notices_to(&shop, "later")
+        .into_iter()
+        .map(|(title, _)| title)
+        .filter(|t| t.contains("again"))
+        .collect();
+    assert_eq!(
+        again,
+        [
+            "Ann again: 1990-05-01, 2026-12-01",
+            "Bob again: , 2026-12-01"
+        ]
+    );
+
+    // The application's formatter, asked for the rule's owner, each moment
+    // with the offset of the rule's zone then, and a date field with none.
+    let bracketed = Bracketed::default();
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let engine = Engine::builder(pool, facts)
+        .notifier(shop.notices.clone())
+        .channels(shop.outbox.clone())
+        .ai(shop.oracle.clone())
+        .executor(shop.writes.clone())
+        .documents(Statements)
+        .formatter(bracketed.clone())
+        .build();
+    shop.notices.0.lock().unwrap().clear();
+    shop.oracle.asked.lock().unwrap().clear();
+    engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "r-2", None)
+        .await
+        .unwrap();
+    while engine.work().await.unwrap() > 0 {}
+    assert_eq!(
+        notices_to(&shop, "collections"),
+        [(
+            "Ann owes <3.00>".to_owned(),
+            "since <2026-12-01T21:30:00-06:00>, on <2026-12-01>, born <1990-05-01> \
+             (<1990-05-01T00:00:00+00:00>), 3 days"
+                .to_owned()
+        )]
+    );
+    assert_eq!(
+        notices_to(&shop, "later"),
+        [(
+            "Ann: <1990-05-01>, <1234.50>".to_owned(),
+            "Statement 1".to_owned()
+        )]
+    );
+    assert_eq!(
+        shop.oracle.asked.lock().unwrap()[0].question,
+        "Is <3> days late?"
+    );
+    let asked = bracketed.0.lock().unwrap().clone();
+    assert!(asked.iter().all(|f| f.owner == "acme"));
+    let birthday: SystemTime = Utc.with_ymd_and_hms(1990, 5, 1, 0, 0, 0).unwrap().into();
+    for formatting in &asked {
+        let offset = match (&formatting.format, &formatting.value) {
+            (Format::Date | Format::DateTime, Value::Timestamp(t)) if *t == birthday => 0,
+            (Format::Date | Format::DateTime, _) => -21_600,
+            _ => 0,
+        };
+        assert_eq!(formatting.utc_offset, offset, "{formatting:?}");
+    }
+    // Once per placeholder of each text it fills: the question once, as
+    // the AI is asked it, however the texts write the same placeholder.
+    let count = |format: Format| asked.iter().filter(|f| f.format == format).count();
+    assert_eq!(
+        (
+            count(Format::Number),
+            count(Format::Money),
+            count(Format::Percent),
+            count(Format::Date),
+            count(Format::DateTime)
+        ),
+        (1, 3, 1, 3, 2)
+    );
+}
+
+#[sqlx::test]
+async fn a_format_that_does_not_write_its_fact_is_refused_when_saved(pool: PgPool) {
+    let shop = shop(pool).await;
+    let refused = |e: Error| match e {
+        Error::Invalid(invalid) => (invalid.part().to_owned(), invalid.code()),
+        other => panic!("{other:?}"),
+    };
+    for (text, code) in [
+        ("{{overdue_days | euros}}", InvalidCode::UnknownFormat),
+        ("{{name | money}}", InvalidCode::FormatType),
+        ("{{overdue_days | date}}", InvalidCode::FormatType),
+    ] {
+        let err = shop
+            .engine
+            .create("acme", "R", overdue().action(notify(text)), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused(err),
+            ("actions[1].title".to_owned(), code),
+            "{text}"
+        );
+    }
 }

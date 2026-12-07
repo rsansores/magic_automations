@@ -1,5 +1,82 @@
 # Changelog
 
+## Unreleased
+
+Formats in a rule's text: `{{balance | money}}`, written as the
+application writes money; and an event runs, and a backtest reads, only
+its owner's rules and events.
+
+- **`{{path | format}}`**: a placeholder may ask its fact written as a
+  **`Format`** — `number`, `money` or `percent` of an `int` or a `double`
+  (`percent` of a fraction: `0.155` is 15.5 %), `date` or `datetime` of a
+  `timestamp`, in the rule's time zone. `{{path}}` is written as before. A
+  format is asked of a fact of the row, never of what the AI or an action
+  said, and the AI is told the fact as any it quotes. A null fact is
+  written as nothing.
+- **`Formatter`**, given by **`Builder::formatter`**: asked, as an action's
+  texts and a question to the AI are filled, to write each formatted fact
+  for the rule's owner, once per fact and format of the texts filled
+  together. It is given a **`Formatting`**: the owner, the format, the
+  value and, for a timestamp, the offset of the rule's time zone at that
+  moment (`utc_offset`, 0 for a date field, which is its own day whatever
+  the zone). A transient `Failure` is retried as any action's. Unless the
+  application gives one, the engine's is **`Neutral`**, which writes for
+  no locale: `48320.5`, `48320.50`, `15.5%`, `2026-12-07`,
+  `2026-12-07T09:30:00-06:00`.
+- **`InvalidCode::UnknownFormat`** (`unknown_format`) for a format that is
+  none, **`InvalidCode::FormatType`** (`format_type`) for one asked of a
+  fact it does not write — money of a text, a date of a number, any format
+  of what the AI said — at the part of the text: a rule is refused when it
+  is saved, and never fails at run time for its format. A text that held a
+  `|` inside its braces named no fact, and was refused before: no rule
+  saved reads otherwise now.
+- A shared fact renamed (`Definition::rename_shared`) is renamed in a
+  formatted placeholder too, its format kept, and
+  `Definition::shared_uses` finds it there.
+- The AI that drafts a rule (`Engine::describe`) is told the formats.
+- **Breaking: an event is its owner's.** `Event` has an `owner`, as
+  `Rule::owner` names them, and `Event::new(owner, id, ty, body)` takes it
+  first. `Engine::handle` runs only that owner's active rules of the
+  event's type: before, it ran every owner's, and each logged the event.
+  With the `jetstream` feature, the `Listener` reads the owner from the
+  CloudEvents extension attribute `owner`, the header `ce-owner`
+  (**`jetstream::OWNER_HEADER`**), percent-encoded as every `ce-` header,
+  or as **`Listener::owner`** reads it off the message — a token of the
+  subject, for a publisher that names the tenant there, as a magic_events
+  0.2 relay can and writes no `ce-owner`. A message with no owner, or an
+  empty one, is acknowledged, logged, and handed to no rule. Upgrading:
+  give every `Event` its owner, and either publish `ce-owner` on every
+  event of the stream the `Listener` sources or tell it where the owner
+  is with `Listener::owner`.
+- **Breaking:** `History::events(owner, types, from, to)` is given the
+  rule's owner (`Rule::owner`) first, and answers that owner's events
+  alone: a backtest counts each event among its `moments` and holds them
+  to `Builder::most_moments`, so another owner's events disclosed that
+  owner's activity and could push this owner's test past the limit. The
+  backtest drops an event whose `owner` is not the rule's all the same.
+  Upgrading: add `owner: &str` before `types`, and return only that
+  owner's events, each with its owner.
+- **Breaking: magic_channels 0.3** (from 0.1). `Channels` answers
+  magic_channels' `Mailer`, `WhatsApp` and `Chat`, so an application moves
+  to magic_channels 0.3 with this release: two versions' traits are two
+  traits. 0.2 and 0.3 add to its API — `Message::reference`, the webhook
+  traits, and `SettingsCheck`, none of which the engine asks — and 0.3 makes
+  a Meta answer with a 4xx that says Meta is down, overloaded or rate
+  limited `SendError::Failed` rather than `Refused`: a `Send` action
+  refused so is now a transient `Failure`, retried as any. Upgrading:
+  `magic_channels = "0.3"`.
+- **`magic_automations_vue`**: the type **`Format`**, generated from the
+  crate's, and **`FORMATS`**, `formatsOf`, `formatTakes`, `formattedIn`
+  and `pieceText`; a `Piece` of a text carries its `format`, and
+  `placeholdersIn` gives the names a text fills, a formatted one's without
+  its format. The checks refuse a format as the crate does
+  (`problem.unknown_format`, `problem.format_type`); a text's “Insert…”
+  offers a number or a moment as it reads and as each of its formats
+  (`text.as_read`, `format.<format>`, and the editor's `formatsByFact`); the
+  sentence says a formatted fact as one (`sentence.format.<format>`:
+  `balance as money`), and a shared fact or a rule's own fact renamed
+  keeps its format.
+
 ## 0.11.0 — 2026-12-04
 
 The schemas of an application's OpenAPI document, a code on every refusal,

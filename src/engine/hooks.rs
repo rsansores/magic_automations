@@ -3,7 +3,7 @@
 //! what happened in the past. The engine knows no AI provider and no
 //! operation of the application; each comes through one of these traits.
 
-use super::{Event, JobId, OwnerFact, Rule, RuleId, SharedFact};
+use super::{Event, Format, JobId, OwnerFact, Rule, RuleId, SharedFact};
 use crate::{Subject, Value};
 use async_trait::async_trait;
 use magic_channels::{Chat, Disabled, Mailer, SendError, WhatsApp};
@@ -386,6 +386,183 @@ pub trait Channels: Send + Sync {
     }
 }
 
+/// A fact a `{{path | format}}` of a text asks to be written: what a
+/// [`Formatter`] is given.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Formatting {
+    /// The rule's owner: whose language, currency and conventions.
+    pub owner: String,
+    /// How the placeholder asks it written.
+    pub format: Format,
+    /// The fact, never null — a null fact is written as nothing, and the
+    /// formatter is not asked: an [`Value::Int`] or a [`Value::Double`]
+    /// for [`Format::Number`], [`Format::Money`] and [`Format::Percent`],
+    /// a [`Value::Timestamp`] for [`Format::Date`] and
+    /// [`Format::DateTime`].
+    pub value: Value,
+    /// For a timestamp, the offset from UTC of the rule's time zone at
+    /// that moment, in seconds east of it (`-21600` for six hours west):
+    /// the moment's day and time there are those of `value` moved by it.
+    /// A date field is read as its midnight in UTC, and its offset is 0,
+    /// so that it is its own day whatever the zone; 0 for a number.
+    pub utc_offset: i32,
+}
+
+impl Formatting {
+    /// `value` written as `format` for `owner`, `utc_offset` seconds east
+    /// of UTC: what a test of a [`Formatter`] asks it.
+    pub fn new(owner: impl Into<String>, format: Format, value: Value, utc_offset: i32) -> Self {
+        Formatting {
+            owner: owner.into(),
+            format,
+            value,
+            utc_offset,
+        }
+    }
+}
+
+/// Writes the facts a text asks formatted, `{{balance | money}}`, as the
+/// application writes them for an owner: its currency, its language's
+/// separators, its way with dates. The engine asks it for each such
+/// placeholder of an action's texts and of a question to the AI, as they
+/// are filled; a transient [`Failure`] when the owner's settings cannot be
+/// read now, and the action is tried again as any that failed.
+///
+/// Unless the application gives one, the engine's is [`Neutral`], which
+/// writes for no locale; one that writes only some formats its own way
+/// hands the rest to it.
+///
+/// ```
+/// use magic_automations::engine::{Failure, Format, Formatter, Formatting, Neutral};
+/// use magic_automations::Value;
+///
+/// /// Pesos, as Mexico writes them; the rest as `Neutral` does.
+/// struct Pesos;
+///
+/// #[async_trait::async_trait]
+/// impl Formatter for Pesos {
+///     async fn format(&self, formatting: &Formatting) -> Result<String, Failure> {
+///         match (formatting.format, &formatting.value) {
+///             (Format::Money, Value::Double(amount)) => Ok(pesos(*amount)),
+///             (Format::Money, Value::Int(amount)) => Ok(pesos(*amount as f64)),
+///             _ => Neutral.format(formatting).await,
+///         }
+///     }
+/// }
+///
+/// fn pesos(amount: f64) -> String {
+///     let cents = format!("{:.2}", amount.abs());
+///     let (units, cents) = cents.split_once('.').unwrap();
+///     let mut grouped = String::new();
+///     for (i, digit) in units.chars().enumerate() {
+///         if i > 0 && (units.len() - i) % 3 == 0 {
+///             grouped.push(',');
+///         }
+///         grouped.push(digit);
+///     }
+///     let sign = if amount < 0.0 { "-" } else { "" };
+///     format!("{sign}${grouped}.{cents}")
+/// }
+/// # block_on(async {
+/// let balance = Formatting::new("acme", Format::Money, Value::Double(48320.0), 0);
+/// assert_eq!(Pesos.format(&balance).await.unwrap(), "$48,320.00");
+/// # });
+/// # fn block_on(f: impl std::future::Future<Output = ()>) {
+/// #     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
+/// # }
+/// ```
+#[async_trait]
+pub trait Formatter: Send + Sync {
+    /// `formatting.value`, written as `formatting.format` asks.
+    async fn format(&self, formatting: &Formatting) -> Result<String, Failure>;
+}
+
+/// The engine's [`Formatter`] unless the application gives one: it writes
+/// for no language and no currency, as a machine reads.
+///
+/// - `number`: the number, `.` before its decimals, no grouping:
+///   `48320`, `0.5`.
+/// - `money`: the same, to two decimals: `48320.00`. No currency, no
+///   grouping, and two decimals whatever the currency's.
+/// - `percent`: the fraction times 100, to two decimals at most, and `%`:
+///   `0.155` is `15.5%`.
+/// - `date`: the day in the rule's time zone, ISO 8601: `2026-12-07`.
+/// - `datetime`: the moment there, RFC 3339 to the second, with its
+///   offset: `2026-12-07T09:30:00-06:00`.
+///
+/// An infinite moment is `infinity` or `-infinity`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Neutral;
+
+#[async_trait]
+impl Formatter for Neutral {
+    async fn format(&self, formatting: &Formatting) -> Result<String, Failure> {
+        Ok(neutral(formatting))
+    }
+}
+
+/// What [`Neutral`] writes.
+fn neutral(formatting: &Formatting) -> String {
+    use chrono::{DateTime, FixedOffset, SecondsFormat};
+    let number = |value: &Value| match value {
+        Value::Int(i) => Some(*i as f64),
+        Value::Double(d) => Some(*d),
+        _ => None,
+    };
+    // To `decimals` decimals, a zero never signed.
+    let fixed = |n: f64, decimals: usize| {
+        let written = format!("{n:.decimals$}");
+        match written.strip_prefix('-') {
+            Some(unsigned) if unsigned.bytes().all(|b| matches!(b, b'0' | b'.')) => {
+                unsigned.to_owned()
+            }
+            _ => written,
+        }
+    };
+    let value = &formatting.value;
+    match formatting.format {
+        Format::Number => match value {
+            Value::Int(i) => i.to_string(),
+            // `-0` is no number a person writes.
+            Value::Double(d) if *d == 0.0 => "0".to_owned(),
+            Value::Double(d) => d.to_string(),
+            other => other.key_text().unwrap_or_default(),
+        },
+        Format::Money => match value {
+            Value::Int(i) => format!("{i}.00"),
+            other => number(other).map(|n| fixed(n, 2)).unwrap_or_default(),
+        },
+        Format::Percent => match number(value) {
+            Some(n) => {
+                let written = fixed(n * 100.0, 2);
+                let trimmed = written.trim_end_matches('0').trim_end_matches('.');
+                format!("{trimmed}%")
+            }
+            None => String::new(),
+        },
+        Format::Date | Format::DateTime => {
+            let Value::Timestamp(moment) = value else {
+                return value.key_text().unwrap_or_default();
+            };
+            let micros = crate::value::micros(*moment);
+            let offset = FixedOffset::east_opt(formatting.utc_offset)
+                .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC"));
+            match DateTime::from_timestamp_micros(micros) {
+                Some(utc) => {
+                    let local = utc.with_timezone(&offset);
+                    match formatting.format {
+                        Format::Date => local.format("%Y-%m-%d").to_string(),
+                        _ => local.to_rfc3339_opts(SecondsFormat::Secs, false),
+                    }
+                }
+                None if micros < 0 => "-infinity".to_owned(),
+                None => "infinity".to_owned(),
+            }
+        }
+    }
+}
+
 /// The calculated facts each owner shares among its rules, as the
 /// application keeps them: the engine asks for an owner's when it saves
 /// one of its rules and each time one runs, so a shared fact changed
@@ -439,8 +616,8 @@ pub trait OwnerFacts: Send + Sync {
     async fn facts(&self, conn: &mut PgConnection, owner: &str) -> Result<Vec<OwnerFact>, Failure>;
 }
 
-/// The past, for a backtest: the rows as they were at a moment, and the
-/// events of a period.
+/// The past, for a backtest: the rows as they were at a moment, and an
+/// owner's events of a period.
 #[async_trait]
 pub trait History: Send + Sync {
     /// SQL of a `SELECT` of the rows of `subject` as they were at the
@@ -456,10 +633,17 @@ pub trait History: Send + Sync {
     /// the role's policies hide.
     fn table_at(&self, subject: &Subject) -> Option<String>;
 
-    /// The events of `types` from `from` up to `to`, in order, each with its
-    /// time: what an event rule is tested against.
+    /// The events of `owner` — the rule's, as
+    /// [`Rule::owner`](super::Rule::owner) names it — of `types` from `from`
+    /// up to `to`, in order, each with its time: what an event rule is
+    /// tested against. Only that owner's, each with its
+    /// [`Event::owner`](super::Event::owner): the application reads and
+    /// hands over no other owner's events, and the engine drops any it is
+    /// given whose owner is not `owner`, before it counts the moments a
+    /// period holds ([`Builder::most_moments`](super::Builder::most_moments)).
     async fn events(
         &self,
+        owner: &str,
         types: &[String],
         from: SystemTime,
         to: SystemTime,
@@ -469,6 +653,49 @@ pub trait History: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_neutral_formatter_writes_for_no_locale() {
+        let write = |format: Format, value: Value, offset: i32| {
+            neutral(&Formatting::new("acme", format, value, offset))
+        };
+        assert_eq!(write(Format::Number, Value::Int(48320), 0), "48320");
+        assert_eq!(write(Format::Number, Value::Double(0.5), 0), "0.5");
+        assert_eq!(write(Format::Number, Value::Double(-0.0), 0), "0");
+        assert_eq!(write(Format::Money, Value::Double(48320.0), 0), "48320.00");
+        assert_eq!(write(Format::Money, Value::Int(-7), 0), "-7.00");
+        assert_eq!(write(Format::Money, Value::Double(1.005), 0), "1.00");
+        assert_eq!(write(Format::Money, Value::Double(-0.001), 0), "0.00");
+        assert_eq!(write(Format::Percent, Value::Double(0.155), 0), "15.5%");
+        assert_eq!(write(Format::Percent, Value::Int(1), 0), "100%");
+        assert_eq!(write(Format::Percent, Value::Double(0.0), 0), "0%");
+        assert_eq!(write(Format::Percent, Value::Double(-0.00001), 0), "0%");
+        // 2026-12-07T03:30:00Z, six hours west.
+        let moment = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_796_614_200);
+        assert_eq!(
+            write(Format::Date, Value::Timestamp(moment), 0),
+            "2026-12-07"
+        );
+        assert_eq!(
+            write(Format::Date, Value::Timestamp(moment), -21_600),
+            "2026-12-06"
+        );
+        assert_eq!(
+            write(Format::DateTime, Value::Timestamp(moment), -21_600),
+            "2026-12-06T21:30:00-06:00"
+        );
+        assert_eq!(
+            write(Format::DateTime, Value::Timestamp(moment), 0),
+            "2026-12-07T03:30:00+00:00"
+        );
+        let latest = crate::value::from_micros(i64::MAX);
+        assert_eq!(write(Format::Date, Value::Timestamp(latest), 0), "infinity");
+        let earliest = crate::value::from_micros(i64::MIN);
+        assert_eq!(
+            write(Format::DateTime, Value::Timestamp(earliest), 0),
+            "-infinity"
+        );
+    }
 
     #[test]
     fn a_message_that_may_have_gone_is_never_sent_again() {

@@ -898,19 +898,29 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 
 | Trigger | Runs | Fires for |
 |---|---|---|
-| `Event { types, key }` | each event of those types, handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
+| `Event { types, key }` | each event of those types of the rule's owner (`Event::owner`), handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
 | `Sweep { schedule }` | at each tick: `every 15m`, `daily 09:00 18:30`, in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it |
 | `Manual` | only when asked | — |
 
 Any active rule runs when asked, too: `Engine::run(rule, keys, request,
 by)`, once per request id.
 
+An event is its owner's: `Event::new(owner, id, ty, body)`, and
+`Engine::handle` runs only that owner's rules for it — another owner's
+neither run nor log it.
+
 With the `jetstream` feature, `engine::jetstream::Listener` hands the
-engine the events of a stream — the CloudEvents a
-[magic_events](https://github.com/rsansores/magic_events) relay publishes —
-through a stream of its own that sources it: interest retention, so a
+engine the events of a stream — CloudEvents in binary mode, as a
+[magic_events](https://github.com/rsansores/magic_events) relay publishes
+them — through a stream of its own that sources it: interest retention, so a
 message stays until the engine has handled it, and a `max_age`. An event the
-engine failed on comes again; what fired for it does not fire again.
+engine failed on comes again; what fired for it does not fire again. Each
+event names its owner in the extension attribute `owner`, the header
+`ce-owner` (`jetstream::OWNER_HEADER`), or where `Listener::owner` reads
+it — a token of the subject, for a magic_events relay, which writes no
+`ce-owner`: `subject = "customers.{tenant}.{id}.paid"` is published as
+`shop_events.customers.<tenant>.<id>.paid`, the relay's prefix a token of
+its own. An event with no owner is acknowledged, logged, and runs no rule.
 
 ### Evaluation
 
@@ -957,6 +967,64 @@ deactivating a rule cancels every job it has not run — and a job running
 as it is deactivated leaves nothing to run after it, nor a retry. The log
 says why each was cancelled as a `CancelCause` (`new_version`,
 `deactivated`, `archived`), for a front end to word in its language.
+
+### Formats
+
+A fact in a text is written as it reads — `{{balance}}` is `48320.5` — or,
+as `{{balance | money}}`, as the application writes money: the currency,
+the separators and the language are the application's, never the crate's.
+
+| Format | Of a fact of type | `Neutral` writes |
+|---|---|---|
+| `number` | `int`, `double` | `48320.5` |
+| `money` | `int`, `double` | `48320.50` |
+| `percent` | `int`, `double`, a fraction | `15.5%`, of `0.155` |
+| `date` | `timestamp` | `2026-12-07`, the day in the rule's time zone |
+| `datetime` | `timestamp` | `2026-12-07T09:30:00-06:00`, there |
+
+A format that is none of these is refused when the rule is saved
+(`InvalidCode::UnknownFormat`), and so is one asked of a fact it does not
+write — money of a name, a date of a count, any format of what the AI said
+(`InvalidCode::FormatType`) — at the part that says it: a formatted text
+never fails at run time for its format. A null fact is written as nothing.
+
+The application writes them by a `Formatter`, given to the builder
+(`Builder::formatter`) as it gives its `Notifier` or its `Channels`: asked,
+for each formatted placeholder of an action or a question to the AI, with
+the rule's owner, the format and the value, and — for a timestamp — the
+offset of the rule's time zone at that moment, so it needs no time zone
+data of its own. A date field is its own day whatever the zone: its offset
+is 0. Unless it gives one, the engine's is `Neutral`, which writes for no
+locale, as the table says; a formatter that writes some formats its own way
+hands the others to it.
+
+```rust,no_run
+use magic_automations::engine::{Engine, Failure, Format, Formatter, Formatting, Neutral};
+use magic_automations::{Facts, Value};
+
+/// Each owner's currency, as the application keeps it.
+struct Money;
+
+#[async_trait::async_trait]
+impl Formatter for Money {
+    async fn format(&self, formatting: &Formatting) -> Result<String, Failure> {
+        match (formatting.format, &formatting.value) {
+            (Format::Money, Value::Double(amount)) => {
+                Ok(format!("{} {amount:.2}", currency_of(&formatting.owner)))
+            }
+            _ => Neutral.format(formatting).await,
+        }
+    }
+}
+
+fn currency_of(owner: &str) -> &'static str {
+    if owner == "acme" { "MXN" } else { "USD" }
+}
+
+fn engine(pool: sqlx::PgPool, facts: Facts) -> Engine {
+    Engine::builder(pool, facts).formatter(Money).build()
+}
+```
 
 ### Switches in the application's transaction
 
@@ -1076,7 +1144,9 @@ the facts read and whether the condition held, the AI's answer and cost,
 the guard that held a row back, what fired, and what became of each job.
 `Engine::backtest(rule, from, to)` runs a rule over a past period as its
 trigger would have — each tick of a sweep, each event the application's
-`History` has — and returns the rows it would have fired for, doing nothing.
+`History` has for the rule's owner (`History::events` is given it, and
+answers that owner's events alone) — and returns the rows it would have
+fired for, doing nothing.
 With `History::table_at`, rows are read as they were at each moment.
 
 ### A front end

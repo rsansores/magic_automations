@@ -192,6 +192,21 @@ describe('a rule’s own facts', () => {
     expect(followUp.do === 'follow_up' && followUp.then[0]).toMatchObject({
       title: '{{open_orders}} open of {{name}}',
     })
+    // A format is kept, the renamed fact's and every other's.
+    const formatted: Definition = {
+      ...rule,
+      actions: [
+        {
+          do: 'notify',
+          audience: 'sales',
+          title: '{{open | money}} of {{ name }}, {{orders_30d|percent}}',
+          body: '-',
+        },
+      ],
+    }
+    expect(renameFact(listing, formatted, 0, 'open_orders').actions[0]).toMatchObject({
+      title: '{{open_orders | money}} of {{name}}, {{orders_30d | percent}}',
+    })
     // Typed a keystroke at a time, through a field's name and no name, the
     // uses follow once the name is done, from the one it started from.
     let typed = rule

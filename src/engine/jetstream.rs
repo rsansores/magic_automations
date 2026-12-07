@@ -4,6 +4,13 @@
 //! any other publisher's in its binary mode — and keeps each message until
 //! the engine has handled it.
 //!
+//! Each event runs only its owner's rules. The owner is the CloudEvents
+//! extension attribute `owner` — the header [`OWNER_HEADER`], `ce-owner`, as
+//! every attribute in binary mode — unless the application reads it
+//! otherwise ([`Listener::owner`]): from a token of the subject, say, where
+//! its publisher names the tenant. A message with no owner is acknowledged
+//! and logged, and runs no rule.
+//!
 //! The engine's stream keeps a message while a consumer still has to
 //! acknowledge it (interest retention), and no longer than its `max_age`: an
 //! engine away longer misses what expired. The events' stream is left as it
@@ -16,8 +23,16 @@ use async_nats::jetstream::consumer::{pull, AckPolicy, Consumer};
 use async_nats::jetstream::context::GetStreamErrorKind;
 use async_nats::jetstream::stream::{Config, RetentionPolicy, Source, StorageType};
 use async_nats::jetstream::{AckKind, Context, ErrorCode, Message};
+use async_nats::HeaderMap;
 use futures_util::StreamExt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+/// The header of an event's owner ([`Event::owner`]): the CloudEvents
+/// extension attribute `owner`, in binary mode. Its value is the owner as
+/// [`Rule::owner`](super::Rule::owner) names it, percent-encoded as every
+/// `ce-` header.
+pub const OWNER_HEADER: &str = "ce-owner";
 
 /// How long the broker waits for an acknowledgement before it delivers an
 /// event again: a handler still at work says so every [`PROGRESS_EVERY`].
@@ -54,6 +69,22 @@ pub struct Listener {
     filter: Option<String>,
     durable: String,
     max_age: Duration,
+    owner: Option<OwnerOf>,
+}
+
+/// How a listener reads an event's owner off its message, when not from
+/// [`OWNER_HEADER`].
+#[derive(Clone)]
+struct OwnerOf(Arc<ReadOwner>);
+
+/// A function that reads an event's owner off its message.
+type ReadOwner =
+    dyn Fn(&async_nats::Message) -> Option<String> + Send + Sync + std::panic::RefUnwindSafe;
+
+impl std::fmt::Debug for OwnerOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnerOf(..)")
+    }
 }
 
 impl Listener {
@@ -67,6 +98,7 @@ impl Listener {
             filter: None,
             durable: "engine".to_owned(),
             max_age: Duration::from_secs(7 * 24 * 60 * 60),
+            owner: None,
         }
     }
 
@@ -94,13 +126,45 @@ impl Listener {
         self
     }
 
+    /// Reads each event's owner with `owner` — from its subject, its
+    /// headers or its body — rather than from [`OWNER_HEADER`]: for a
+    /// publisher that names the owner otherwise, as a
+    /// [magic_events](https://github.com/rsansores/magic_events) event whose
+    /// subject holds its tenant. What `owner` answers is the owner as it
+    /// is, not percent-decoded; `None`, or an empty owner, is no owner: the
+    /// event runs no rule.
+    ///
+    /// ```
+    /// use magic_automations::engine::jetstream::Listener;
+    ///
+    /// // `subject = "customers.{tenant}.{id}.paid"`, under the relay's
+    /// // prefix, a token of its own: `shop_events.customers.<tenant>.<id>.paid`.
+    /// Listener::new("AUTOMATIONS", "SHOP_EVENTS")
+    ///     .owner(|message| message.subject.split('.').nth(2).map(str::to_owned));
+    /// ```
+    #[must_use]
+    pub fn owner(
+        mut self,
+        owner: impl Fn(&async_nats::Message) -> Option<String>
+            + Send
+            + Sync
+            + std::panic::RefUnwindSafe
+            + 'static,
+    ) -> Self {
+        self.owner = Some(OwnerOf(Arc::new(owner)));
+        self
+    }
+
     /// Hands every event to [`Engine::handle`], one at a time, in order:
     /// acknowledged once handled, delivered again after a backoff (1 s,
     /// doubling, up to a minute) when the engine failed on it — what fired
     /// for it does not fire again. While the engine works, the broker is
     /// told so every 10 seconds. A message that is no event (no `ce-id`, no
     /// `ce-type`, a body that is not JSON) is logged and never delivered
-    /// again. The stream and the consumer are made, or brought to these
+    /// again; one with no owner ([`OWNER_HEADER`], or what
+    /// [`Listener::owner`] reads, empty or absent) is
+    /// logged, acknowledged, and handed to no rule — never to every
+    /// owner's. The stream and the consumer are made, or brought to these
     /// settings, first. Runs until the broker ends the consumer; spawn it,
     /// and abort it to stop.
     ///
@@ -237,10 +301,18 @@ impl Listener {
     /// Hands one message to the engine, and tells the broker what became of
     /// it.
     async fn deliver(&self, message: &Message, engine: &Engine) {
-        let Some(event) = event_of(message) else {
-            tracing::error!(subject = %message.subject, "automations: a message that is no event — terminated");
-            self.answer(message, AckKind::Term).await;
-            return;
+        let event = match self.event_of(message) {
+            Ok(event) => event,
+            Err(Unread::NoEvent) => {
+                tracing::error!(subject = %message.subject, "automations: a message that is no event — terminated");
+                self.answer(message, AckKind::Term).await;
+                return;
+            }
+            Err(Unread::NoOwner { id }) => {
+                tracing::warn!(subject = %message.subject, %id, "automations: an event with no owner — acknowledged, and handed to no rule");
+                self.answer(message, AckKind::Ack).await;
+                return;
+            }
         };
         let handled = engine.handle(&event);
         tokio::pin!(handled);
@@ -280,24 +352,55 @@ impl Listener {
     }
 }
 
-/// The event a message carries in CloudEvents' binary mode: `ce-id`,
-/// `ce-type`, `ce-subject` and `ce-time` headers, percent-encoded, and a
-/// JSON body.
-fn event_of(message: &Message) -> Option<Event> {
-    let header = |name: &str| {
-        message
-            .headers
-            .as_ref()
-            .and_then(|h| h.get(name))
-            .map(|v| decoded(v.as_str()))
+/// Why a message is not handed to the engine.
+#[derive(Debug, PartialEq)]
+enum Unread {
+    /// No `ce-id`, no `ce-type`, or a body that is not JSON.
+    NoEvent,
+    /// An event with no owner: its id.
+    NoOwner { id: String },
+}
+
+impl Listener {
+    /// The event a message carries, and its owner as the listener reads it.
+    fn event_of(&self, message: &Message) -> Result<Event, Unread> {
+        let headers = message.headers.as_ref();
+        let owner = match &self.owner {
+            Some(OwnerOf(owner)) => owner(message),
+            None => header(headers, OWNER_HEADER),
+        };
+        event_from(headers, &message.payload, owner)
+    }
+}
+
+/// The header `name`, percent-decoded.
+fn header(headers: Option<&HeaderMap>, name: &str) -> Option<String> {
+    headers
+        .and_then(|h| h.get(name))
+        .map(|v| decoded(v.as_str()))
+}
+
+/// `owner`'s event, as a message carries it in CloudEvents' binary mode:
+/// `ce-id`, `ce-type`, `ce-subject` and `ce-time` headers, percent-encoded,
+/// and a JSON body.
+fn event_from(
+    headers: Option<&HeaderMap>,
+    payload: &[u8],
+    owner: Option<String>,
+) -> Result<Event, Unread> {
+    let body = serde_json::from_slice(payload).map_err(|_| Unread::NoEvent)?;
+    let (Some(id), Some(ty)) = (header(headers, "ce-id"), header(headers, "ce-type")) else {
+        return Err(Unread::NoEvent);
     };
-    let body = serde_json::from_slice(&message.payload).ok()?;
-    let mut event = Event::new(header("ce-id")?, header("ce-type")?, body);
-    event.subject = header("ce-subject");
-    event.time = header("ce-time")
+    let Some(owner) = owner.filter(|o| !o.is_empty()) else {
+        return Err(Unread::NoOwner { id });
+    };
+    let mut event = Event::new(owner, id, ty, body);
+    event.subject = header(headers, "ce-subject");
+    event.time = header(headers, "ce-time")
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
         .map(|t| SystemTime::from(t.with_timezone(&chrono::Utc)));
-    Some(event)
+    Ok(event)
 }
 
 /// A header value as the binding writes it, percent-decoded: as it was, when
@@ -331,5 +434,36 @@ mod tests {
         assert_eq!(decoded("caf%C3%A9"), "café");
         assert_eq!(decoded("100%"), "100%");
         assert_eq!(decoded("%zz"), "%zz");
+    }
+
+    #[test]
+    fn an_event_is_its_owners_and_one_with_no_owner_is_none() {
+        let headers = |owner: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert("ce-id", "e-1");
+            h.insert("ce-type", "order.placed.v1");
+            if let Some(owner) = owner {
+                h.insert(OWNER_HEADER, owner);
+            }
+            h
+        };
+        let read =
+            |h: Option<&HeaderMap>, payload: &[u8]| event_from(h, payload, header(h, OWNER_HEADER));
+        let event = read(Some(&headers(Some("acme%20north"))), b"{}").unwrap();
+        assert_eq!(
+            (event.owner.as_str(), event.id.as_str()),
+            ("acme north", "e-1")
+        );
+        for owner in [None, Some("")] {
+            assert_eq!(
+                read(Some(&headers(owner)), b"{}"),
+                Err(Unread::NoOwner { id: "e-1".into() })
+            );
+        }
+        assert_eq!(
+            read(Some(&headers(Some("acme"))), b"not json"),
+            Err(Unread::NoEvent)
+        );
+        assert_eq!(read(None, b"{}"), Err(Unread::NoEvent));
     }
 }

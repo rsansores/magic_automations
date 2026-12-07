@@ -11,7 +11,8 @@
 //! trait: how a rule reads ([`Session`]), the AI ([`Ai`]), its writes
 //! ([`ActionExecutor`]), its notices ([`Notifier`]), its documents
 //! ([`Documents`]), its owners' channels ([`Channels`], over
-//! [`magic_channels`]), the facts its owners share among their rules
+//! [`magic_channels`]), how a text writes a number or a moment for them
+//! ([`Formatter`]), the facts its owners share among their rules
 //! ([`SharedFacts`]), the facts each owner declares of its own
 //! ([`OwnerFacts`]) and its past ([`History`]).
 //!
@@ -80,8 +81,8 @@ pub use describe::{
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
-    DraftReply, DraftRequest, Execution, Failure, History, Notice, Notifier, Origin, OwnerFacts,
-    Question, Reply, Session, SharedFacts,
+    DraftReply, DraftRequest, Execution, Failure, Formatter, Formatting, History, Neutral, Notice,
+    Notifier, Origin, OwnerFacts, Question, Reply, Session, SharedFacts,
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState};
@@ -89,6 +90,7 @@ pub use log::{
     CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome,
 };
 pub use schema::{install, migration, SCHEMA_VERSION};
+pub use template::Format;
 
 use crate::value::rfc3339 as moment;
 use crate::{Facts, Listing};
@@ -213,11 +215,16 @@ pub struct Version {
     pub created_at: SystemTime,
 }
 
-/// An event, as an [event rule](Trigger::Event) takes it: a CloudEvent's
-/// id, type, subject and time, and its body.
+/// An event, as an [event rule](Trigger::Event) takes it: whose it is, a
+/// CloudEvent's id, type, subject and time, and its body.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Event {
+    /// Whose it is, as [`Rule::owner`] names them: only that owner's rules
+    /// take it ([`Engine::handle`], [`Engine::backtest`]). An event has an
+    /// owner, so none is handed to every owner's rules; one whose owner has
+    /// no rule of its type runs nothing.
+    pub owner: String,
     /// Its id: the same however often it is delivered, so a rule fires once
     /// for it.
     pub id: String,
@@ -232,9 +239,15 @@ pub struct Event {
 }
 
 impl Event {
-    /// The event `id` of type `ty`, saying `body`.
-    pub fn new(id: impl Into<String>, ty: impl Into<String>, body: serde_json::Value) -> Self {
+    /// `owner`'s event `id` of type `ty`, saying `body`.
+    pub fn new(
+        owner: impl Into<String>,
+        id: impl Into<String>,
+        ty: impl Into<String>,
+        body: serde_json::Value,
+    ) -> Self {
         Event {
+            owner: owner.into(),
             id: id.into(),
             ty: ty.into(),
             subject: None,
@@ -356,6 +369,7 @@ struct Inner {
     notifier: Option<Arc<dyn Notifier>>,
     documents: Option<Arc<dyn Documents>>,
     channels: Arc<dyn Channels>,
+    formatter: Arc<dyn Formatter>,
     history: Option<Arc<dyn History>>,
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
@@ -405,6 +419,7 @@ pub struct Builder {
     notifier: Option<Arc<dyn Notifier>>,
     documents: Option<Arc<dyn Documents>>,
     channels: Option<Arc<dyn Channels>>,
+    formatter: Option<Arc<dyn Formatter>>,
     history: Option<Arc<dyn History>>,
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
@@ -433,6 +448,7 @@ impl Engine {
             notifier: None,
             documents: None,
             channels: None,
+            formatter: None,
             history: None,
             shared: None,
             owned: None,
@@ -817,6 +833,15 @@ impl Builder {
         self
     }
 
+    /// How the owners' texts write a fact a `{{path | format}}` asks
+    /// formatted — `{{balance | money}}` — in their currency and
+    /// language: [`Neutral`], which writes for none, by default.
+    #[must_use]
+    pub fn formatter(mut self, formatter: impl Formatter + 'static) -> Self {
+        self.formatter = Some(Arc::new(formatter));
+        self
+    }
+
     /// The past, for [`Engine::backtest`].
     #[must_use]
     pub fn history(mut self, history: impl History + 'static) -> Self {
@@ -897,6 +922,7 @@ impl Builder {
             notifier: self.notifier,
             documents: self.documents,
             channels: self.channels.unwrap_or_else(|| Arc::new(NoChannels)),
+            formatter: self.formatter.unwrap_or_else(|| Arc::new(Neutral)),
             history: self.history,
             shared: self.shared,
             owned: self.owned,

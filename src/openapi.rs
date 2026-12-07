@@ -681,8 +681,10 @@ fn action() -> RefOr<Schema> {
         "What a rule does for a row it fires for, as `do` says. Each action is a durable job: \
          retried when it fails for a while, set aside when it fails for good, and never run \
          twice for one firing. A text may hold `{{path}}`, a fact of the row as it was when the \
-         rule fired; `{{ai.<field>}}`, what the AI extracted; and, in what runs after an action, \
-         what it gave.",
+         rule fired — `{{path | format}}` writes it as `number`, `money` or `percent` (a \
+         number), or `date` or `datetime` (a timestamp), as the application writes those; \
+         `{{ai.<field>}}`, what the AI extracted; and, in what runs after an action, what it \
+         gave.",
     )
 }
 

@@ -49,6 +49,9 @@ describe('the sentence a rule reads as', () => {
     expect(sentenceOf(send('{{name}} at {{ai.why}} {{x'), dollars).actions).toBe(
       'email $& $1 at {{ai.why}} {{x',
     )
+    expect(sentenceOf(send('{{name | money}} {{ ai.why|number }} {{name | euros}}'), english).actions).toBe(
+      'email name as money {{ai.why | number}} {{name | euros}}',
+    )
     const recheck: Definition = {
       ...welcome,
       actions: [{ do: 'follow_up', after: '1d', recheck: '', then: [] }],

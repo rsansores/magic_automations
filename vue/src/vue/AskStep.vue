@@ -23,7 +23,11 @@ const SHOWN = ['ask.question', 'ask.threshold']
         :model-value="ask.question"
         :label="e.t('ask.question')"
         multiline
-        :placeholders="{ facts: e.facts.value.map((f) => f.path), context: [] }"
+        :placeholders="{
+          facts: e.facts.value.map((f) => f.path),
+          context: [],
+          formats: e.formatsByFact.value,
+        }"
         :problem="e.problemAt('ask.question')"
         :t="e.t"
         :fact-name="(path) => e.names.value.fact(e.draft.value.subject, path)"

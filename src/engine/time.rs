@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 /// `zone` as the parameter `$n` of a statement: an ISO offset is an
 /// interval, which PostgreSQL would read as a POSIX zone as text.
-fn zone(n: usize, time_zone: &str) -> (String, String) {
+pub(crate) fn zone(n: usize, time_zone: &str) -> (String, String) {
     let (zone, offset) =
         crate::query::time_zone(time_zone).unwrap_or_else(|_| ("UTC".to_owned(), false));
     let parameter = if offset {

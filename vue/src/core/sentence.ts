@@ -11,7 +11,7 @@ import { arithmeticOf, parseWindow, sidesOf, walkList } from './formula.js'
 import { count, normalizeLocale } from './format.js'
 import type { Translate } from './i18n.js'
 import type { Names } from './names.js'
-import { pieces } from './rule.js'
+import { FORMATS, pieceText, pieces, type Piece } from './rule.js'
 
 /** How a sentence is said: the words, the locale, and what things are
  * called; and the facts, which say what subject the rows of a list are,
@@ -61,17 +61,20 @@ export function sayInterval(interval: Interval, say: Pick<Say, 't'>): string {
   return length ? say.t(`interval.${length.unit}`, { n: length.n }) : interval
 }
 
-/** What `text`'s `{{…}}` stand for, said: each fact by its name. */
+/** What `text`'s `{{…}}` stand for, said: each fact by its name, and as
+ * its format writes it — `balance as money`. What the AI or an action
+ * said, and a format there is not, are said as written. */
 function sayText(text: string, subject: string, say: Say): string {
-  return pieces(text)
-    .map((piece) =>
-      'text' in piece
-        ? piece.text
-        : piece.name.startsWith('ai.') || piece.name.startsWith('document.')
-          ? `{{${piece.name}}}`
-          : say.names.fact(subject, piece.name),
-    )
-    .join('')
+  const placeholder = (piece: Piece) => {
+    if ('text' in piece || piece.name.startsWith('ai.') || piece.name.startsWith('document.'))
+      return pieceText(piece)
+    const fact = say.names.fact(subject, piece.name)
+    if (piece.format === undefined) return fact
+    return (FORMATS as readonly string[]).includes(piece.format)
+      ? say.t(`sentence.format.${piece.format}`, { fact })
+      : pieceText(piece)
+  }
+  return pieces(text).map(placeholder).join('')
 }
 
 function sayValue(clause: Clause, subject: string, say: Say): string {
