@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 — 2026-12-07
 
 Formats in a rule's text: `{{balance | money}}`, written as the
 application writes money; and an event runs, and a backtest reads, only
