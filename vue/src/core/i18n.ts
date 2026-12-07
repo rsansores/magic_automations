@@ -45,6 +45,7 @@ const en: MessageTable = {
 
   // Only if.
   'text.insert': 'Insert…',
+  'text.as_read': 'as it reads',
   'condition.add': 'Add a condition',
   'condition.remove': 'Remove',
   'condition.and': 'and',
@@ -256,6 +257,11 @@ const en: MessageTable = {
   'sentence.clause.before': '{fact} is before {value}',
   'sentence.clause.after': '{fact} is after {value}',
   'sentence.raw': 'its condition holds',
+  'sentence.format.number': '{fact} as a number',
+  'sentence.format.money': '{fact} as money',
+  'sentence.format.percent': '{fact} as a percentage',
+  'sentence.format.date': '{fact} as a date',
+  'sentence.format.datetime': '{fact} as a date and time',
   'sentence.calculated': '{fact} ({formula})',
   'sentence.fact': '{fact} is {formula}',
   'sentence.aggregate.count': 'the number of {list}',
@@ -411,6 +417,11 @@ const en: MessageTable = {
   'type.string': 'text',
   'type.timestamp': 'moment',
   'type.none': 'cannot be compared',
+  'format.number': 'as a number',
+  'format.money': 'as money',
+  'format.percent': 'as a percentage',
+  'format.date': 'as a date',
+  'format.datetime': 'as a date and time',
 
   // What keeps a draft from being saved.
   'problem.unknown_subject': 'There is no subject {subject}.',
@@ -429,6 +440,10 @@ const en: MessageTable = {
   'problem.field_name': '“{name}” is no field name, or one named twice.',
   'problem.placeholder': '{{{name}}} has no value here.',
   'problem.untold_fact': '{{{name}}} is not among the facts the AI is told: tick it, or take it out.',
+  'problem.unknown_format':
+    '“{format}” is no format: {name} is written as money, number, percent, date or datetime.',
+  'problem.format_type':
+    '{name} cannot be written as {format}: money, number and percent write a number, date and datetime a moment.',
   'problem.no_action': 'A rule does something: add an action.',
   'problem.too_deep': 'Actions nest {most} deep at most.',
   'problem.too_many': 'This holds {most} at most.',

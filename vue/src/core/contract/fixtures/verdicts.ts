@@ -87,6 +87,193 @@ export default [
     "refused": null
   },
   {
+    "case": "facts formatted",
+    "code": null,
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{orders_30d | number}} {{ orders_30d|percent }} {{birthday | date}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": null
+  },
+  {
+    "case": "an unknown format",
+    "code": "unknown_format",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{orders_30d | currency}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].body"
+  },
+  {
+    "case": "no format after the bar",
+    "code": "unknown_format",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{name |}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].body"
+  },
+  {
+    "case": "money of a text",
+    "code": "format_type",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{name | money}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].body"
+  },
+  {
+    "case": "a date of a number",
+    "code": "format_type",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{orders_30d | date}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].body"
+  },
+  {
+    "case": "a number of what the AI said",
+    "code": "format_type",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{ai.why | number}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "ask": {
+        "facts": [
+          "name"
+        ],
+        "fields": [
+          "answer",
+          "why"
+        ],
+        "question": "Is {{name}} late?",
+        "threshold": 0.5
+      },
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].body"
+  },
+  {
+    "case": "a format of no fact",
+    "code": "placeholder",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{nothing | money}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].body"
+  },
+  {
+    "case": "a formatted fact the AI is not told",
+    "code": "untold_fact",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "ask": {
+        "facts": [
+          "name"
+        ],
+        "fields": [],
+        "question": "Are {{orders_30d | number}} many?",
+        "threshold": 0.5
+      },
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "ask.question"
+  },
+  {
     "case": "a field named answer, outside an ask",
     "code": "placeholder",
     "definition": {

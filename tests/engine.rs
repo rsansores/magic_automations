@@ -10,9 +10,9 @@ use magic_automations::engine::{
     self, Action, ActionExecutor, Ai, AiCondition, CalculatedFact, CancelCause, Cause, Channel,
     Channels, Content, Cost, Decision, Definition, Document, DocumentRequest, Documents,
     DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure,
-    Guard, Guards, History, Interval, JobState, MissingKind, Named, Notice, Notifier, Outcome,
-    Question, QuietHours, Reply, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger,
-    Variable, Vocabulary,
+    Format, Formatter, Formatting, Guard, Guards, History, Interval, InvalidCode, JobState,
+    MissingKind, Named, Neutral, Notice, Notifier, Outcome, Question, QuietHours, Reply,
+    RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
 use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
@@ -4379,4 +4379,184 @@ async fn a_sweep_that_lost_its_rule_holds_no_guarded_row(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(holding, 0);
+}
+
+/// The application's money and dates: what the neutral formatter writes,
+/// in angle brackets; and what it was asked.
+#[derive(Clone, Default)]
+struct Bracketed(Arc<Mutex<Vec<Formatting>>>);
+
+#[async_trait]
+impl Formatter for Bracketed {
+    async fn format(&self, formatting: &Formatting) -> Result<String, Failure> {
+        self.0.lock().unwrap().push(formatting.clone());
+        Ok(format!("<{}>", Neutral.format(formatting).await?))
+    }
+}
+
+/// Ann, three days overdue, signed up late on 1 December in Mexico City —
+/// the 2nd in UTC — and born on 1 May 1990; Bob with no birthday.
+fn formatted() -> Definition {
+    Definition::new("customers", Trigger::Manual)
+        .time_zone("America/Mexico_City")
+        .ask(AiCondition::new(
+            "Is {{overdue_days | number}} days late?",
+            ["overdue_days"],
+            0.5,
+        ))
+        .action(Action::Notify {
+            audience: "collections".into(),
+            title: "{{name}} owes {{ overdue_days | money }}".into(),
+            body: "since {{created_at | datetime}}, on {{created_at|date}}, born \
+                   {{birthday | date}} ({{birthday | datetime}}), {{overdue_days}} days"
+                .into(),
+        })
+        .action(whatsapp("{{overdue_days | percent}}"))
+        .action(Action::Execute {
+            operation: "block_customer".into(),
+            input: json!({"note": ["{{overdue_days | money}}"], "days": 3}),
+        })
+}
+
+#[sqlx::test]
+async fn a_placeholder_writes_its_fact_as_its_format_asks(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    sqlx::raw_sql(
+        "UPDATE customers SET overdue_days = 3, created_at = '2026-12-02T03:30:00Z';
+         UPDATE customers SET birthday = '1990-05-01' WHERE name = 'Ann';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rule = active(&shop, "Formatted", formatted()).await;
+    shop.engine
+        .run(
+            rule.id,
+            vec![vec![Value::Int(1)], vec![Value::Int(2)]],
+            "r-1",
+            None,
+        )
+        .await
+        .unwrap();
+    shop.work().await;
+    assert_eq!(shop.notices.sorted(), ["Ann owes 3.00", "Bob owes 3.00"]);
+    let mut bodies: Vec<String> = shop
+        .notices
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|n| n.body.clone())
+        .collect();
+    bodies.sort();
+    assert_eq!(
+        bodies,
+        [
+            "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born  (), 3 days",
+            "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born 1990-05-01 (1990-05-01T00:00:00+00:00), 3 days",
+        ],
+        "a moment in the rule's time zone, a date its own day, a null nothing"
+    );
+    let texts: Vec<String> = shop
+        .outbox
+        .sent("whatsapp")
+        .iter()
+        .map(|m| match &m.content {
+            magic_channels::Content::Body(body) => body.text.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["300%", "300%"]);
+    let inputs: Vec<serde_json::Value> = shop
+        .writes
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.input.clone())
+        .collect();
+    assert_eq!(inputs, vec![json!({"note": ["3.00"], "days": 3}); 2]);
+    let questions: Vec<String> = shop
+        .oracle
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|q| q.question.clone())
+        .collect();
+    assert_eq!(questions, ["Is 3 days late?"; 2]);
+
+    // The application's formatter, asked for its owner, each moment with
+    // its offset there and a date with none.
+    let bracketed = Bracketed::default();
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let engine = Engine::builder(pool, facts)
+        .notifier(shop.notices.clone())
+        .channels(shop.outbox.clone())
+        .ai(shop.oracle.clone())
+        .executor(shop.writes.clone())
+        .formatter(bracketed.clone())
+        .build();
+    shop.notices.0.lock().unwrap().clear();
+    engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "r-2", None)
+        .await
+        .unwrap();
+    while engine.work().await.unwrap() > 0 {}
+    let notice = shop.notices.0.lock().unwrap()[0].clone();
+    assert_eq!(notice.title, "Ann owes <3.00>");
+    assert_eq!(
+        notice.body,
+        "since <2026-12-01T21:30:00-06:00>, on <2026-12-01>, born <1990-05-01> \
+         (<1990-05-01T00:00:00+00:00>), 3 days"
+    );
+    let asked = bracketed.0.lock().unwrap().clone();
+    assert!(asked.iter().all(|f| f.owner == "acme"));
+    let offsets = |format: Format| -> Vec<i32> {
+        asked
+            .iter()
+            .filter(|f| f.format == format)
+            .map(|f| f.utc_offset)
+            .collect()
+    };
+    assert_eq!(
+        offsets(Format::Money),
+        [0, 0],
+        "the title's and the input's"
+    );
+    assert_eq!(offsets(Format::Number), [0], "the question's");
+    assert_eq!(offsets(Format::Percent), [0]);
+    // The moment is the day and time it is in Mexico City; the birthday
+    // its own day.
+    let mut dates = offsets(Format::Date);
+    dates.sort();
+    assert_eq!(dates, [-21_600, 0]);
+    let mut moments = offsets(Format::DateTime);
+    moments.sort();
+    assert_eq!(moments, [-21_600, 0]);
+}
+
+#[sqlx::test]
+async fn a_format_that_does_not_write_its_fact_is_refused_when_saved(pool: PgPool) {
+    let shop = shop(pool).await;
+    let refused = |e: Error| match e {
+        Error::Invalid(invalid) => (invalid.part().to_owned(), invalid.code()),
+        other => panic!("{other:?}"),
+    };
+    for (text, code) in [
+        ("{{overdue_days | euros}}", InvalidCode::UnknownFormat),
+        ("{{name | money}}", InvalidCode::FormatType),
+        ("{{overdue_days | date}}", InvalidCode::FormatType),
+    ] {
+        let err = shop
+            .engine
+            .create("acme", "R", overdue().action(notify(text)), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused(err),
+            ("actions[1].title".to_owned(), code),
+            "{text}"
+        );
+    }
 }

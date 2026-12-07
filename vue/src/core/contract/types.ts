@@ -601,7 +601,18 @@ export type Invalid = { part: string, code: InvalidCode, reason: string, };
  * whatever the reason says: what a front end words in its language
  * (`Invalid::code`).
  */
-export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "two_variants" | "malformed" | "unknown_subject" | "unkeyed_subject" | "no_event" | "event_type" | "composite_key" | "pointer" | "schedule" | "time_zone" | "condition" | "unknown_fact" | "placeholder" | "untold_fact" | "empty" | "too_long" | "threshold" | "field_name" | "no_action" | "no_follow_up_action" | "no_approved_action" | "too_deep" | "too_many" | "variable_name" | "interval" | "most" | "quiet_hours" | "operation" | "too_many_facts" | "too_many_terms" | "fact_name" | "fact_name_taken" | "shared_name_taken" | "unknown_shared_fact" | "subject_changed" | "unknown_list" | "not_a_list" | "not_own_list" | "not_a_column" | "key_type" | "count_field" | "missing_field" | "unknown_field" | "field_type" | "window" | "missing_time" | "time_type" | "not_a_number" | "number" | "not_a_sweep" | "not_listed";
+export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "two_variants" | "malformed" | "unknown_subject" | "unkeyed_subject" | "no_event" | "event_type" | "composite_key" | "pointer" | "schedule" | "time_zone" | "condition" | "unknown_fact" | "placeholder" | "untold_fact" | "unknown_format" | "format_type" | "empty" | "too_long" | "threshold" | "field_name" | "no_action" | "no_follow_up_action" | "no_approved_action" | "too_deep" | "too_many" | "variable_name" | "interval" | "most" | "quiet_hours" | "operation" | "too_many_facts" | "too_many_terms" | "fact_name" | "fact_name_taken" | "shared_name_taken" | "unknown_shared_fact" | "subject_changed" | "unknown_list" | "not_a_list" | "not_own_list" | "not_a_column" | "key_type" | "count_field" | "missing_field" | "unknown_field" | "field_type" | "window" | "missing_time" | "time_type" | "not_a_number" | "number" | "not_a_sweep" | "not_listed";
+
+/**
+ * How a `{{path | format}}` of a text writes its fact: what the
+ * application's `Formatter` is asked for, in the language, currency and
+ * conventions it chooses. A format takes a fact of some types only, and
+ * a rule that asks one of another is refused when it is checked
+ * (`InvalidCode::FormatType`); one
+ * that is none of these, as
+ * `InvalidCode::UnknownFormat`.
+ */
+export type Format = "number" | "money" | "percent" | "date" | "datetime";
 
 /**
  * One entry of the log. Serialized for a front end, its moment in RFC

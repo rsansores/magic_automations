@@ -195,8 +195,16 @@ A backtest tests the rule as it is saved: `BacktestPanel` takes the tested
 version's `definition`, and `run` takes the number of days back, the end of
 the period being the server's now. What it can find with
 the catalogue alone — an empty text, a fact that is not there, a `{{…}}`
-with no value where it is, a follow-up that does nothing — it finds as it
-is made (`editor.problems`).
+with no value where it is, a format that is none or that does not write its
+fact, a follow-up that does nothing — it finds as it is made
+(`editor.problems`).
+
+A text names a fact as it reads, `{{balance}}`, or as the application's
+formatter writes it, `{{balance | money}}`: `number`, `money` and `percent`
+of a number, `date` and `datetime` of a moment. A text's “Insert…” offers
+each such fact as it reads and as each format of its type, the sentence says
+it as one (`balance as money`), and what the server writes is the host's
+`Formatter`'s, not the package's.
 
 ## Your own components
 
@@ -218,7 +226,8 @@ types, generated from its own (`Rule`, `Definition`, `Action`, `LogEntry`,
 `Backtest`, `Listing`…); a condition read into clauses and written back
 (`readCondition`, `writeCondition`, `operatorsOf`); the facts a path
 reaches (`factsOf`, `factAt`); the action tree (`addAction`, `moveAction`,
-`placeholdersAt`, `partOf`, `stepOf`); a rule's calculated facts
+`placeholdersAt`, `partOf`, `stepOf`); a text's `{{…}}` and their formats
+(`pieces`, `formattedIn`, `FORMATS`, `formatsOf`); a rule's calculated facts
 (`listsOf`, `fieldsFor`, `timesOf`, `parseWindow`, `termAt`, `replaceTerm`,
 `termPart`, `valueTypeOf`, `withRuleFacts`, `renameFact`); the owner's
 shared facts (`withSharedFacts`, `sharedUses`, `renameShared`,

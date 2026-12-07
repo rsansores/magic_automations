@@ -15,13 +15,14 @@ export default {
                 "audience": "sales",
                 "body": "-",
                 "do": "notify",
-                "title": "{{spent_30d}} by {{name}}, 'spent_30d'"
+                "title": "{{spent_30d}} by {{name}}, 'spent_30d', {{ spent_30d | money }}"
               },
               {
                 "do": "execute",
                 "input": {
                   "note": [
-                    "{{spent_30d}}"
+                    "{{spent_30d}}",
+                    "{{spent_30d|number}}"
                   ]
                 },
                 "operation": "hold"
@@ -57,13 +58,14 @@ export default {
                 "audience": "sales",
                 "body": "-",
                 "do": "notify",
-                "title": "{{spent_month}} by {{name}}, 'spent_30d'"
+                "title": "{{spent_month}} by {{name}}, 'spent_30d', {{ spent_month | money }}"
               },
               {
                 "do": "execute",
                 "input": {
                   "note": [
-                    "{{spent_month}}"
+                    "{{spent_month}}",
+                    "{{spent_month|number}}"
                   ]
                 },
                 "operation": "hold"

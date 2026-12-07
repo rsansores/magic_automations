@@ -680,7 +680,15 @@ impl Engine {
 
     /// Does what `job` says.
     async fn execute(&self, job: &Claimed, definition: &Definition) -> Result<Ran, Failure> {
-        let variables = job.bindings.variables();
+        let writer = template::Writer {
+            formatter: &*self.0.formatter,
+            pool: self.pool(),
+            owner: &job.owner,
+            time_zone: &definition.time_zone,
+        };
+        let texts = template::texts(&job.action);
+        let texts: Vec<&str> = texts.iter().map(|(_, text)| text.as_str()).collect();
+        let variables = job.bindings.variables_for(&texts, &writer).await?;
         let fill = |text: &str| template::fill(text, &variables).map_err(Failure::permanent);
         let origin = job.origin(&definition.subject);
         let missing = |what: &str| Failure::permanent(format!("the engine has no {what}"));
@@ -792,8 +800,14 @@ impl Engine {
                 let ai = self.0.ai.as_ref().ok_or_else(|| missing("AI"))?;
                 let question = Question {
                     origin,
-                    question: template::fill(question, &job.bindings.told(facts).variables())
-                        .map_err(Failure::permanent)?,
+                    question: template::fill(
+                        question,
+                        &job.bindings
+                            .told(facts)
+                            .variables_for(&[question.as_str()], &writer)
+                            .await?,
+                    )
+                    .map_err(Failure::permanent)?,
                     facts: job.bindings.values(facts),
                     fields: Vec::new(),
                 };
@@ -815,7 +829,7 @@ impl Engine {
                     .map_err(|e| Failure::transient(e.to_string()))?;
                 let condition = recheck.as_deref().or(definition.condition.as_deref());
                 let key = key_of(&job.subject);
-                let rows = self
+                let (rows, days) = self
                     .read(
                         &rule,
                         definition,
@@ -833,7 +847,7 @@ impl Engine {
                     })?;
                 match rows.first().filter(|r| r.holds()) {
                     Some(row) => {
-                        let mut bindings = Bindings::of(row.facts());
+                        let mut bindings = Bindings::of(row.facts(), &days);
                         bindings.context.clone_from(&job.bindings.context);
                         Ok(Ran {
                             outcome: Outcome::StillHolds,

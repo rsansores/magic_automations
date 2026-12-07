@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import formats from './contract/fixtures/formats.js'
 import rules from './contract/fixtures/rules.js'
 import type { Definition } from './contract/types.js'
 import {
@@ -14,6 +15,9 @@ import {
   pathOf,
   placeholdersAt,
   placeholdersIn,
+  formattedIn,
+  formatsOf,
+  FORMATS,
   partIn,
   removeAction,
   replaceAction,
@@ -101,6 +105,14 @@ describe('what a text may use', () => {
     // As magic_channels reads them: from a `{{` to the first `}}`.
     expect(placeholdersIn('{{{name}}}')).toEqual(['{name'])
     expect(placeholdersIn('{{a}b}} {{open')).toEqual(['a}b'])
+    // A format is the placeholder's, not its name's.
+    expect(placeholdersIn('{{ balance | money }} {{balance}} {{balance|percent}}')).toEqual(['balance'])
+    expect(formattedIn('{{ balance | money }} {{balance}} {{balance|money}} {{a |}} {{b|c|d}}')).toEqual([
+      { name: 'balance', format: 'money' },
+      { name: 'balance' },
+      { name: 'a', format: '' },
+      { name: 'b', format: 'c|d' },
+    ])
     // A field named `answer` gives no `ai.answer`: that is an answer's words.
     const answer = { ...doubtful, ask: { ...doubtful.ask!, fields: ['answer', 'why'] } }
     expect(placeholdersAt(answer, [0])).toEqual(['ai.why'])
@@ -126,5 +138,16 @@ describe('two versions', () => {
     expect(changedSteps(lapsed, lapsed)).toEqual([])
     expect(changedSteps(lapsed, { ...lapsed, condition: null, guards: {} })).toEqual(['only_if', 'limits'])
     expect(changedSteps(lapsed, doubtful)).toEqual(['when', 'only_if', 'ask', 'do', 'limits'])
+  })
+})
+
+describe('the formats', () => {
+  it('are the crate’s, each of the types it writes', () => {
+    expect([...FORMATS]).toEqual(formats)
+    expect(formatsOf('double')).toEqual(['number', 'money', 'percent'])
+    expect(formatsOf('int')).toEqual(['number', 'money', 'percent'])
+    expect(formatsOf('timestamp')).toEqual(['date', 'datetime'])
+    expect(formatsOf('string')).toEqual([])
+    expect(formatsOf(null)).toEqual([])
   })
 })

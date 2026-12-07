@@ -958,6 +958,64 @@ as it is deactivated leaves nothing to run after it, nor a retry. The log
 says why each was cancelled as a `CancelCause` (`new_version`,
 `deactivated`, `archived`), for a front end to word in its language.
 
+### Formats
+
+A fact in a text is written as it reads — `{{balance}}` is `48320.5` — or,
+as `{{balance | money}}`, as the application writes money: the currency,
+the separators and the language are the application's, never the crate's.
+
+| Format | Of a fact of type | `Neutral` writes |
+|---|---|---|
+| `number` | `int`, `double` | `48320.5` |
+| `money` | `int`, `double` | `48320.50` |
+| `percent` | `int`, `double`, a fraction | `15.5%`, of `0.155` |
+| `date` | `timestamp` | `2026-12-07`, the day in the rule's time zone |
+| `datetime` | `timestamp` | `2026-12-07T09:30:00-06:00`, there |
+
+A format that is none of these is refused when the rule is saved
+(`InvalidCode::UnknownFormat`), and so is one asked of a fact it does not
+write — money of a name, a date of a count, any format of what the AI said
+(`InvalidCode::FormatType`) — at the part that says it: a formatted text
+never fails at run time for its format. A null fact is written as nothing.
+
+The application writes them by a `Formatter`, given to the builder
+(`Builder::formatter`) as it gives its `Notifier` or its `Channels`: asked,
+for each formatted placeholder of an action or a question to the AI, with
+the rule's owner, the format and the value, and — for a timestamp — the
+offset of the rule's time zone at that moment, so it needs no time zone
+data of its own. A date field is its own day whatever the zone: its offset
+is 0. Unless it gives one, the engine's is `Neutral`, which writes for no
+locale, as the table says; a formatter that writes some formats its own way
+hands the others to it.
+
+```rust,no_run
+use magic_automations::engine::{Engine, Failure, Format, Formatter, Formatting, Neutral};
+use magic_automations::{Facts, Value};
+
+/// Each owner's currency, as the application keeps it.
+struct Money;
+
+#[async_trait::async_trait]
+impl Formatter for Money {
+    async fn format(&self, formatting: &Formatting) -> Result<String, Failure> {
+        match (formatting.format, &formatting.value) {
+            (Format::Money, Value::Double(amount)) => {
+                Ok(format!("{} {amount:.2}", currency_of(&formatting.owner)))
+            }
+            _ => Neutral.format(formatting).await,
+        }
+    }
+}
+
+fn currency_of(owner: &str) -> &'static str {
+    if owner == "acme" { "MXN" } else { "USD" }
+}
+
+fn engine(pool: sqlx::PgPool, facts: Facts) -> Engine {
+    Engine::builder(pool, facts).formatter(Money).build()
+}
+```
+
 ### Switches in the application's transaction
 
 `Engine::activate_in` and `Engine::deactivate_in` take the application's

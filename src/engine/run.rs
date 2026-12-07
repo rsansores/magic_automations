@@ -136,7 +136,8 @@ pub(crate) struct Around<'a> {
 impl Engine {
     /// The facts of the rows of `scope` of `rule`'s subject at `at`, as its
     /// session reads them: those `definition` reads, and those `condition`
-    /// reads, which every row returned holds unless it says otherwise.
+    /// reads, which every row returned holds unless it says otherwise; and
+    /// which of them its texts write as days.
     pub(crate) async fn read(
         &self,
         rule: &Rule,
@@ -144,7 +145,7 @@ impl Engine {
         condition: Option<&str>,
         scope: &Scope,
         at: SystemTime,
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<(Vec<Row>, Vec<String>), Error> {
         let shared = self.shared_now(&rule.owner).await?;
         let owned = self.owned_now(&rule.owner).await?;
         let around = Around {
@@ -165,7 +166,7 @@ impl Engine {
         scope: &Scope,
         at: SystemTime,
         around: &Around<'_>,
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<(Vec<Row>, Vec<String>), Error> {
         let (shared, past) = (around.shared, around.past);
         let facts = self.facts_for(around.owned);
         let (reads, facts) = check::check(
@@ -207,7 +208,7 @@ impl Engine {
         }
         let rows = query.fetch(&mut *tx, scope, &at).await?;
         tx.rollback().await?;
-        Ok(rows)
+        Ok((rows, reads.days))
     }
 
     /// Runs the rules that listen to `event` for the rows it names, each
@@ -568,10 +569,10 @@ impl Engine {
         }
         let definition = &rule.definition;
         let condition = definition.condition.as_deref();
-        let (candidates, window): (Vec<Row>, String) = match rows {
+        let (candidates, window, days): (Vec<Row>, String, Vec<String>) = match rows {
             Rows::Keys { keys, window } => {
                 let scope = Scope::Keys(keys.clone());
-                let read = self.read(rule, definition, condition, &scope, now).await?;
+                let (read, days) = self.read(rule, definition, condition, &scope, now).await?;
                 let mut conn = self.pool().acquire().await?;
                 let mut holding = Vec::new();
                 for key in keys {
@@ -590,10 +591,10 @@ impl Engine {
                         }
                     }
                 }
-                (holding, window.clone())
+                (holding, window.clone(), days)
             }
             Rows::Sweep { tick } => {
-                let read = self
+                let (read, days) = self
                     .read(rule, definition, condition, &Scope::All, now)
                     .await?;
                 let mut tx = self.pool().begin().await?;
@@ -603,7 +604,8 @@ impl Engine {
                 }
                 let entered = transitions(&mut tx, rule, read).await?;
                 tx.commit().await?;
-                (entered, format!("sweep:{}", crate::value::rfc3339(*tick)))
+                let window = format!("sweep:{}", crate::value::rfc3339(*tick));
+                (entered, window, days)
             }
         };
         let sweep = matches!(rows, Rows::Sweep { .. });
@@ -653,7 +655,7 @@ impl Engine {
                 window: &window,
                 run,
             };
-            let mut bindings = Bindings::of(row.facts());
+            let mut bindings = Bindings::of(row.facts(), &days);
             if let Some(ask) = &definition.ask {
                 // What fired already, or a guard holds back, is not worth
                 // the AI's time.
@@ -681,7 +683,10 @@ impl Engine {
                     key: row.key().to_vec(),
                     idempotency_key: format!("{}:{}:{subject}:{window}", rule.id, rule.version),
                 };
-                match self.decision(ask, origin, firing, &bindings).await? {
+                match self
+                    .decision(ask, &definition.time_zone, origin, firing, &bindings)
+                    .await?
+                {
                     Ok((holds, fields)) => {
                         if !holds {
                             if sweep {
@@ -727,6 +732,7 @@ impl Engine {
     async fn decision(
         &self,
         ask: &super::AiCondition,
+        time_zone: &str,
         origin: Origin,
         firing: Firing<'_>,
         bindings: &Bindings,
@@ -752,7 +758,7 @@ impl Engine {
             log::write(&mut conn, self.now(), place, &Entry::AskedBefore { holds }).await?;
             return Ok(Ok((holds, fields.0)));
         }
-        let asked = self.ask(ask, origin, bindings).await;
+        let asked = self.ask(ask, time_zone, origin, bindings).await;
         let mut conn = self.pool().acquire().await?;
         let (entry, holds, fields) = match asked {
             Ok(answer) => answer,
@@ -796,16 +802,27 @@ impl Engine {
     async fn ask(
         &self,
         ask: &super::AiCondition,
+        time_zone: &str,
         origin: Origin,
         bindings: &Bindings,
     ) -> Result<(Entry, bool, BTreeMap<String, String>), super::Failure> {
         let ai = self.0.ai.as_ref().ok_or_else(|| {
             super::Failure::permanent("the rule asks the AI, and the engine has no AI")
         })?;
+        let writer = template::Writer {
+            formatter: &*self.0.formatter,
+            pool: self.pool(),
+            owner: &origin.owner,
+            time_zone,
+        };
+        let variables = bindings
+            .told(&ask.facts)
+            .variables_for(&[ask.question.as_str()], &writer)
+            .await?;
         let question = Question {
-            origin,
-            question: template::fill(&ask.question, &bindings.told(&ask.facts).variables())
+            question: template::fill(&ask.question, &variables)
                 .map_err(super::Failure::permanent)?,
+            origin,
             facts: bindings.values(&ask.facts),
             fields: ask.fields.clone(),
         };

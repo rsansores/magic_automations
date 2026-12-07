@@ -153,7 +153,7 @@ function renameIn(cel: string, rename: Rename): string {
 }
 
 /** `text` with each `{{path}}` `rename` renames named anew, the spaces
- * around it kept. */
+ * around it and the format it asks, `{{path | money}}`, kept. */
 function renameText(text: string, rename: Rename): string {
   let out = ''
   let rest = text
@@ -162,7 +162,8 @@ function renameText(text: string, rename: Rename): string {
     const close = open === -1 ? -1 : rest.indexOf('}}', open + 2)
     if (close === -1) return out + rest
     const inner = rest.slice(open + 2, close)
-    const path = inner.trim()
+    const bar = inner.indexOf('|')
+    const path = (bar === -1 ? inner : inner.slice(0, bar)).trim()
     const context = path.startsWith('ai.') || path.startsWith('document.')
     const name = context ? null : rename(path)
     out += rest.slice(0, open + 2) + (name != null ? inner.replace(path, withLast(path, name)) : inner) + '}}'

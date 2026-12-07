@@ -315,6 +315,38 @@ impl core::marker::Unpin for magic_automations::engine::EventKey
 impl core::marker::UnsafeUnpin for magic_automations::engine::EventKey
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::EventKey
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::EventKey
+#[non_exhaustive] pub enum magic_automations::engine::Format
+pub magic_automations::engine::Format::Date
+pub magic_automations::engine::Format::DateTime
+pub magic_automations::engine::Format::Money
+pub magic_automations::engine::Format::Number
+pub magic_automations::engine::Format::Percent
+impl magic_automations::engine::Format
+pub fn magic_automations::engine::Format::name(self) -> &'static str
+impl core::clone::Clone for magic_automations::engine::Format
+pub fn magic_automations::engine::Format::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Format
+impl core::cmp::PartialEq for magic_automations::engine::Format
+pub fn magic_automations::engine::Format::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Format
+pub fn magic_automations::engine::Format::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for magic_automations::engine::Format
+pub fn magic_automations::engine::Format::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::engine::Format
+pub fn magic_automations::engine::Format::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::engine::Format
+impl core::marker::StructuralPartialEq for magic_automations::engine::Format
+impl serde_core::ser::Serialize for magic_automations::engine::Format
+pub fn magic_automations::engine::Format::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Format
+pub fn magic_automations::engine::Format::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::Format
+impl core::marker::Send for magic_automations::engine::Format
+impl core::marker::Sync for magic_automations::engine::Format
+impl core::marker::Unpin for magic_automations::engine::Format
+impl core::marker::UnsafeUnpin for magic_automations::engine::Format
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Format
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Format
 #[non_exhaustive] pub enum magic_automations::engine::Guard
 pub magic_automations::engine::Guard::Cooldown
 pub magic_automations::engine::Guard::Cooldown::until: std::time::SystemTime
@@ -349,6 +381,7 @@ pub magic_automations::engine::InvalidCode::FactName
 pub magic_automations::engine::InvalidCode::FactNameTaken
 pub magic_automations::engine::InvalidCode::FieldName
 pub magic_automations::engine::InvalidCode::FieldType
+pub magic_automations::engine::InvalidCode::FormatType
 pub magic_automations::engine::InvalidCode::Interval
 pub magic_automations::engine::InvalidCode::KeyType
 pub magic_automations::engine::InvalidCode::Malformed
@@ -386,6 +419,7 @@ pub magic_automations::engine::InvalidCode::TwoVariants
 pub magic_automations::engine::InvalidCode::UnkeyedSubject
 pub magic_automations::engine::InvalidCode::UnknownFact
 pub magic_automations::engine::InvalidCode::UnknownField
+pub magic_automations::engine::InvalidCode::UnknownFormat
 pub magic_automations::engine::InvalidCode::UnknownKey
 pub magic_automations::engine::InvalidCode::UnknownList
 pub magic_automations::engine::InvalidCode::UnknownSharedFact
@@ -707,6 +741,7 @@ pub fn magic_automations::engine::Builder::channels(self, impl magic_automations
 pub fn magic_automations::engine::Builder::clock(self, impl core::ops::function::Fn() -> std::time::SystemTime + core::marker::Send + core::marker::Sync + 'static) -> Self
 pub fn magic_automations::engine::Builder::documents(self, impl magic_automations::engine::Documents + 'static) -> Self
 pub fn magic_automations::engine::Builder::executor(self, impl magic_automations::engine::ActionExecutor + 'static) -> Self
+pub fn magic_automations::engine::Builder::formatter(self, impl magic_automations::engine::Formatter + 'static) -> Self
 pub fn magic_automations::engine::Builder::history(self, impl magic_automations::engine::History + 'static) -> Self
 pub fn magic_automations::engine::Builder::lease(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::most_moments(self, usize) -> Self
@@ -1121,6 +1156,27 @@ impl core::marker::Unpin for magic_automations::engine::Firing
 impl core::marker::UnsafeUnpin for magic_automations::engine::Firing
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Firing
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Firing
+#[non_exhaustive] pub struct magic_automations::engine::Formatting
+pub magic_automations::engine::Formatting::format: magic_automations::engine::Format
+pub magic_automations::engine::Formatting::owner: alloc::string::String
+pub magic_automations::engine::Formatting::utc_offset: i32
+pub magic_automations::engine::Formatting::value: magic_automations::Value
+impl magic_automations::engine::Formatting
+pub fn magic_automations::engine::Formatting::new(impl core::convert::Into<alloc::string::String>, magic_automations::engine::Format, magic_automations::Value, i32) -> Self
+impl core::clone::Clone for magic_automations::engine::Formatting
+pub fn magic_automations::engine::Formatting::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::Formatting
+pub fn magic_automations::engine::Formatting::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Formatting
+pub fn magic_automations::engine::Formatting::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Formatting
+impl core::marker::Freeze for magic_automations::engine::Formatting
+impl core::marker::Send for magic_automations::engine::Formatting
+impl core::marker::Sync for magic_automations::engine::Formatting
+impl core::marker::Unpin for magic_automations::engine::Formatting
+impl core::marker::UnsafeUnpin for magic_automations::engine::Formatting
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Formatting
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Formatting
 #[non_exhaustive] pub struct magic_automations::engine::Guards
 pub magic_automations::engine::Guards::cooldown: core::option::Option<magic_automations::engine::Interval>
 pub magic_automations::engine::Guards::max_per_hour: core::option::Option<u32>
@@ -1452,6 +1508,27 @@ impl core::marker::Unpin for magic_automations::engine::Named
 impl core::marker::UnsafeUnpin for magic_automations::engine::Named
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Named
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Named
+pub struct magic_automations::engine::Neutral
+impl core::clone::Clone for magic_automations::engine::Neutral
+pub fn magic_automations::engine::Neutral::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Neutral
+impl core::cmp::PartialEq for magic_automations::engine::Neutral
+pub fn magic_automations::engine::Neutral::eq(&self, &Self) -> bool
+impl core::default::Default for magic_automations::engine::Neutral
+pub fn magic_automations::engine::Neutral::default() -> Self
+impl core::fmt::Debug for magic_automations::engine::Neutral
+pub fn magic_automations::engine::Neutral::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::engine::Neutral
+impl core::marker::StructuralPartialEq for magic_automations::engine::Neutral
+impl magic_automations::engine::Formatter for magic_automations::engine::Neutral
+pub fn magic_automations::engine::Neutral::format<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Formatting) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::string::String, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Freeze for magic_automations::engine::Neutral
+impl core::marker::Send for magic_automations::engine::Neutral
+impl core::marker::Sync for magic_automations::engine::Neutral
+impl core::marker::Unpin for magic_automations::engine::Neutral
+impl core::marker::UnsafeUnpin for magic_automations::engine::Neutral
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Neutral
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Neutral
 #[non_exhaustive] pub struct magic_automations::engine::Notice
 pub magic_automations::engine::Notice::approval: core::option::Option<magic_automations::engine::JobId>
 pub magic_automations::engine::Notice::audience: alloc::string::String
@@ -1972,6 +2049,10 @@ pub fn magic_automations::engine::Channels::mailer<'life0, 'life1, 'async_trait>
 pub fn magic_automations::engine::Channels::whatsapp<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::rcs::arc::Arc<dyn magic_channels::WhatsApp>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::Documents: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Documents::generate<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::DocumentRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<magic_automations::engine::Document, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait magic_automations::engine::Formatter: core::marker::Send + core::marker::Sync
+pub fn magic_automations::engine::Formatter::format<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Formatting) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::string::String, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl magic_automations::engine::Formatter for magic_automations::engine::Neutral
+pub fn magic_automations::engine::Neutral::format<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 magic_automations::engine::Formatting) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::string::String, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::History: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::History::events<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 [alloc::string::String], std::time::SystemTime, std::time::SystemTime) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::Event>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn magic_automations::engine::History::table_at(&self, &magic_automations::Subject) -> core::option::Option<alloc::string::String>

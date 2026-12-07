@@ -5,7 +5,7 @@
 // the operations' inputs, the time zone — and its refusal (`Invalid`) is
 // shown the same way.
 
-import type { Action, Definition, Interval, InvalidCode } from './contract/types.js'
+import type { Action, Definition, Format, Interval, InvalidCode } from './contract/types.js'
 import { factAt, subjectOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
@@ -26,7 +26,7 @@ import {
   walkList,
   withRuleFacts,
 } from './formula.js'
-import { holdsThen, placeholdersAt, placeholdersIn, thenOf } from './rule.js'
+import { FORMATS, formatTakes, formattedIn, holdsThen, placeholdersAt, thenOf } from './rule.js'
 import { withSharedFacts } from './shared.js'
 
 /** The codes the package finds that say more than the crate's, each with
@@ -169,6 +169,20 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
     (i) => checks[i] === true && sharing.facts?.[i]?.subject == null,
   )
   const known = (path: string) => !subject || factAt(listing, definition.subject, path) !== undefined
+  /** A `{{name | format}}`'s format: one there is, and one that writes
+   * what `name` fills a text with — a fact of its type, or what the AI or
+   * an action said, which is text. */
+  const formatted = (part: string, name: string, format: string, context: boolean) => {
+    if (!(FORMATS as readonly string[]).includes(format)) add(part, 'unknown_format', { name, format })
+    else if (!subject && !context) return
+    else if (
+      !formatTakes(
+        format as Format,
+        context ? 'string' : factAt(listing, definition.subject, name)?.valueType,
+      )
+    )
+      add(part, 'format_type', { name, format })
+  }
   const interval = (part: string, value: Interval) => {
     if (!parseInterval(value)) add(part, 'interval', { value })
   }
@@ -237,10 +251,11 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
       if (!NAME.test(name) || ask.fields.slice(0, i).includes(name))
         add(`ask.fields[${i}]`, 'field_name', { name })
     })
-    placeholdersIn(ask.question).forEach((name) => {
+    formattedIn(ask.question).forEach(({ name, format }) => {
       if (name.startsWith('ai.') || name.startsWith('document.') || !known(name))
         add('ask.question', 'placeholder', { name })
       else if (!ask.facts.includes(name)) add('ask.question', 'untold_fact', { name })
+      else if (format !== undefined) formatted('ask.question', name, format, false)
     })
   }
 
@@ -256,11 +271,12 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
       for (const [field, value] of texts(action)) {
         const fieldPart = `${here}.${field}`
         if (field !== 'input') text(fieldPart, value)
-        for (const name of placeholdersIn(value)) {
+        for (const { name, format } of formattedIn(value)) {
           const context = name.startsWith('ai.') || name.startsWith('document.')
           if (context ? !allowed.includes(name) : !known(name)) add(fieldPart, 'placeholder', { name })
           else if (!context && action.do === 'ask' && !action.facts.includes(name))
             add(fieldPart, 'untold_fact', { name })
+          else if (format !== undefined) formatted(fieldPart, name, format, context)
         }
       }
       switch (action.do) {

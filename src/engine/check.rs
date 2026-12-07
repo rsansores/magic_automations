@@ -1,13 +1,14 @@
 //! A rule checked before it is saved, so that a saved rule is one that
 //! runs: its subject, trigger, conditions, guards, and every `{{…}}`.
 
-use super::template::{self, is_context};
+use super::template::{self, is_context, Format};
 use super::{
     Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, OwnerFact, Saving,
     SharedFact, Trigger,
 };
 use crate::catalog::is_name;
-use crate::{Cause, DefinitionError, ExpressionError, Facts, Formula};
+use crate::facts::Target;
+use crate::{Cause, DefinitionError, ExpressionError, Facts, FieldType, Formula, ValueType};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -92,6 +93,11 @@ pub enum InvalidCode {
     Placeholder,
     /// A fact a question quotes is not among those the AI is told.
     UntoldFact,
+    /// A `{{path | format}}` names no format there is.
+    UnknownFormat,
+    /// A `{{path | format}}` asks a format of a value it does not write: a
+    /// date of a number, money of a text.
+    FormatType,
     /// A text is empty.
     Empty,
     /// A text is longer than the longest.
@@ -172,7 +178,7 @@ pub enum InvalidCode {
 impl InvalidCode {
     /// Every code.
     #[cfg(any(test, feature = "utoipa"))]
-    pub(crate) const ALL: [InvalidCode; 54] = [
+    pub(crate) const ALL: [InvalidCode; 56] = [
         InvalidCode::UnknownKey,
         InvalidCode::MissingKey,
         InvalidCode::UnknownVariant,
@@ -190,6 +196,8 @@ impl InvalidCode {
         InvalidCode::UnknownFact,
         InvalidCode::Placeholder,
         InvalidCode::UntoldFact,
+        InvalidCode::UnknownFormat,
+        InvalidCode::FormatType,
         InvalidCode::Empty,
         InvalidCode::TooLong,
         InvalidCode::Threshold,
@@ -289,16 +297,25 @@ impl fmt::Display for Invalid {
     }
 }
 
-/// What a rule reads of a row: the facts its text and its questions use.
+/// What a rule reads of a row: the facts its text and its questions use,
+/// and of them the days its texts write as a `date` or a `datetime`: the
+/// date fields, read as their midnight in UTC.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Reads {
     pub(crate) paths: Vec<String>,
+    pub(crate) days: Vec<String>,
 }
 
 impl Reads {
     fn add(&mut self, path: &str) {
         if !self.paths.iter().any(|p| p == path) {
             self.paths.push(path.to_owned());
+        }
+    }
+
+    fn day(&mut self, path: &str) {
+        if !self.days.iter().any(|p| p == path) {
+            self.days.push(path.to_owned());
         }
     }
 }
@@ -1034,8 +1051,9 @@ impl Checker<'_> {
         told: Option<&[String]>,
     ) -> Result<(), Invalid> {
         for name in template::names(text) {
-            if is_context(&name) {
-                if !scope.allows(&name) {
+            let (name, format) = template::split(&name);
+            if is_context(name) {
+                if !scope.allows(name) {
                     return Err(Invalid::new(
                         InvalidCode::Placeholder,
                         part,
@@ -1047,8 +1065,8 @@ impl Checker<'_> {
                     ));
                 }
             } else {
-                self.fact(InvalidCode::Placeholder, part, &name)?;
-                if told.is_some_and(|told| !told.contains(&name)) {
+                self.fact(InvalidCode::Placeholder, part, name)?;
+                if told.is_some_and(|told| told.iter().all(|t| t != name)) {
                     return Err(Invalid::new(
                         InvalidCode::UntoldFact,
                         part,
@@ -1059,8 +1077,74 @@ impl Checker<'_> {
                     ));
                 }
             }
+            if let Some(format) = format {
+                self.format(part, name, format)?;
+            }
         }
         Ok(())
+    }
+
+    /// Checks that `written` is a format, and one that writes what `name`
+    /// — a fact, or what was said, which is text — fills a text with.
+    fn format(&mut self, part: &str, name: &str, written: &str) -> Result<(), Invalid> {
+        let format = Format::named(written).ok_or_else(|| {
+            let names: Vec<String> = Format::ALL.iter().map(|f| format!("`{f}`")).collect();
+            Invalid::new(
+                InvalidCode::UnknownFormat,
+                part,
+                format!(
+                    "`{name} | {written}`: `{written}` is no format; a placeholder's is one of {}",
+                    names.join(", ")
+                ),
+            )
+        })?;
+        let (ty, day) = if is_context(name) {
+            (ValueType::String, false)
+        } else {
+            self.kind(name)
+        };
+        if !format.takes(ty) {
+            return Err(Invalid::new(
+                InvalidCode::FormatType,
+                part,
+                format!(
+                    "`{name}` is a {ty}, and `{format}` writes {}",
+                    format.takes_said()
+                ),
+            ));
+        }
+        if day && matches!(format, Format::Date | Format::DateTime) {
+            self.reads.day(name);
+        }
+        Ok(())
+    }
+
+    /// The type of the fact `path`, one of the rule's subject that checks,
+    /// and whether it is a day: a date field, or an owner's keyed date.
+    fn kind(&self, path: &str) -> (ValueType, bool) {
+        let names: Vec<&str> = path.split('.').collect();
+        let resolved = self
+            .facts
+            .catalog()
+            .subject(&self.definition.subject)
+            .and_then(|subject| self.facts.resolve_fact(subject, &names, false).ok());
+        let Some(resolved) = resolved else {
+            return (ValueType::String, false);
+        };
+        let ty = match resolved.target {
+            Target::Field(_) | Target::Keyed(_) => resolved
+                .target
+                .field()
+                .and_then(|f| ValueType::of(f.ty()))
+                .unwrap_or(ValueType::String),
+            Target::Calculated(c) => c.ty,
+            Target::Registered(r) => r.ty,
+        };
+        let day = resolved
+            .target
+            .field()
+            .is_some_and(|f| *f.ty() == FieldType::Date);
+        (ty, day)
     }
 
     fn actions(&mut self, part: &str, actions: &[Action], scope: &Scope, depth: usize) {
@@ -1354,6 +1438,79 @@ mod tests {
     fn refused(definition: &Definition) -> (String, InvalidCode) {
         let invalid = check(definition, &facts(), &[], Mode::Save(None), None).unwrap_err();
         (invalid.part().to_owned(), invalid.code())
+    }
+
+    #[test]
+    fn a_placeholder_asks_a_format_of_a_value_it_writes() {
+        let formatted = rule()
+            .ask(AiCondition::new(
+                "Is {{ total | money }} a lot?",
+                ["total"],
+                0.7,
+            ))
+            .action(notify(
+                "{{total|number}} {{total | percent}} {{placed_at | datetime}} \
+                 {{customer.birthday | date}} {{customer.birthday | datetime}} {{placed_at | date}}",
+            ));
+        let (reads, _) = check(&formatted, &facts(), &[], Mode::Run, None).unwrap();
+        assert_eq!(
+            reads.paths,
+            ["total", "placed_at", "customer.birthday"],
+            "a fact is read as any other"
+        );
+        assert_eq!(reads.days, ["customer.birthday"], "a date field is a day");
+        assert_eq!(template::split(" a.b | money "), ("a.b", Some("money")));
+        assert_eq!(template::split("a.b"), ("a.b", None));
+
+        let at = |text: &str| refused(&rule().action(notify(text)));
+        let title = "actions[0].title".to_owned();
+        for unknown in [
+            "{{total | currency}}",
+            "{{total |}}",
+            "{{total | money | number}}",
+            "{{total | Money}}",
+        ] {
+            assert_eq!(
+                at(unknown),
+                (title.clone(), InvalidCode::UnknownFormat),
+                "{unknown}"
+            );
+        }
+        for mistyped in [
+            "{{status | money}}",
+            "{{customer.name | number}}",
+            "{{customer.vip | percent}}",
+            "{{total | date}}",
+            "{{customer.name | datetime}}",
+        ] {
+            assert_eq!(
+                at(mistyped),
+                (title.clone(), InvalidCode::FormatType),
+                "{mistyped}"
+            );
+        }
+        assert_eq!(
+            refused(
+                &rule()
+                    .ask(AiCondition::new("?", ["status"], 0.7).extract(["why"]))
+                    .action(notify("{{ai.why | money}}"))
+            ),
+            (title.clone(), InvalidCode::FormatType),
+            "what the AI said is text"
+        );
+        assert_eq!(
+            at("{{nothing | money}}"),
+            (title.clone(), InvalidCode::Placeholder),
+            "the fact is checked before its format"
+        );
+        assert_eq!(
+            refused(
+                &rule()
+                    .ask(AiCondition::new("{{total | money}}?", ["status"], 0.7))
+                    .action(notify("x"))
+            ),
+            ("ask.question".to_owned(), InvalidCode::UntoldFact)
+        );
     }
 
     #[test]

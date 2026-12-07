@@ -125,7 +125,7 @@ impl Engine {
         let mut hour: VecDeque<SystemTime> = VecDeque::new();
         let mut firings = Vec::new();
         for moment in &moments {
-            let rows = self
+            let (rows, _) = self
                 .read_as_of(
                     &rule,
                     definition,

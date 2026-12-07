@@ -8,7 +8,7 @@
 // Every function returns a new definition and leaves the one it was given
 // as it was, so an editor keeps the saved version beside the draft.
 
-import type { Action, Definition, Trigger } from './contract/types.js'
+import type { Action, Definition, Format, Trigger, ValueType } from './contract/types.js'
 
 /** The steps of a rule, in the order an editor shows them. */
 export const STEPS = ['when', 'only_if', 'ask', 'do', 'limits'] as const
@@ -231,13 +231,39 @@ export function placeholdersAt(definition: Definition, path: ActionPath): string
   return names
 }
 
-/** A piece of a text: as written, or a `{{…}}` and the name it holds. */
-export type Piece = { text: string } | { name: string }
+/** A piece of a text: as written, or a `{{…}}`: the name it fills — a
+ * fact's path, or what the AI or an action said — and, for a
+ * `{{path | format}}`, the format it is written as. */
+export type Piece = { text: string } | { name: string; format?: string }
+
+/** Every format a `{{path | format}}` names, as the crate takes them. */
+export const FORMATS = ['number', 'money', 'percent', 'date', 'datetime'] as const satisfies readonly Format[]
+
+/** Whether `format` writes a value of type `valueType`: a number's
+ * formats a number, a moment's a timestamp. */
+export function formatTakes(format: Format, valueType: ValueType | null | undefined): boolean {
+  return format === 'date' || format === 'datetime'
+    ? valueType === 'timestamp'
+    : valueType === 'int' || valueType === 'double'
+}
+
+/** The formats that write a value of type `valueType`. */
+export function formatsOf(valueType: ValueType | null | undefined): Format[] {
+  return FORMATS.filter((f) => formatTakes(f, valueType))
+}
+
+/** A placeholder's inside, trimmed, cut at its first `|` into the name it
+ * fills and the format it asks, each trimmed, as the crate cuts it. */
+function placeholder(inside: string): { name: string; format?: string } {
+  const bar = inside.indexOf('|')
+  return bar === -1
+    ? { name: inside }
+    : { name: inside.slice(0, bar).trim(), format: inside.slice(bar + 1).trim() }
+}
 
 /** A text cut into what is written and its `{{…}}`, as magic_channels
  * reads it: a placeholder runs from a `{{` to the first `}}` after it,
- * whatever it holds, its name trimmed; a `{{` with no `}}` after it is
- * text. */
+ * whatever it holds, trimmed; a `{{` with no `}}` after it is text. */
 export function pieces(text: string): Piece[] {
   const found: Piece[] = []
   let rest = text
@@ -249,12 +275,25 @@ export function pieces(text: string): Piece[] {
       return found
     }
     if (start > 0) found.push({ text: rest.slice(0, start) })
-    found.push({ name: rest.slice(start + 2, end).trim() })
+    found.push(placeholder(rest.slice(start + 2, end).trim()))
     rest = rest.slice(end + 2)
   }
 }
 
-/** The `{{…}}` a text holds, in order, each once. */
+/** The `{{…}}` a text holds, in order, each once — a name, and the format
+ * it is written as, if any — as the crate checks them. */
+export function formattedIn(text: string): { name: string; format?: string }[] {
+  const found: { name: string; format?: string }[] = []
+  for (const piece of pieces(text))
+    if ('name' in piece && !found.some((f) => f.name === piece.name && f.format === piece.format))
+      found.push(
+        piece.format === undefined ? { name: piece.name } : { name: piece.name, format: piece.format },
+      )
+  return found
+}
+
+/** The names the `{{…}}` of a text fill, in order, each once: `balance`
+ * of `{{balance | money}}`. */
 export function placeholdersIn(text: string): string[] {
   const found: string[] = []
   for (const piece of pieces(text)) if ('name' in piece && !found.includes(piece.name)) found.push(piece.name)
