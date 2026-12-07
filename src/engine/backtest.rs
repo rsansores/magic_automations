@@ -68,7 +68,8 @@ impl Engine {
     /// `to`: the rows it would have fired for, each time, had it been
     /// active — a sweep rule at each tick of its schedule, firing when a
     /// row entered the state; an event rule at each event the
-    /// [`History`](super::History) has of the period. Its cooldown, its
+    /// [`History`](super::History) has of the period for the rule's owner
+    /// ([`History::events`](super::History::events)). Its cooldown, its
     /// most per hour and its most per run hold it back as they would have.
     /// Rows are read as the history has them at each moment
     /// ([`History::table_at`](super::History::table_at)), as they are now
@@ -228,7 +229,7 @@ impl Engine {
             Trigger::Event { types, .. } => {
                 let history = self.0.history.as_ref().ok_or(Error::NoHistory)?;
                 let events = history
-                    .events(types, from, to)
+                    .events(&rule.owner, types, from, to)
                     .await
                     .map_err(Error::Failure)?;
                 let mut moments = Vec::new();

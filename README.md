@@ -1134,7 +1134,9 @@ the facts read and whether the condition held, the AI's answer and cost,
 the guard that held a row back, what fired, and what became of each job.
 `Engine::backtest(rule, from, to)` runs a rule over a past period as its
 trigger would have — each tick of a sweep, each event the application's
-`History` has — and returns the rows it would have fired for, doing nothing.
+`History` has for the rule's owner (`History::events` is given it, and
+answers that owner's events alone) — and returns the rows it would have
+fired for, doing nothing.
 With `History::table_at`, rows are read as they were at each moment.
 
 ### A front end

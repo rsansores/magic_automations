@@ -616,8 +616,8 @@ pub trait OwnerFacts: Send + Sync {
     async fn facts(&self, conn: &mut PgConnection, owner: &str) -> Result<Vec<OwnerFact>, Failure>;
 }
 
-/// The past, for a backtest: the rows as they were at a moment, and the
-/// events of a period.
+/// The past, for a backtest: the rows as they were at a moment, and an
+/// owner's events of a period.
 #[async_trait]
 pub trait History: Send + Sync {
     /// SQL of a `SELECT` of the rows of `subject` as they were at the
@@ -633,10 +633,17 @@ pub trait History: Send + Sync {
     /// the role's policies hide.
     fn table_at(&self, subject: &Subject) -> Option<String>;
 
-    /// The events of `types` from `from` up to `to`, in order, each with its
-    /// time: what an event rule is tested against.
+    /// The events of `owner` — the rule's, as
+    /// [`Rule::owner`](super::Rule::owner) names it — of `types` from `from`
+    /// up to `to`, in order, each with its time: what an event rule is
+    /// tested against. Only that owner's: a backtest counts every event it
+    /// is given among its moments, and refuses a period with more than it
+    /// evaluates ([`Builder::most_moments`](super::Builder::most_moments)),
+    /// so another owner's events would tell how active that owner was, and
+    /// could hold this owner's test back.
     async fn events(
         &self,
+        owner: &str,
         types: &[String],
         from: SystemTime,
         to: SystemTime,

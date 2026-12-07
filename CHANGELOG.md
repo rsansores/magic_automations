@@ -3,7 +3,7 @@
 ## Unreleased
 
 Formats in a rule's text: `{{balance | money}}`, written as the
-application writes money.
+application writes money; and a backtest reads only its owner's events.
 
 - **`{{path | format}}`**: a placeholder may ask its fact written as a
   **`Format`** — `number`, `money` or `percent` of an `int` or a `double`
@@ -33,6 +33,13 @@ application writes money.
   formatted placeholder too, its format kept, and
   `Definition::shared_uses` finds it there.
 - The AI that drafts a rule (`Engine::describe`) is told the formats.
+- **Breaking:** `History::events(owner, types, from, to)` is given the
+  rule's owner (`Rule::owner`) first, and answers that owner's events
+  alone: a backtest counts each event among its `moments` and holds them
+  to `Builder::most_moments`, so another owner's events disclosed that
+  owner's activity and could push this owner's test past the limit.
+  Upgrading: add `owner: &str` before `types`, and return only that
+  owner's events.
 - **`magic_automations_vue`**: the type **`Format`**, generated from the
   crate's, and **`FORMATS`**, `formatsOf`, `formatTakes`, `formattedIn`
   and `pieceText`; a `Piece` of a text carries its `format`, and

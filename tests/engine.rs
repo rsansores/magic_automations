@@ -252,7 +252,8 @@ fn engine_key(key: &[Value]) -> String {
     }
 }
 
-/// Customers as they were: `customers_history`, a row per change.
+/// Customers as they were: `customers_history`, a row per change; and a
+/// payment by Bob each day, of `acme`'s.
 struct Past;
 
 #[async_trait]
@@ -270,11 +271,15 @@ impl History for Past {
 
     async fn events(
         &self,
+        owner: &str,
         _: &[String],
         from: SystemTime,
         to: SystemTime,
     ) -> Result<Vec<Event>, Failure> {
         let mut events = Vec::new();
+        if owner != "acme" {
+            return Ok(events);
+        }
         let mut at = from;
         while at < to {
             at += Duration::from_secs(24 * 60 * 60);
@@ -2596,6 +2601,79 @@ async fn a_backtest_says_what_would_have_fired_as_the_rows_were_and_does_nothing
             Err(Error::Period(_))
         ));
     }
+}
+
+/// Each owner's events, as an application that hosts many keeps them.
+struct Ledger(BTreeMap<String, Vec<Event>>);
+
+#[async_trait]
+impl History for Ledger {
+    fn table_at(&self, _: &Subject) -> Option<String> {
+        None
+    }
+
+    async fn events(
+        &self,
+        owner: &str,
+        _: &[String],
+        _: SystemTime,
+        _: SystemTime,
+    ) -> Result<Vec<Event>, Failure> {
+        Ok(self.0.get(owner).cloned().unwrap_or_default())
+    }
+}
+
+/// A backtest is given its rule's owner's events and no other's: another
+/// owner's activity is neither counted among its moments nor holds it to
+/// the most it evaluates.
+#[sqlx::test]
+async fn a_backtest_reads_only_its_owners_events(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let from: SystemTime = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
+    let to: SystemTime = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().into();
+    let paid_every = |hours: u64, owner: &str| -> Vec<Event> {
+        let mut at = from;
+        let mut events = Vec::new();
+        while at + Duration::from_secs(hours * 60 * 60) < to {
+            at += Duration::from_secs(hours * 60 * 60);
+            events.push(
+                Event::new(
+                    format!("{owner}-{at:?}"),
+                    "customer.paid.v1",
+                    json!({"id": 2}),
+                )
+                .time(at),
+            );
+        }
+        events
+    };
+    // acme: a payment a day, 29 in November; globex: one an hour, 719.
+    let ledger = Ledger(BTreeMap::from([
+        ("acme".to_owned(), paid_every(24, "acme")),
+        ("globex".to_owned(), paid_every(1, "globex")),
+    ]));
+    let clock = shop.clock.clone();
+    let engine = Engine::builder(
+        pool.clone(),
+        Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+    )
+    .clock(move || clock.now())
+    .history(ledger)
+    .most_moments(100)
+    .build();
+    let mut rules = BTreeMap::new();
+    for owner in ["acme", "globex"] {
+        let rule = engine.create(owner, "Paid", paid(), None).await.unwrap();
+        engine.activate(rule.id).await.unwrap();
+        rules.insert(owner, rule.id);
+    }
+
+    let acme = engine.backtest(rules["acme"], from, to).await.unwrap();
+    assert_eq!(acme.moments, 29, "acme's payments, and not globex's");
+    assert!(matches!(
+        engine.backtest(rules["globex"], from, to).await,
+        Err(Error::Period(_))
+    ));
 }
 
 // A rule's own calculated facts.
