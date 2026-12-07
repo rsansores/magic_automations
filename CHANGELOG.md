@@ -56,6 +56,14 @@ its owner's rules and events.
   backtest drops an event whose `owner` is not the rule's all the same.
   Upgrading: add `owner: &str` before `types`, and return only that
   owner's events, each with its owner.
+- **Breaking: magic_channels 0.3** (from 0.1). `Channels` answers
+  magic_channels' `Mailer`, `WhatsApp` and `Chat`, so an application moves
+  to magic_channels 0.3 with this release: two versions' traits are two
+  traits. 0.3 adds `SettingsCheck`, which the engine does not ask, and makes
+  a Meta answer with a 4xx that says Meta is down, overloaded or rate
+  limited `SendError::Failed` rather than `Refused`: a `Send` action
+  refused so is now a transient `Failure`, retried as any. Upgrading:
+  `magic_channels = "0.3"`.
 - **`magic_automations_vue`**: the type **`Format`**, generated from the
   crate's, and **`FORMATS`**, `formatsOf`, `formatTakes`, `formattedIn`
   and `pieceText`; a `Piece` of a text carries its `format`, and
