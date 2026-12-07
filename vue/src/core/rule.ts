@@ -280,6 +280,13 @@ export function pieces(text: string): Piece[] {
   }
 }
 
+/** A piece written back as text: a placeholder as `{{name}}`, or
+ * `{{name | format}}`. */
+export function pieceText(piece: Piece): string {
+  if ('text' in piece) return piece.text
+  return piece.format === undefined ? `{{${piece.name}}}` : `{{${piece.name} | ${piece.format}}}`
+}
+
 /** The `{{…}}` a text holds, in order, each once — a name, and the format
  * it is written as, if any — as the crate checks them. */
 export function formattedIn(text: string): { name: string; format?: string }[] {

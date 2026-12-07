@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::SystemTime;
 
 /// The values a text is filled with, by name.
 pub(crate) type Variables = BTreeMap<String, String>;
@@ -22,7 +23,7 @@ pub(crate) type Variables = BTreeMap<String, String>;
 /// ([`InvalidCode::FormatType`](super::InvalidCode::FormatType)); one
 /// that is none of these, as
 /// [`InvalidCode::UnknownFormat`](super::InvalidCode::UnknownFormat).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -190,40 +191,53 @@ impl Bindings {
         writer: &Writer<'_>,
     ) -> Result<Variables, Failure> {
         let mut variables = self.variables();
-        for text in texts {
-            for name in names(text) {
-                let (path, Some(format)) = split(&name) else {
-                    continue;
-                };
-                if variables.contains_key(&name) {
-                    continue;
-                }
-                let format = Format::named(format).ok_or_else(|| {
-                    Failure::permanent(format!("`{name}`: no format is named `{format}`"))
-                })?;
-                let Some(fact) = self.facts.get(path) else {
-                    continue;
-                };
-                let written = match self.value(path, fact, format)? {
-                    Value::Null => String::new(),
-                    value => {
-                        let utc_offset = match &value {
-                            Value::Timestamp(t) if !self.days.contains(path) => {
-                                utc_offset(writer.pool, writer.time_zone, *t).await?
-                            }
-                            _ => 0,
-                        };
-                        let formatting = Formatting {
-                            owner: writer.owner.to_owned(),
-                            format,
-                            value,
-                            utc_offset,
-                        };
-                        writer.formatter.format(&formatting).await?
-                    }
-                };
-                variables.insert(name, written);
+        // Each fact and format written once, and each moment's offset read
+        // once, however the texts write the placeholder.
+        let mut written: BTreeMap<(&str, Format), String> = BTreeMap::new();
+        let mut offsets: BTreeMap<SystemTime, i32> = BTreeMap::new();
+        let names: Vec<String> = texts.iter().flat_map(|text| names(text)).collect();
+        for name in &names {
+            let (path, Some(format)) = split(name) else {
+                continue;
+            };
+            if variables.contains_key(name) {
+                continue;
             }
+            let format = Format::named(format).ok_or_else(|| {
+                Failure::permanent(format!("`{name}`: no format is named `{format}`"))
+            })?;
+            let Some(fact) = self.facts.get(path) else {
+                continue;
+            };
+            if let Some(text) = written.get(&(path, format)) {
+                variables.insert(name.clone(), text.clone());
+                continue;
+            }
+            let text = match self.value(path, fact, format)? {
+                Value::Null => String::new(),
+                value => {
+                    let utc_offset = match &value {
+                        Value::Timestamp(t) if !self.days.contains(path) => match offsets.get(t) {
+                            Some(offset) => *offset,
+                            None => {
+                                let offset = utc_offset(writer.pool, writer.time_zone, *t).await?;
+                                offsets.insert(*t, offset);
+                                offset
+                            }
+                        },
+                        _ => 0,
+                    };
+                    let formatting = Formatting {
+                        owner: writer.owner.to_owned(),
+                        format,
+                        value,
+                        utc_offset,
+                    };
+                    writer.formatter.format(&formatting).await?
+                }
+            };
+            written.insert((path, format), text.clone());
+            variables.insert(name.clone(), text);
         }
         Ok(variables)
     }
@@ -293,11 +307,7 @@ pub(crate) fn is_context(name: &str) -> bool {
 /// the database knows the zone: a time zone that is none — the rule was
 /// checked — is UTC, as a rule's schedule reads it.
 /// An infinite moment has none.
-async fn utc_offset(
-    pool: &PgPool,
-    time_zone: &str,
-    moment: std::time::SystemTime,
-) -> Result<i32, Failure> {
+async fn utc_offset(pool: &PgPool, time_zone: &str, moment: SystemTime) -> Result<i32, Failure> {
     if crate::value::rfc3339(moment).ends_with("infinity") {
         return Ok(0);
     }

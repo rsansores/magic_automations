@@ -68,6 +68,7 @@ export {
   placeholdersAt,
   placeholdersIn,
   formattedIn,
+  pieceText,
   FORMATS,
   formatTakes,
   formatsOf,

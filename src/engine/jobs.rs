@@ -686,7 +686,11 @@ impl Engine {
             owner: &job.owner,
             time_zone: &definition.time_zone,
         };
-        let texts = template::texts(&job.action);
+        // A question to the AI is filled below, with the facts it is told.
+        let texts = match &job.action {
+            Action::Ask { .. } => Vec::new(),
+            action => template::texts(action),
+        };
         let texts: Vec<&str> = texts.iter().map(|(_, text)| text.as_str()).collect();
         let variables = job.bindings.variables_for(&texts, &writer).await?;
         let fill = |text: &str| template::fill(text, &variables).map_err(Failure::permanent);

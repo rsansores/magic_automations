@@ -14,7 +14,8 @@ application writes money.
   written as nothing.
 - **`Formatter`**, given by **`Builder::formatter`**: asked, as an action's
   texts and a question to the AI are filled, to write each formatted fact
-  for the rule's owner — a **`Formatting`**: the owner, the format, the
+  — once per fact and format of the texts filled together — for the
+  rule's owner — a **`Formatting`**: the owner, the format, the
   value and, for a timestamp, the offset of the rule's time zone at that
   moment (`utc_offset`, 0 for a date field, which is its own day whatever
   the zone). A transient `Failure` is retried as any action's. Unless the
@@ -33,15 +34,16 @@ application writes money.
   `Definition::shared_uses` finds it there.
 - The AI that drafts a rule (`Engine::describe`) is told the formats.
 - **`magic_automations_vue`**: the type **`Format`**, generated from the
-  crate's, and **`FORMATS`**, `formatsOf`, `formatTakes` and
-  `formattedIn`; a `Piece` of a text carries its `format`, and
+  crate's, and **`FORMATS`**, `formatsOf`, `formatTakes`, `formattedIn`
+  and `pieceText`; a `Piece` of a text carries its `format`, and
   `placeholdersIn` gives the names a text fills, a formatted one's without
   its format. The checks refuse a format as the crate does
   (`problem.unknown_format`, `problem.format_type`); a text's “Insert…”
   offers a number or a moment as it reads and as each of its formats
   (`text.as_read`, `format.<format>`, and the editor's `formatsByFact`); the
   sentence says a formatted fact as one (`sentence.format.<format>`:
-  `balance as money`), and a shared fact renamed keeps its format.
+  `balance as money`), and a shared fact or a rule's own fact renamed
+  keeps its format.
 
 ## 0.11.0 — 2026-12-04
 

@@ -440,10 +440,8 @@ const en: MessageTable = {
   'problem.field_name': '“{name}” is no field name, or one named twice.',
   'problem.placeholder': '{{{name}}} has no value here.',
   'problem.untold_fact': '{{{name}}} is not among the facts the AI is told: tick it, or take it out.',
-  'problem.unknown_format':
-    '“{format}” is no format: {name} is written as money, number, percent, date or datetime.',
-  'problem.format_type':
-    '{name} cannot be written as {format}: money, number and percent write a number, date and datetime a moment.',
+  'problem.unknown_format': '“{format}” is no format: write one of {formats}.',
+  'problem.format_type': '{name} cannot be written as {format}.',
   'problem.no_action': 'A rule does something: add an action.',
   'problem.too_deep': 'Actions nest {most} deep at most.',
   'problem.too_many': 'This holds {most} at most.',

@@ -524,6 +524,8 @@ fn neutral(formatting: &Formatting) -> String {
     match formatting.format {
         Format::Number => match value {
             Value::Int(i) => i.to_string(),
+            // `-0` is no number a person writes.
+            Value::Double(d) if *d == 0.0 => "0".to_owned(),
             Value::Double(d) => d.to_string(),
             other => other.key_text().unwrap_or_default(),
         },
@@ -652,6 +654,7 @@ mod tests {
         };
         assert_eq!(write(Format::Number, Value::Int(48320), 0), "48320");
         assert_eq!(write(Format::Number, Value::Double(0.5), 0), "0.5");
+        assert_eq!(write(Format::Number, Value::Double(-0.0), 0), "0");
         assert_eq!(write(Format::Money, Value::Double(48320.0), 0), "48320.00");
         assert_eq!(write(Format::Money, Value::Int(-7), 0), "-7.00");
         assert_eq!(write(Format::Money, Value::Double(1.005), 0), "1.00");

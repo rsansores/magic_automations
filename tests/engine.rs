@@ -4395,10 +4395,21 @@ impl Formatter for Bracketed {
 }
 
 /// Ann, three days overdue, signed up late on 1 December in Mexico City —
-/// the 2nd in UTC — and born on 1 May 1990; Bob with no birthday.
+/// the 2nd in UTC — born on 1 May 1990, with an order of 1234.5; Bob with
+/// no birthday and no order. What runs after a document and a follow-up
+/// writes to `later`.
 fn formatted() -> Definition {
+    let later = |title: &str, body: &str| Action::Notify {
+        audience: "later".into(),
+        title: title.into(),
+        body: body.into(),
+    };
     Definition::new("customers", Trigger::Manual)
         .time_zone("America/Mexico_City")
+        .fact(CalculatedFact::new(
+            "spent",
+            Aggregation::sum("orders_by_customer", "total").into(),
+        ))
         .ask(AiCondition::new(
             "Is {{overdue_days | number}} days late?",
             ["overdue_days"],
@@ -4411,11 +4422,43 @@ fn formatted() -> Definition {
                    {{birthday | date}} ({{birthday | datetime}}), {{overdue_days}} days"
                 .into(),
         })
-        .action(whatsapp("{{overdue_days | percent}}"))
+        .action(whatsapp(
+            "{{overdue_days | percent}} {{overdue_days|percent}}",
+        ))
         .action(Action::Execute {
             operation: "block_customer".into(),
             input: json!({"note": ["{{overdue_days | money}}"], "days": 3}),
         })
+        .action(Action::Document {
+            kind: "statement".into(),
+            then: vec![later(
+                "{{name}}: {{birthday | date}}, {{spent | money}}",
+                "{{document.name}}",
+            )],
+        })
+        .action(Action::FollowUp {
+            after: Interval::days(1),
+            recheck: Some("overdue_days > 0".into()),
+            then: vec![later(
+                "{{name}} again: {{birthday | date}}, {{created_at | date}}",
+                "-",
+            )],
+        })
+}
+
+/// The titles and bodies of the notices to `audience`, in order.
+fn notices_to(shop: &Shop, audience: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = shop
+        .notices
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|n| n.audience == audience)
+        .map(|n| (n.title.clone(), n.body.clone()))
+        .collect();
+    found.sort();
+    found
 }
 
 #[sqlx::test]
@@ -4423,7 +4466,9 @@ async fn a_placeholder_writes_its_fact_as_its_format_asks(pool: PgPool) {
     let shop = shop(pool.clone()).await;
     sqlx::raw_sql(
         "UPDATE customers SET overdue_days = 3, created_at = '2026-12-02T03:30:00Z';
-         UPDATE customers SET birthday = '1990-05-01' WHERE name = 'Ann';",
+         UPDATE customers SET birthday = '1990-05-01' WHERE name = 'Ann';
+         INSERT INTO orders (id, customer_id, total)
+             VALUES ('6f1d6a52-0000-4000-8000-000000000001', 1, 1234.5);",
     )
     .execute(&pool)
     .await
@@ -4439,21 +4484,19 @@ async fn a_placeholder_writes_its_fact_as_its_format_asks(pool: PgPool) {
         .await
         .unwrap();
     shop.work().await;
-    assert_eq!(shop.notices.sorted(), ["Ann owes 3.00", "Bob owes 3.00"]);
-    let mut bodies: Vec<String> = shop
-        .notices
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|n| n.body.clone())
-        .collect();
-    bodies.sort();
     assert_eq!(
-        bodies,
+        notices_to(&shop, "collections"),
         [
-            "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born  (), 3 days",
-            "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born 1990-05-01 (1990-05-01T00:00:00+00:00), 3 days",
+            (
+                "Ann owes 3.00".to_owned(),
+                "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born 1990-05-01 \
+                 (1990-05-01T00:00:00+00:00), 3 days"
+                    .to_owned()
+            ),
+            (
+                "Bob owes 3.00".to_owned(),
+                "since 2026-12-01T21:30:00-06:00, on 2026-12-01, born  (), 3 days".to_owned()
+            ),
         ],
         "a moment in the rule's time zone, a date its own day, a null nothing"
     );
@@ -4466,7 +4509,7 @@ async fn a_placeholder_writes_its_fact_as_its_format_asks(pool: PgPool) {
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(texts, ["300%", "300%"]);
+    assert_eq!(texts, ["300% 300%", "300% 300%"]);
     let inputs: Vec<serde_json::Value> = shop
         .writes
         .0
@@ -4485,9 +4528,36 @@ async fn a_placeholder_writes_its_fact_as_its_format_asks(pool: PgPool) {
         .map(|q| q.question.clone())
         .collect();
     assert_eq!(questions, ["Is 3 days late?"; 2]);
+    // After a document, the bindings it ran with: the birthday still a
+    // day, a calculated fact of the rule's own as money.
+    assert_eq!(
+        notices_to(&shop, "later"),
+        [
+            (
+                "Ann: 1990-05-01, 1234.50".to_owned(),
+                "Statement 1".to_owned()
+            ),
+            ("Bob: , 0.00".to_owned(), "Statement 2".to_owned()),
+        ]
+    );
+    // A follow-up reads the row again, and the birthday is a day still.
+    shop.clock.advance(Duration::from_secs(25 * 60 * 60));
+    shop.work().await;
+    let again: Vec<String> = notices_to(&shop, "later")
+        .into_iter()
+        .map(|(title, _)| title)
+        .filter(|t| t.contains("again"))
+        .collect();
+    assert_eq!(
+        again,
+        [
+            "Ann again: 1990-05-01, 2026-12-01",
+            "Bob again: , 2026-12-01"
+        ]
+    );
 
-    // The application's formatter, asked for its owner, each moment with
-    // its offset there and a date with none.
+    // The application's formatter, asked for the rule's owner, each moment
+    // with the offset of the rule's zone then, and a date field with none.
     let bracketed = Bracketed::default();
     let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
     let engine = Engine::builder(pool, facts)
@@ -4495,45 +4565,60 @@ async fn a_placeholder_writes_its_fact_as_its_format_asks(pool: PgPool) {
         .channels(shop.outbox.clone())
         .ai(shop.oracle.clone())
         .executor(shop.writes.clone())
+        .documents(Statements)
         .formatter(bracketed.clone())
         .build();
     shop.notices.0.lock().unwrap().clear();
+    shop.oracle.asked.lock().unwrap().clear();
     engine
         .run(rule.id, vec![vec![Value::Int(1)]], "r-2", None)
         .await
         .unwrap();
     while engine.work().await.unwrap() > 0 {}
-    let notice = shop.notices.0.lock().unwrap()[0].clone();
-    assert_eq!(notice.title, "Ann owes <3.00>");
     assert_eq!(
-        notice.body,
-        "since <2026-12-01T21:30:00-06:00>, on <2026-12-01>, born <1990-05-01> \
-         (<1990-05-01T00:00:00+00:00>), 3 days"
+        notices_to(&shop, "collections"),
+        [(
+            "Ann owes <3.00>".to_owned(),
+            "since <2026-12-01T21:30:00-06:00>, on <2026-12-01>, born <1990-05-01> \
+             (<1990-05-01T00:00:00+00:00>), 3 days"
+                .to_owned()
+        )]
+    );
+    assert_eq!(
+        notices_to(&shop, "later"),
+        [(
+            "Ann: <1990-05-01>, <1234.50>".to_owned(),
+            "Statement 1".to_owned()
+        )]
+    );
+    assert_eq!(
+        shop.oracle.asked.lock().unwrap()[0].question,
+        "Is <3> days late?"
     );
     let asked = bracketed.0.lock().unwrap().clone();
     assert!(asked.iter().all(|f| f.owner == "acme"));
-    let offsets = |format: Format| -> Vec<i32> {
-        asked
-            .iter()
-            .filter(|f| f.format == format)
-            .map(|f| f.utc_offset)
-            .collect()
-    };
+    let birthday: SystemTime = Utc.with_ymd_and_hms(1990, 5, 1, 0, 0, 0).unwrap().into();
+    for formatting in &asked {
+        let offset = match (&formatting.format, &formatting.value) {
+            (Format::Date | Format::DateTime, Value::Timestamp(t)) if *t == birthday => 0,
+            (Format::Date | Format::DateTime, _) => -21_600,
+            _ => 0,
+        };
+        assert_eq!(formatting.utc_offset, offset, "{formatting:?}");
+    }
+    // Once per placeholder of each text it fills: the question once, as
+    // the AI is asked it, however the texts write the same placeholder.
+    let count = |format: Format| asked.iter().filter(|f| f.format == format).count();
     assert_eq!(
-        offsets(Format::Money),
-        [0, 0],
-        "the title's and the input's"
+        (
+            count(Format::Number),
+            count(Format::Money),
+            count(Format::Percent),
+            count(Format::Date),
+            count(Format::DateTime)
+        ),
+        (1, 3, 1, 3, 2)
     );
-    assert_eq!(offsets(Format::Number), [0], "the question's");
-    assert_eq!(offsets(Format::Percent), [0]);
-    // The moment is the day and time it is in Mexico City; the birthday
-    // its own day.
-    let mut dates = offsets(Format::Date);
-    dates.sort();
-    assert_eq!(dates, [-21_600, 0]);
-    let mut moments = offsets(Format::DateTime);
-    moments.sort();
-    assert_eq!(moments, [-21_600, 0]);
 }
 
 #[sqlx::test]

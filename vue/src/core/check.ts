@@ -173,7 +173,8 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
    * what `name` fills a text with — a fact of its type, or what the AI or
    * an action said, which is text. */
   const formatted = (part: string, name: string, format: string, context: boolean) => {
-    if (!(FORMATS as readonly string[]).includes(format)) add(part, 'unknown_format', { name, format })
+    if (!(FORMATS as readonly string[]).includes(format))
+      add(part, 'unknown_format', { name, format, formats: FORMATS.join(', ') })
     else if (!subject && !context) return
     else if (
       !formatTakes(
