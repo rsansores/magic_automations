@@ -102,8 +102,9 @@
 //!   query runs on, and the database error ([`Error::Database`]).
 //! - [`serde_json`] 1: an event's body, a write's input and answer, and the
 //!   facts a log entry holds.
-//! - [`magic_channels`] 0.1: the channels an owner's messages go through
-//!   ([`engine::Channels`]).
+//! - [`magic_channels`] 0.3: the channels an owner's messages go through
+//!   ([`engine::Channels`]), and the statuses their providers post of them
+//!   ([`engine::Engine::record_delivery`]).
 //! - [`async_trait`] 0.1: the engine's traits are `#[async_trait]`, so they
 //!   are held as `dyn`; an application implements them with it too.
 //! - [`async_nats`](https://docs.rs/async-nats) 0.50, with `jetstream`: the

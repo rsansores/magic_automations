@@ -684,6 +684,7 @@ impl Engine {
                     subject: definition.subject.clone(),
                     key: row.key().to_vec(),
                     idempotency_key: format!("{}:{}:{subject}:{window}", rule.id, rule.version),
+                    reference: None,
                 };
                 match self
                     .decision(ask, &definition.time_zone, origin, firing, &bindings)

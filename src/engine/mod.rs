@@ -51,6 +51,7 @@
 mod backtest;
 pub(crate) mod check;
 mod definition;
+mod delivery;
 mod describe;
 mod hooks;
 pub(crate) mod interval;
@@ -76,6 +77,7 @@ pub use definition::{
     QuietHours, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay, TimeOfDayError, Trigger,
     Variable,
 };
+pub use delivery::Delivery;
 pub use describe::{
     Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation, Vocabulary,
 };

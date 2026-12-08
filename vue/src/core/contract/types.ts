@@ -831,7 +831,27 @@ action: string,
 /**
  * What became of it.
  */
-outcome: Outcome, } | { "kind": "finished", 
+outcome: Outcome, } | { "kind": "delivery", 
+/**
+ * The job.
+ */
+job: JobId, 
+/**
+ * The action's place in the rule.
+ */
+step: string, 
+/**
+ * How far it got.
+ */
+status: Delivery, 
+/**
+ * The provider's id of the message.
+ */
+message_id: string, 
+/**
+ * Why it failed, in the provider's words, when it did.
+ */
+reason?: string | null, } | { "kind": "finished", 
 /**
  * How many rows its condition was evaluated for.
  */
@@ -932,6 +952,18 @@ by: string, } | { "outcome": "rejected",
  * By whom.
  */
 by: string, } | { "outcome": "expired" } | { "outcome": "still_holds" } | { "outcome": "no_longer_holds" };
+
+/**
+ * How far the message a job sent has got, as its provider tells it
+ * (`Engine::record_delivery`). The statuses are in the order a message
+ * goes through them, and a job's never goes back: one recorded is replaced
+ * only by one after it — a read that arrives before the delivery keeps
+ * the message read. A failure comes after the provider took it and before
+ * it reached anyone: a message delivered or read that the provider then
+ * says failed stays delivered or read, and one that failed and is then
+ * delivered is delivered.
+ */
+export type Delivery = "sent" | "failed" | "delivered" | "read";
 
 /**
  * Why a job was cancelled.

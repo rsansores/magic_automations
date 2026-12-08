@@ -116,7 +116,7 @@ import { RuleEditor, RuleSentence, BacktestPanel, DescribeBox } from 'magic_auto
 | `RuleSentence`                                                                                             | the sentence a rule reads as, its when set apart                                                                                                                                                                                                                                                                                                          |
 | `RuleVersions`                                                                                             | a rule's versions, the latest first, each with the steps it changed and the shared facts renamed in it since (by `names`); emits `select`                                                                                                                                                                                                                 |
 | `BacktestPanel`                                                                                            | how often the rule would have fired, for which rows, and what each action would have done; runs it through `run`, or shows `backtest`                                                                                                                                                                                                                     |
-| `RunLog`                                                                                                   | one run: what set it off, each row's facts, condition, AI answer and cost, guard, firing and jobs, and how it ended                                                                                                                                                                                                                                       |
+| `RunLog`                                                                                                   | one run: what set it off, each row's facts, condition, AI answer and cost, guard, firing and jobs, how far each message got, and how it ended                                                                                                                                                                                                             |
 | `FactCatalogue`                                                                                            | each subject's facts, their kinds and types, and its relations; searched by `query`                                                                                                                                                                                                                                                                       |
 | `DescribeBox`                                                                                              | a box that asks the AI to write the steps: the person's words go to the host's `describe`, and the editor is filled with the draft, what it left missing marked beside each step; `v-model:text`                                                                                                                                                          |
 
@@ -287,6 +287,14 @@ it its own way. The keys are in `src/core/i18n.ts`. A job cancelled is said
 by its cause — `log.outcome.cancelled.new_version`, `.deactivated`,
 `.archived` — and its detail, when it has one, through
 `log.outcome.cancelled.detail` (`{cause} It had failed: {detail}`).
+How far a job's message got, as its provider told the host
+(`Engine::record_delivery`), is said beside the job by its status —
+`log.delivery.sent`, `.delivered`, `.read`, `.failed` — and a failure's
+reason through `log.delivery.failed.reason` (`Not delivered: {reason}`);
+`RunLog` says only the furthest, as the crate records it, so a read that
+came before the delivery is still read
+(`{ es: { 'log.delivery.delivered': 'Entregado', 'log.delivery.read': 'Leído' } }`).
+A message that did not get through marks its job `failed` (`jobStateOf`).
 
 The server's refusal of a save (`invalid`) is said by its code: a host
 that gives `refusal.<code>` — `refusal.time_zone`, `refusal.condition`,

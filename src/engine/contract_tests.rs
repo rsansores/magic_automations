@@ -323,6 +323,60 @@ fn log() -> Vec<LogEntry> {
                 outcome: Outcome::StillHolds,
             },
         ),
+        (
+            Some(1),
+            Entry::Action {
+                job: JobId(9),
+                step: "actions[0].then[0]".into(),
+                action: "send".into(),
+                outcome: Outcome::Done {
+                    result: None,
+                    cost: None,
+                },
+            },
+        ),
+        (
+            Some(1),
+            Entry::Delivery {
+                job: JobId(9),
+                step: "actions[0].then[0]".into(),
+                status: Delivery::Delivered,
+                message_id: "wamid.9".into(),
+                reason: None,
+            },
+        ),
+        (
+            Some(1),
+            Entry::Delivery {
+                job: JobId(9),
+                step: "actions[0].then[0]".into(),
+                status: Delivery::Read,
+                message_id: "wamid.9".into(),
+                reason: None,
+            },
+        ),
+        (
+            Some(1),
+            Entry::Action {
+                job: JobId(10),
+                step: "actions[0].then[1]".into(),
+                action: "send".into(),
+                outcome: Outcome::Done {
+                    result: None,
+                    cost: None,
+                },
+            },
+        ),
+        (
+            Some(1),
+            Entry::Delivery {
+                job: JobId(10),
+                step: "actions[0].then[1]".into(),
+                status: Delivery::Failed,
+                message_id: "wamid.10".into(),
+                reason: Some("131026: the number is not on WhatsApp".into()),
+            },
+        ),
     ];
     entries
         .into_iter()
@@ -1481,6 +1535,7 @@ fn the_packages_types_are_generated_from_these() {
         (Cause::docs(), Cause::decl(&cfg)),
         (Guard::docs(), Guard::decl(&cfg)),
         (Outcome::docs(), Outcome::decl(&cfg)),
+        (Delivery::docs(), Delivery::decl(&cfg)),
         (CancelCause::docs(), CancelCause::decl(&cfg)),
         (RunOutcome::docs(), RunOutcome::decl(&cfg)),
         (Cost::docs(), Cost::decl(&cfg)),

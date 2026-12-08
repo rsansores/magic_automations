@@ -6,8 +6,9 @@ use super::log::{self, key_of, plain, Place};
 use super::run::sends;
 use super::template::{self, Bindings};
 use super::{
-    time, Action, CancelCause, Channel, Content, Definition, Document, DocumentRequest, Engine,
-    Entry, Error, Execution, Failure, JobId, Notice, Origin, Outcome, Question, RuleId, RunId,
+    time, Action, CancelCause, Channel, Content, Definition, Delivery, Document, DocumentRequest,
+    Engine, Entry, Error, Execution, Failure, JobId, Notice, Origin, Outcome, Question, RuleId,
+    RunId,
 };
 use crate::value::clamped;
 use crate::value::rfc3339 as moment;
@@ -94,6 +95,9 @@ pub struct Job {
     pub run_at: SystemTime,
     /// Why it failed last, if it did.
     pub error: Option<String>,
+    /// How far the message it sent has got, as its provider told
+    /// ([`Engine::record_delivery`]); `None` until a status is recorded.
+    pub delivery: Option<Delivery>,
 }
 
 /// An approval that waits for an answer ([`Engine::waiting_approvals`]):
@@ -384,6 +388,7 @@ impl Claimed {
                 "{}:{}:{}:{}:{}",
                 self.rule, self.version, self.subject, self.window, self.step
             ),
+            reference: Some(self.id.reference()),
         }
     }
 
@@ -781,6 +786,7 @@ impl Engine {
                         Message::new(fill(to)?, body)
                     }
                 };
+                let message = message.reference(job.id.reference());
                 let channels = &self.0.channels;
                 match channel {
                     Channel::Email => channels.mailer(&job.owner).await?.send(&message).await?,
@@ -1227,66 +1233,82 @@ impl Engine {
         state: Option<JobState>,
         limit: u32,
     ) -> Result<Vec<Job>, Error> {
-        type Row = (
-            i64,
-            i32,
-            i64,
-            String,
-            String,
-            String,
-            Json<Action>,
-            String,
-            i32,
-            DateTime<Utc>,
-            Option<String>,
-        );
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, version, run, subject, window_key, step, action, state, attempts, run_at, \
-                    error \
-             FROM magic_automations.jobs \
-             WHERE rule_id = $1 AND ($2::text IS NULL OR state = $2) \
-             ORDER BY id DESC LIMIT $3",
-        )
+        let rows: Vec<JobRow> = sqlx::query_as(&format!(
+            "SELECT {JOB} FROM magic_automations.jobs j \
+             WHERE j.rule_id = $1 AND ($2::text IS NULL OR j.state = $2) \
+             ORDER BY j.id DESC LIMIT $3"
+        ))
         .bind(rule.0)
         .bind(state.map(JobState::as_str))
         .bind(i64::from(limit))
         .fetch_all(self.pool())
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                let (
-                    id,
-                    version,
-                    run,
-                    subject,
-                    window,
-                    step,
-                    action,
-                    state,
-                    attempts,
-                    run_at,
-                    error,
-                ) = row;
-                let state = JobState::of(&state).ok_or_else(|| {
-                    Error::Schema(format!("job {id} is in a state no build knows: `{state}`"))
-                })?;
-                Ok(Job {
-                    id: JobId(id),
-                    rule,
-                    version,
-                    run: RunId(run),
-                    key: key_of(&subject),
-                    window,
-                    step,
-                    action: action.0,
-                    state,
-                    attempts,
-                    run_at: run_at.into(),
-                    error,
-                })
-            })
-            .collect()
+        rows.into_iter().map(job_of).collect()
     }
+}
+
+/// The columns of a [`Job`] as [`job_of`] reads them, of `j`.
+pub(crate) const JOB: &str = "j.id, j.rule_id, j.version, j.run, j.subject, j.window_key, \
+     j.step, j.action, j.state, j.attempts, j.run_at, j.error, j.delivery";
+
+pub(crate) type JobRow = (
+    i64,
+    i64,
+    i32,
+    i64,
+    String,
+    String,
+    String,
+    Json<Action>,
+    String,
+    i32,
+    DateTime<Utc>,
+    Option<String>,
+    Option<String>,
+);
+
+/// A [`Job`] of its row.
+pub(crate) fn job_of(row: JobRow) -> Result<Job, Error> {
+    let (
+        id,
+        rule,
+        version,
+        run,
+        subject,
+        window,
+        step,
+        action,
+        state,
+        attempts,
+        run_at,
+        error,
+        delivery,
+    ) = row;
+    let state = JobState::of(&state).ok_or_else(|| {
+        Error::Schema(format!("job {id} is in a state no build knows: `{state}`"))
+    })?;
+    let delivery = delivery
+        .map(|d| {
+            Delivery::of(&d).ok_or_else(|| {
+                Error::Schema(format!("job {id} has a delivery no build knows: `{d}`"))
+            })
+        })
+        .transpose()?;
+    Ok(Job {
+        id: JobId(id),
+        rule: RuleId(rule),
+        version,
+        run: RunId(run),
+        key: key_of(&subject),
+        window,
+        step,
+        action: action.0,
+        state,
+        attempts,
+        run_at: run_at.into(),
+        error,
+        delivery,
+    })
 }
 
 /// Logs what became of a job named by its row.

@@ -334,6 +334,9 @@ describe('the views', () => {
     expect(words).toContain('Held back: it fired for this row lately')
     expect(words).toContain('Failed, attempt 1: 503.')
     expect(words).toContain('It still holds.')
+    expect(words).toContain('Read.')
+    expect(words).toContain('Not delivered: 131026: the number is not on WhatsApp')
+    expect(words).not.toContain('Delivered.')
     expect(words).toContain('Finished.')
     const ai = text(await render(RunLog, { entries: aiLog }))
     expect(ai).toContain('The AI answered yes, 93% sure (at least 80%).')
@@ -355,6 +358,15 @@ describe('the views', () => {
       }),
     )
     expect(es).toContain('Cancelado: regla archivada (503)')
+    const delivered = text(
+      await render(RunLog, {
+        entries: log.filter((e) => !(e.entry.kind === 'delivery' && e.entry.status === 'read')),
+        locale: 'es',
+        messages: { es: { 'log.delivery.delivered': 'Entregado', 'log.delivery.read': 'Leído' } },
+      }),
+    )
+    expect(delivered).toContain('Entregado')
+    expect(delivered).not.toContain('Leído')
     expect(text(await render(RunLog, { entries: [] }))).toContain('Nothing logged.')
   })
 
