@@ -296,7 +296,8 @@ export default {
       },
       "name": "spent_30d",
       "rules": 2,
-      "subject": "customers"
+      "subject": "customers",
+      "switched_off": 1
     },
     {
       "formula": {

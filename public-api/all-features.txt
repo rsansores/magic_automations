@@ -1892,10 +1892,12 @@ pub magic_automations::engine::SharedFact::formula: magic_automations::Formula
 pub magic_automations::engine::SharedFact::name: alloc::string::String
 pub magic_automations::engine::SharedFact::rules: core::option::Option<u32>
 pub magic_automations::engine::SharedFact::subject: alloc::string::String
+pub magic_automations::engine::SharedFact::switched_off: core::option::Option<u32>
 impl magic_automations::engine::SharedFact
 pub fn magic_automations::engine::SharedFact::description(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::engine::SharedFact::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, magic_automations::Formula) -> Self
 pub fn magic_automations::engine::SharedFact::rules(self, u32) -> Self
+pub fn magic_automations::engine::SharedFact::switched_off(self, u32) -> Self
 impl core::clone::Clone for magic_automations::engine::SharedFact
 pub fn magic_automations::engine::SharedFact::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::SharedFact

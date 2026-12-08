@@ -160,7 +160,15 @@ description?: string | null,
  * them ([`Definition::shared_uses`]): what an editor says before it is
  * changed. The engine reads nothing of it.
  */
-rules?: number | null, };
+rules?: number | null, 
+/**
+ * How many of those rules a change to it switches off, as the
+ * application decides — one that holds its rules to a test before
+ * they run again, say: what an editor says beside [`SharedFact::rules`]
+ * before it is changed. The engine reads nothing of it, and switches
+ * nothing off.
+ */
+switched_off?: number | null, };
 
 /**
  * What an editor saves: a rule, and the shared facts it creates or

@@ -586,7 +586,8 @@ fn shared() -> Vec<SharedFact> {
     vec![
         SharedFact::new("customers", "spent_30d", spent_30d())
             .description("What the customer spent in the last 30 days.")
-            .rules(2),
+            .rules(2)
+            .switched_off(1),
         SharedFact::new(
             "districts",
             "customers_count",

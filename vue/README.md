@@ -161,7 +161,24 @@ counted by the host) asks first — the change applies to every one of them,
 or, for a fact of the rule's subject, a copy is kept for this rule alone,
 which its conditions then name (`calculated.shared_warning`: `{n}` other
 rules, `{count}` with this one); editing one no other rule uses asks
-nothing. A change is sent in `saving.update`, the name kept: a shared fact
+nothing. A host that switches rules off when a fact they name changes —
+until they are tested again, say — says how many per shared fact
+(`SharedFact.switched_off`, of the `rules` that name it): the warning then
+has `{off}`, and `{switched}`, that number said by
+`calculated.switched_off` (`; 2 of them are switched off until tested`).
+Unsaid, `{switched}` is empty and the warning reads as it did. A host's
+own words name `{off}` where they need it:
+
+````ts
+const messages = {
+  es: {
+    'calculated.shared_warning': {
+      other:
+        'Este hecho lo usan {count} reglas y el cambio aplica a todas; {off} se desactivan hasta probarlas. ¿Deseas continuar, o guardarlo como copia solo para esta regla?',
+    },
+  },
+}
+``` A change is sent in `saving.update`, the name kept: a shared fact
 is renamed where the host keeps it (`Engine::rename_shared_in` renames it
 in each rule's versions, which keep their numbers; `RuleVersions` says
 what was renamed in each). The host's API never asks: the screen does.
@@ -169,7 +186,8 @@ what was renamed in each). The host's API never asks: the screen does.
 How the host keeps them:
 
 1. Answer its owner's shared facts in the catalogue, each with how many
-   rules name it (`Definition::shared_uses` over the owner's rules).
+   rules name it (`Definition::shared_uses` over the owner's rules), and,
+   if a change switches some off, how many (`switched_off`).
 2. On save, in one transaction: hold the owner (`Engine::lock_owner`),
    read its shared facts and the facts it declares
    (`Engine::owner_facts`), call `Engine::check_saving`, store
@@ -258,7 +276,7 @@ calculated fact aggregates (`list`) — its own way through `names`:
   :messages="{ es: { 'step.when': 'Cuándo', 'step.only_if': 'Solo si', 'op.in': 'es uno de' } }"
   :names="{ subject: (name) => labels[name], fact: (subject, path) => labels[`${subject}.${path}`] ?? path }"
 />
-```
+````
 
 When the app uses vue-i18n, the views follow its locale with no wiring. A
 sentence that names a thing is a whole message (`sentence.action.notify`:

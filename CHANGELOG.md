@@ -62,6 +62,19 @@ and a row's own columns in a calculated fact's formula.
   **`AutomationVersion`** has `renamed`, of **`AutomationRenamed`**; and
   **`AutomationWaitingApproval`**, for an application that answers the
   approvals that wait.
+- **`SharedFact::switched_off`** (`switched_off`, and the builder
+  `SharedFact::switched_off`): how many of the rules that name a shared
+  fact a change to it switches off, as the application decides, for an
+  editor to say before it is changed. The engine reads nothing of it, as of
+  `rules`; the `utoipa` schema has it.
+- **`magic_automations_vue`**: the warning before a shared fact other
+  rules use is changed (`calculated.shared_warning`,
+  `calculated.shared_warning_all`) is given `{off}`, the host's
+  `SharedFact.switched_off`, and `{switched}`, that number said by the new
+  **`calculated.switched_off`** (`; 2 of them are switched off until
+  tested`), when the host says it; unsaid, `{switched}` is empty and the
+  warning reads as before. A host whose own words override the warning
+  names `{off}` where it needs it.
 - **`magic_automations_vue`**: the types `Renamed` and `WaitingApproval`,
   and `Version.renamed` (required); `Formula` has `{ field }`.
   `RuleVersions` says what was renamed in each version

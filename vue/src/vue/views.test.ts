@@ -205,9 +205,46 @@ describe('the rule editor', () => {
     )!
     editor.editShared('spent_30d')
     const asked = text(await render(CalculatedFacts, { editor }))
+    // The host says how many of the rules the change switches off.
     expect(asked).toContain(
+      'This fact is used by 1 other rule, and the change applies to it too; 1 of them is switched off until tested. Continue, or save it as a copy for this rule only?',
+    )
+    // Unsaid, the warning says nothing of it; a host's own words take `{off}`.
+    const unsaid = {
+      ...withShared,
+      shared: withShared.shared!.map((s) => ({ ...s, switched_off: undefined })),
+    }
+    const plain = scope.run(() =>
+      useRuleEditor({ definition: { ...definition, subject: 'customers' }, catalogue: unsaid }),
+    )!
+    expect(plain.warningOf('spent_30d')).toEqual({ n: 1, count: 2, switched: '' })
+    expect(editor.warningOf('spent_30d')).toEqual({
+      n: 1,
+      count: 2,
+      off: 1,
+      switched: '; 1 of them is switched off until tested',
+    })
+    plain.editShared('spent_30d')
+    expect(text(await render(CalculatedFacts, { editor: plain }))).toContain(
       'This fact is used by 1 other rule, and the change applies to it too. Continue, or save it as a copy for this rule only?',
     )
+    const said = scope.run(() =>
+      useRuleEditor({
+        definition: { ...definition, subject: 'customers' },
+        catalogue: withShared,
+        locale: 'es',
+        messages: {
+          es: {
+            'calculated.shared_warning': { other: 'Lo usan {count}; {off} se desactivan hasta probarlas.' },
+          },
+        },
+      }),
+    )!
+    said.editShared('spent_30d')
+    expect(text(await render(CalculatedFacts, { editor: said }))).toContain(
+      'Lo usan 2; 1 se desactivan hasta probarlas.',
+    )
+    plain.editShared('spent_30d')
     expect(asked).toContain('Change it everywhere')
     expect(asked).toContain('Save a copy for this rule only')
     editor.answerChange('all')

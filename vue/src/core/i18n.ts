@@ -110,15 +110,23 @@ const en: MessageTable = {
   'calculated.shared_title': 'Shared facts this rule uses',
   'calculated.edit': 'Edit',
   // Before a shared fact other rules use is changed: {n} is how many other
-  // rules use it, {count} how many do, this one included.
+  // rules use it, {count} how many do, this one included; {off}, when the
+  // host says it (`SharedFact.switched_off`), how many of them the change
+  // switches off, and {switched} that number said
+  // (`calculated.switched_off`), or nothing when the host does not say it.
   'calculated.shared_warning': {
-    one: 'This fact is used by {n} other rule, and the change applies to it too. Continue, or save it as a copy for this rule only?',
+    one: 'This fact is used by {n} other rule, and the change applies to it too{switched}. Continue, or save it as a copy for this rule only?',
     other:
-      'This fact is used by {n} other rules, and the change applies to all of them. Continue, or save it as a copy for this rule only?',
+      'This fact is used by {n} other rules, and the change applies to all of them{switched}. Continue, or save it as a copy for this rule only?',
   },
   'calculated.shared_warning_all': {
-    one: 'This fact is used by {n} other rule, and the change applies to it too. Continue?',
-    other: 'This fact is used by {n} other rules, and the change applies to all of them. Continue?',
+    one: 'This fact is used by {n} other rule, and the change applies to it too{switched}. Continue?',
+    other: 'This fact is used by {n} other rules, and the change applies to all of them{switched}. Continue?',
+  },
+  // {n} is how many of the rules a change switches off.
+  'calculated.switched_off': {
+    one: '; {n} of them is switched off until tested',
+    other: '; {n} of them are switched off until tested',
   },
   'calculated.change_all': 'Change it everywhere',
   'calculated.copy': 'Save a copy for this rule only',

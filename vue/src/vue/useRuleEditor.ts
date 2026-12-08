@@ -467,6 +467,17 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const fact = catalogueShared.value.find((s) => s.name === name)
     return Math.max(0, (fact?.rules ?? 0) - (savedNamed.value.includes(name) ? 1 : 0))
   }
+  /** What the warning before the shared fact `name` is changed says: how
+   * many other rules use it (`n`), how many do with this one (`count`),
+   * and, when the host says it, how many of them the change switches off
+   * (`off`, and `switched` it said; nothing when the host does not). */
+  const warningOf = (name: string): Record<string, string | number> => {
+    const n = others(name)
+    const off = catalogueShared.value.find((s) => s.name === name)?.switched_off
+    return off == null
+      ? { n, count: n + 1, switched: '' }
+      : { n, count: n + 1, off, switched: t('calculated.switched_off', { n: off }) }
+  }
   /** Whether a shared fact can be copied for this rule alone: it is a fact
    * of the rule's subject, as the rule's own facts are. */
   const canCopy = (name: string) =>
@@ -1030,6 +1041,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     setShared,
     sharedNamed,
     others,
+    warningOf,
     canCopy,
     changeShared,
     listsAt,

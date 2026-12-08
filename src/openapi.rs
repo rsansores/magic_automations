@@ -1287,6 +1287,19 @@ fn shared_fact() -> RefOr<Schema> {
                  changed. Saving ignores it.",
             )),
     )
+    .property(
+        "switched_off",
+        ObjectBuilder::new()
+            .schema_type(nullable(Type::Integer))
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+            .minimum(Some(0))
+            .maximum(Some(u32::MAX))
+            .description(Some(
+                "How many of the rules that name it a change to it switches off, as the \
+                 application decides, for an editor to say before it is changed. Saving \
+                 ignores it.",
+            )),
+    )
     .into()
 }
 

@@ -577,14 +577,14 @@ fn a_saving() -> Value {
             "subject": "customers", "name": name,
             "formula": {"aggregate": {"function": "last", "list": "orders_by_customer",
                 "field": "total", "time": "placed_at"}},
-            "description": "The latest order's total", "rules": 0
+            "description": "The latest order's total", "rules": 0, "switched_off": 0
         })
     };
     json!({
         "definition": every_part(),
         "create": [fact("latest")],
         "update": [fact("spent"), {"subject": "customers", "name": "n",
-            "formula": {"number": 1}, "description": null, "rules": null}]
+            "formula": {"number": 1}, "description": null, "rules": null, "switched_off": null}]
     })
 }
 

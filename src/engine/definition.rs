@@ -259,6 +259,13 @@ pub struct SharedFact {
     /// changed. The engine reads nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<u32>,
+    /// How many of those rules a change to it switches off, as the
+    /// application decides — one that holds its rules to a test before
+    /// they run again, say: what an editor says beside [`SharedFact::rules`]
+    /// before it is changed. The engine reads nothing of it, and switches
+    /// nothing off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_off: Option<u32>,
 }
 
 impl SharedFact {
@@ -270,6 +277,7 @@ impl SharedFact {
             formula,
             description: None,
             rules: None,
+            switched_off: None,
         }
     }
 
@@ -284,6 +292,13 @@ impl SharedFact {
     #[must_use]
     pub fn rules(mut self, rules: u32) -> Self {
         self.rules = Some(rules);
+        self
+    }
+
+    /// With `rules` of the rules that name it switched off by a change.
+    #[must_use]
+    pub fn switched_off(mut self, rules: u32) -> Self {
+        self.switched_off = Some(rules);
         self
     }
 }
