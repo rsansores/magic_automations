@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.15.0 — unreleased
+## 0.15.0 — 2026-12-08
 
 The application decides the thresholds an AI condition may fire on, and
 the editor's "Ask the AI" picks the facts it tells and the fields a yes
