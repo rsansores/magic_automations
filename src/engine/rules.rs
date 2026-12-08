@@ -4,7 +4,7 @@
 use super::check::{self, LONGEST_NAME};
 use super::jobs::{self, Cancel};
 use super::template::Bindings;
-use super::uses::rename_job;
+use super::uses::rename_jobs;
 use super::{
     time, Action, CancelCause, Definition, Engine, Error, Invalid, InvalidCode, OwnerFact, Renamed,
     Rule, RuleId, RuleStatus, SharedFact, Trigger, Version,
@@ -31,7 +31,7 @@ type RuleRow = (
 );
 
 const RULE: &str = "SELECT r.id, r.owner, r.name, r.version, r.active, r.halted, r.created_at, \
-     v.definition, r.archived_at, r.archived_by, jsonb_array_length(v.renamed) \
+     v.definition, r.archived_at, r.archived_by, r.renames \
      FROM magic_automations.rules r \
      JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version";
 
@@ -448,12 +448,16 @@ impl Engine {
         };
         let rules = locked(&mut *conn, "r.owner = $1", owner).await?;
         let mut versions: BTreeMap<i64, Vec<(i32, Definition)>> = BTreeMap::new();
+        // Only the versions whose text says the old name somewhere: the
+        // others name nothing of it.
         let rows: Vec<(i64, i32, Json<Definition>)> = sqlx::query_as(
             "SELECT v.rule_id, v.version, v.definition FROM magic_automations.versions v \
              JOIN magic_automations.rules r ON r.id = v.rule_id \
-             WHERE r.owner = $1 ORDER BY v.rule_id, v.version",
+             WHERE r.owner = $1 AND strpos(v.definition::text, $2) > 0 \
+             ORDER BY v.rule_id, v.version",
         )
         .bind(owner)
+        .bind(from)
         .fetch_all(&mut *conn)
         .await?;
         for (rule, version, Json(definition)) in rows {
@@ -526,6 +530,13 @@ impl Engine {
             .await?;
         let mut renamed: Vec<RuleId> = changed.iter().map(|(rule, ..)| *rule).collect();
         renamed.dedup();
+        // On the rule's row, which a firing holds: one that waited for
+        // this rename reads it once it commits.
+        let ids: Vec<i64> = renamed.iter().map(|r| r.0).collect();
+        sqlx::query("UPDATE magic_automations.rules SET renames = renames + 1 WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *conn)
+            .await?;
         Ok(renamed)
     }
 
@@ -558,18 +569,20 @@ impl Engine {
         .bind(&numbers)
         .fetch_all(&mut *conn)
         .await?;
+        /// A job's id, action and what it was filled with.
+        type Job = (i64, Action, Bindings);
+        let mut of: BTreeMap<(i64, i32), Vec<Job>> = BTreeMap::new();
         for (id, rule, version, Json(action), Json(bindings)) in jobs {
-            let Some((_, _, definition, _)) = changed
-                .iter()
-                .find(|(r, v, ..)| r.0 == rule && *v == version)
-            else {
-                continue;
-            };
-            let Some((action, bindings)) =
-                rename_job(definition, facts, shared, names, &action, &bindings)
-            else {
-                continue;
-            };
+            of.entry((rule, version))
+                .or_default()
+                .push((id, action, bindings));
+        }
+        // Each version's facts made once, for all of its jobs.
+        let renamed = changed.iter().flat_map(|(rule, version, definition, _)| {
+            let jobs = of.remove(&(rule.0, *version)).unwrap_or_default();
+            rename_jobs(definition, facts, shared, names, jobs)
+        });
+        for (id, action, bindings) in renamed.collect::<Vec<_>>() {
             sqlx::query(
                 "UPDATE magic_automations.jobs SET action = $2, variables = $3 WHERE id = $1",
             )

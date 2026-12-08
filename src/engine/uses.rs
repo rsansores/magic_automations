@@ -130,24 +130,27 @@ pub(crate) fn rewrite(
     serde_json::from_value(json).expect("a rule rewritten reads")
 }
 
-/// A job of a version whose definition is `definition` — its action and
-/// the facts it is filled with — with every path that names the shared
-/// fact `from`, one of `shared`, naming it `to`, as
+/// The jobs of a version whose definition is `definition` — each its id,
+/// its action and the facts it is filled with — with every path that names
+/// the shared fact `from`, one of `shared`, naming it `to`, as
 /// [`Definition::rename_shared`] renames the version: what a rename of a
 /// shared fact does to the jobs of a rule that have not run, so that what
-/// they say and what they were filled with name it alike. None when
-/// nothing of the job names it.
-pub(crate) fn rename_job(
+/// they say and what they were filled with name it alike. Only those of
+/// them it renamed, in order.
+pub(crate) fn rename_jobs<J>(
     definition: &Definition,
     facts: &Facts,
     shared: &[SharedFact],
     (from, to): (&str, &str),
-    action: &Action,
-    bindings: &Bindings,
-) -> Option<(Action, Bindings)> {
-    let fact = shared.iter().find(|s| s.name == from)?;
+    jobs: impl IntoIterator<Item = (J, Action, Bindings)>,
+) -> Vec<(J, Action, Bindings)> {
+    let Some(fact) = shared.iter().find(|s| s.name == from) else {
+        return Vec::new();
+    };
     let context = check::context(definition, facts, shared);
-    let root = context.catalog().subject(&definition.subject)?;
+    let Some(root) = context.catalog().subject(&definition.subject) else {
+        return Vec::new();
+    };
     let mut rewriter = Rewriter {
         context: &context,
         root,
@@ -156,21 +159,28 @@ pub(crate) fn rename_job(
                 .then(|| to.to_owned())
         },
     };
-    let mut json = serde_json::to_value(action).expect("an action serializes");
-    rewriter.walk(&mut json);
-    let action_renamed: Action = serde_json::from_value(json).expect("an action rewritten reads");
-    let mut renamed = bindings.clone();
-    let mut key = |path: &String| match rewriter.renamed(path) {
-        Some(name) => with_last(path, &name),
-        None => path.clone(),
-    };
-    renamed.facts = bindings
-        .facts
-        .iter()
-        .map(|(path, value)| (key(path), value.clone()))
-        .collect();
-    renamed.days = bindings.days.iter().map(&mut key).collect();
-    (action_renamed != *action || renamed != *bindings).then_some((action_renamed, renamed))
+    let mut found = Vec::new();
+    for (id, action, bindings) in jobs {
+        let mut json = serde_json::to_value(&action).expect("an action serializes");
+        rewriter.walk(&mut json);
+        let renamed_action: Action =
+            serde_json::from_value(json).expect("an action rewritten reads");
+        let mut renamed = bindings.clone();
+        let mut key = |path: &String| match rewriter.renamed(path) {
+            Some(name) => with_last(path, &name),
+            None => path.clone(),
+        };
+        renamed.facts = bindings
+            .facts
+            .iter()
+            .map(|(path, value)| (key(path), value.clone()))
+            .collect();
+        renamed.days = bindings.days.iter().map(&mut key).collect();
+        if renamed_action != action || renamed != bindings {
+            found.push((id, renamed_action, renamed));
+        }
+    }
+    found
 }
 
 /// `path` with its last segment `name`.
@@ -401,41 +411,40 @@ mod tests {
             .context
             .insert("ai.answer".into(), "customer.spent".into());
         let names = ("spent", "spent_ever");
-        let (action, renamed) =
-            rename_job(&rule, &facts, &shared, names, &rule.actions[0], &bindings).unwrap();
-        let expected = everywhere("orders", "customer.spent_ever");
-        assert_eq!(action, expected.actions[0]);
+        let hello = notify("{{customer.name}}");
+        let jobs = || {
+            vec![
+                (1, rule.actions[0].clone(), bindings.clone()),
+                (2, hello.clone(), Bindings::default()),
+            ]
+        };
+        // Only the job that names it, renamed.
+        let renamed = rename_jobs(&rule, &facts, &shared, names, jobs());
+        assert_eq!(renamed.len(), 1);
+        let (id, action, filled) = &renamed[0];
+        assert_eq!(*id, 1);
         assert_eq!(
-            renamed.facts.keys().collect::<Vec<_>>(),
+            *action,
+            everywhere("orders", "customer.spent_ever").actions[0]
+        );
+        assert_eq!(
+            filled.facts.keys().collect::<Vec<_>>(),
             ["customer.paid", "customer.spent_ever"]
         );
+        assert_eq!(filled.facts["customer.spent_ever"], serde_json::json!(12.5));
         assert_eq!(
-            renamed.facts["customer.spent_ever"],
-            serde_json::json!(12.5)
-        );
-        assert_eq!(
-            renamed.days.iter().collect::<Vec<_>>(),
+            filled.days.iter().collect::<Vec<_>>(),
             ["customer.spent_ever"]
         );
-        assert_eq!(renamed.context, bindings.context);
-        // A job that names it nowhere is left as it is.
-        let (other, hello) = (Bindings::default(), notify("{{customer.name}}"));
-        assert!(rename_job(&rule, &facts, &shared, names, &hello, &other).is_none());
-        assert!(rename_job(
-            &rule,
-            &facts,
-            &shared,
-            ("nothing", "x"),
-            &rule.actions[0],
-            &bindings
-        )
-        .is_none());
+        assert_eq!(filled.context, bindings.context);
+        assert!(rename_jobs(&rule, &facts, &shared, ("nothing", "x"), jobs()).is_empty());
         // A fact of the version's own of that name is its own.
         let own = everywhere("customers", "spent").fact(CalculatedFact::new(
             "spent",
             Aggregation::count("orders_by_customer").into(),
         ));
-        assert!(rename_job(&own, &facts, &shared, names, &own.actions[0], &bindings).is_none());
+        let mine = vec![(1, own.actions[0].clone(), bindings.clone())];
+        assert!(rename_jobs(&own, &facts, &shared, names, mine).is_empty());
     }
 
     #[test]

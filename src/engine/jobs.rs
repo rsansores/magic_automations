@@ -1045,7 +1045,10 @@ impl Engine {
     /// made, `limit` of them at most: after `after`, the last of the page
     /// before, when it is given. Each says its rule, its version and its
     /// row, and what its notice said, its texts filled as they were for it
-    /// ([`Notice`]).
+    /// ([`Notice`]). Each is filled, with the application's
+    /// [`Formatter`](super::Formatter) where a text formats a fact, as it is
+    /// read: `limit` is a page a person reads — tens, a hundred — and the
+    /// next is read `after` its last.
     ///
     /// # Errors
     ///

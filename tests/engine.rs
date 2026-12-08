@@ -3315,13 +3315,11 @@ async fn a_run_under_way_as_a_shared_fact_is_renamed_fires_nothing_more(pool: Pg
         .ask(AiCondition::new("Thank {{name}}?", ["name"], 0.5))
         .action(notify("{{name}} spent {{spent_7d}}"));
     let rule = active(&shop, "Thanks", definition).await;
-    // As the AI is asked, the rule's version has a shared fact renamed in it.
+    // As the AI is asked, a shared fact it names is renamed in it.
     *shop.oracle.meanwhile.lock().unwrap() = Some((
         shop.pool.clone(),
         format!(
-            "UPDATE magic_automations.versions SET renamed = renamed || \
-             '[{{\"subject\": \"customers\", \"from\": \"spent_7d\", \"to\": \"spent_week\", \
-             \"by\": null, \"at\": \"2026-12-02T12:00:00Z\"}}]' WHERE rule_id = {}",
+            "UPDATE magic_automations.rules SET renames = renames + 1 WHERE id = {}",
             rule.id
         ),
     ));
@@ -3342,6 +3340,47 @@ async fn a_run_under_way_as_a_shared_fact_is_renamed_fires_nothing_more(pool: Pg
         outcome(&shop.engine.log(run).await.unwrap()),
         (1, 1, RunOutcome::Completed)
     );
+}
+
+/// A run that fires while a rename of a shared fact its rule names is
+/// open waits for it, and once it commits fires nothing of what it read.
+#[sqlx::test]
+async fn a_run_that_fires_as_a_rename_commits_fires_nothing(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    anns_orders(&shop).await;
+    shop.shared.keep("acme", vec![spent_7d()]);
+    let definition = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(notify("{{name}} spent {{spent_7d}}"));
+    let rule = active(&shop, "Thanks", definition).await;
+    let mut renaming = pool.begin().await.unwrap();
+    let renamed = shop
+        .engine
+        .rename_shared_in(
+            &mut renaming,
+            "acme",
+            &[spent_7d()],
+            "spent_7d",
+            "spent_week",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed, [rule.id]);
+    let engine = shop.engine.clone();
+    let running = tokio::spawn(async move {
+        engine
+            .run(rule.id, vec![vec![Value::Int(1)]], "r", None)
+            .await
+            .unwrap()
+    });
+    waiting(&pool).await;
+    assert!(!running.is_finished(), "the firing waits for the rename");
+    renaming.commit().await.unwrap();
+    let run = running.await.unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (1, 0, RunOutcome::Superseded));
+    assert!(shop.notices.titles().is_empty());
 }
 
 #[sqlx::test]

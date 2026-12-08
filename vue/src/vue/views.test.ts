@@ -382,5 +382,12 @@ describe('the views', () => {
     expect(words).toContain('Changed: Limits')
     expect(words).toContain('The first version.')
     expect(words).toContain('Since renamed: spent_7d is spent_week.')
+    const named = text(
+      await render(RuleVersions, {
+        versions,
+        names: { fact: (subject: string, path: string) => `${subject}: ${path.replace('_', ' ')}` },
+      }),
+    )
+    expect(named).toContain('Since renamed: customers: spent 7d is customers: spent week.')
   })
 })

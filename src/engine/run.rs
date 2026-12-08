@@ -875,12 +875,10 @@ impl Engine {
         let now = self.now();
         type State = (bool, bool, i32, bool, Option<i64>, bool, i32);
         let state: Option<State> = sqlx::query_as(
-            "SELECT r.active, r.halted, r.version, \
-                    (SELECT halted FROM magic_automations.engine WHERE id = 1), r.sweep_run, \
-                    r.archived_at IS NOT NULL, jsonb_array_length(v.renamed) \
-             FROM magic_automations.rules r \
-             JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version \
-             WHERE r.id = $1 FOR SHARE OF r",
+            "SELECT active, halted, version, \
+                    (SELECT halted FROM magic_automations.engine WHERE id = 1), sweep_run, \
+                    archived_at IS NOT NULL, renames \
+             FROM magic_automations.rules WHERE id = $1 FOR SHARE",
         )
         .bind(firing.rule.0)
         .fetch_optional(&mut *tx)

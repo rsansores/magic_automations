@@ -27,7 +27,9 @@ and a row's own columns in a calculated fact's formula.
   saved, in order; `by` is the `by` given to `rename_shared_in`.
 - **Breaking: the schema's version 3** (`sql/postgres/3.sql`):
   `magic_automations.versions` gains `renamed`, a `jsonb` list, `'[]'` by
-  default — no table is rewritten. `engine::install` brings a database
+  default, and `magic_automations.rules` gains `renames`, an `int`, `0` by
+  default, which a firing holds to tell a rename that came after its run
+  read the rule — no table is rewritten. `engine::install` brings a database
   there; an application with migrations of its own runs
   `engine::migration(3)`. A build of 0.13 refuses a database at version 2.
 - **`Engine::approve_in(conn, job, by)`** and **`Engine::reject_in(conn,
@@ -78,7 +80,8 @@ and a row's own columns in a calculated fact's formula.
 - **`magic_automations_vue`**: the types `Renamed` and `WaitingApproval`,
   and `Version.renamed` (required); `Formula` has `{ field }`.
   `RuleVersions` says what was renamed in each version
-  (`versions.renamed`), and `log.finished.superseded` says a rename too.
+  (`versions.renamed`, the facts by the host's `names`, which it now
+  takes), and `log.finished.superseded` says a rename too.
   The fact builder offers a term that is a field of the rule's own row
   (`calculated.term.field`, `calculated.column`): any of its columns, and
   a number where the term is a side of arithmetic (**`columnsOf`**,

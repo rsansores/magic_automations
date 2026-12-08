@@ -173,8 +173,8 @@ pub struct Rule {
     pub archived_at: Option<SystemTime>,
     /// Who archived it, if the application said.
     pub archived_by: Option<String>,
-    /// How many shared facts were renamed in its current version: a run
-    /// that read the definition before one fires nothing more.
+    /// How many times a shared fact it names was renamed: a run that read
+    /// the definition before one fires nothing more.
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub(crate) renames: i32,
