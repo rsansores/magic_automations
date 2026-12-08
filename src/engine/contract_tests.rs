@@ -534,6 +534,30 @@ fn the_json_the_package_reads_is_the_contract() {
     fixture("backtest", "Backtest", backtest());
     fixture("invalid", "Invalid", invalid);
     fixture("drafted", "Drafted", drafted());
+    fixture(
+        "waiting_approvals",
+        "Array<WaitingApproval>",
+        waiting_approvals(),
+    );
+}
+
+/// The approvals the first rule asked of two customers, waiting.
+fn waiting_approvals() -> Vec<WaitingApproval> {
+    let rule = &rules()[0];
+    [(41, "Ann", 1), (42, "Bob", 2)]
+        .into_iter()
+        .map(|(job, name, id)| WaitingApproval {
+            job: JobId(job),
+            rule: rule.id,
+            rule_name: rule.name.clone(),
+            version: rule.version,
+            key: vec![Value::Int(id)],
+            audience: "managers".into(),
+            title: format!("Block {name}?"),
+            message: format!("{name} owes."),
+            expires_at: at(3 * 24 * 60),
+        })
+        .collect()
 }
 
 /// What a customer spent in the last 30 days.
@@ -1437,6 +1461,7 @@ fn the_packages_types_are_generated_from_these() {
         (Invalid::docs(), Invalid::decl(&cfg)),
         (InvalidCode::docs(), InvalidCode::decl(&cfg)),
         (Format::docs(), Format::decl(&cfg)),
+        (WaitingApproval::docs(), WaitingApproval::decl(&cfg)),
         (LogEntry::docs(), LogEntry::decl(&cfg)),
         (Entry::docs(), Entry::decl(&cfg)),
         (Cause::docs(), Cause::decl(&cfg)),

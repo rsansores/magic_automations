@@ -1472,6 +1472,237 @@ async fn an_approval_runs_what_it_approves_once_approved(pool: PgPool) {
     assert!(outcomes.contains(&Outcome::Expired));
 }
 
+/// The approvals `rule` asked, by the name of the customer each is about.
+fn approvals_of(shop: &Shop) -> BTreeMap<String, engine::JobId> {
+    shop.notices
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|n| Some((n.title.clone(), n.approval?)))
+        .collect()
+}
+
+#[sqlx::test]
+async fn an_approval_answered_in_the_applications_transaction_rolls_back_with_it(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Block", block_after_approval()).await;
+    let keys = vec![
+        vec![Value::Int(1)],
+        vec![Value::Int(2)],
+        vec![Value::Int(3)],
+    ];
+    shop.engine.run(rule.id, keys, "r", None).await.unwrap();
+    shop.work().await;
+    let approvals = approvals_of(&shop);
+    let (ann, bob, cid) = (
+        approvals["Block Ann?"],
+        approvals["Block Bob?"],
+        approvals["Block Cid?"],
+    );
+    let answers = |shop: &Shop| {
+        let engine = shop.engine.clone();
+        async move {
+            engine
+                .rule_log(rule.id, None, 100)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        &e.entry,
+                        Entry::Action {
+                            outcome: Outcome::Approved { .. } | Outcome::Rejected { .. },
+                            ..
+                        }
+                    )
+                })
+                .count()
+        }
+    };
+
+    // Answered, then rolled back: nothing was answered, nothing runs.
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine.approve_in(&mut tx, ann, "carol").await.unwrap();
+    shop.engine.reject_in(&mut tx, bob, "carol").await.unwrap();
+    tx.rollback().await.unwrap();
+    shop.work().await;
+    assert!(shop.writes.0.lock().unwrap().is_empty());
+    assert_eq!(answers(&shop).await, 0);
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await.len(), 3);
+
+    // Answered with what the application records, committed together.
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine.approve_in(&mut tx, ann, "carol").await.unwrap();
+    shop.engine.reject_in(&mut tx, bob, "carol").await.unwrap();
+    // Answered already, in this transaction or another: refused.
+    assert!(matches!(
+        shop.engine.reject_in(&mut tx, ann, "dave").await,
+        Err(Error::Job(job, "answered")) if job == ann
+    ));
+    // A refusal leaves the transaction as it was.
+    sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        shop.engine.approve(bob, "dave").await,
+        Err(Error::Job(_, "answered"))
+    ));
+    shop.work().await;
+    assert_eq!(shop.writes.0.lock().unwrap().len(), 1);
+    assert_eq!(answers(&shop).await, 2);
+
+    // Its time over, Cid's is answered no more, even before the engine
+    // gives it up.
+    shop.clock.advance(Duration::from_secs(72 * 60 * 60));
+    let mut tx = shop.pool.begin().await.unwrap();
+    assert!(matches!(
+        shop.engine.approve_in(&mut tx, cid, "carol").await,
+        Err(Error::Job(job, "answered")) if job == cid
+    ));
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        shop.engine.reject(cid, "carol").await,
+        Err(Error::Job(_, "answered"))
+    ));
+    assert!(matches!(
+        shop.engine.approve(engine::JobId(999_999), "carol").await,
+        Err(Error::Job(_, "answered"))
+    ));
+    shop.work().await;
+    assert_eq!(shop.writes.0.lock().unwrap().len(), 1);
+    assert!(cancellations(&shop, rule.id).await.is_empty());
+}
+
+#[sqlx::test]
+async fn an_owners_waiting_approvals_are_those_neither_answered_expired_nor_cancelled(
+    pool: PgPool,
+) {
+    let shop = shop(pool).await;
+    let block = active(&shop, "Block", block_after_approval()).await;
+    let soon = Definition::new("customers", Trigger::Manual).action(Action::Approval {
+        audience: "{{name}}'s manager".into(),
+        title: "Call {{name}}?".into(),
+        message: "{{name}} owes for {{overdue_days}} days.".into(),
+        expires: Interval::hours(1),
+        then: vec![notify("call")],
+    });
+    let call = active(&shop, "Call", soon).await;
+    let gone = active(&shop, "Gone", block_after_approval()).await;
+    let theirs = shop
+        .engine
+        .create("globex", "Block", block_after_approval(), None)
+        .await
+        .unwrap();
+    shop.engine.activate(theirs.id).await.unwrap();
+    shop.owes("Bob", 4).await;
+    let all = || {
+        vec![
+            vec![Value::Int(1)],
+            vec![Value::Int(2)],
+            vec![Value::Int(3)],
+        ]
+    };
+    for rule in [block.id, call.id, gone.id, theirs.id] {
+        shop.engine.run(rule, all(), "r", None).await.unwrap();
+    }
+    shop.work().await;
+    let jobs = |rule: engine::RuleId| {
+        let engine = shop.engine.clone();
+        async move {
+            let mut ids: Vec<engine::JobId> = engine
+                .jobs(rule, Some(JobState::Waiting), 100)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|j| j.id)
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    let (blocks, calls) = (jobs(block.id).await, jobs(call.id).await);
+    assert_eq!((blocks.len(), calls.len()), (3, 3));
+
+    let waiting = shop
+        .engine
+        .waiting_approvals("acme", None, 100)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 9);
+    let bob = waiting
+        .iter()
+        .find(|w| w.rule == call.id && w.key == [Value::Int(2)])
+        .unwrap();
+    assert_eq!(bob.rule_name, "Call");
+    assert_eq!(bob.version, 1);
+    assert_eq!(bob.audience, "Bob's manager");
+    assert_eq!(bob.title, "Call Bob?");
+    assert_eq!(bob.message, "Bob owes for 4 days.");
+    assert_eq!(
+        bob.expires_at,
+        SystemTime::from(noon()) + Duration::from_secs(60 * 60)
+    );
+    let json = serde_json::to_value(bob).unwrap();
+    assert_eq!(json["key"], json!([2]));
+    assert_eq!(json["expires_at"], json!("2026-12-02T13:00:00Z"));
+    assert!(waiting.iter().all(|w| w.rule != theirs.id));
+    // In the order they were made, a page at a time.
+    let ids: Vec<engine::JobId> = waiting.iter().map(|w| w.job).collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(ids, sorted);
+    let first = shop
+        .engine
+        .waiting_approvals("acme", None, 4)
+        .await
+        .unwrap();
+    let rest = shop
+        .engine
+        .waiting_approvals("acme", Some(first[3].job), 100)
+        .await
+        .unwrap();
+    let paged: Vec<engine::JobId> = first.iter().chain(&rest).map(|w| w.job).collect();
+    assert_eq!(paged, ids);
+    assert_eq!(
+        shop.engine
+            .waiting_approvals("globex", None, 100)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Answered, cancelled with their rule, or expired: no longer waiting.
+    shop.engine.approve(blocks[0], "carol").await.unwrap();
+    shop.engine.reject(blocks[1], "carol").await.unwrap();
+    shop.engine.deactivate(gone.id).await.unwrap();
+    shop.clock.advance(Duration::from_secs(2 * 60 * 60));
+    let waiting: Vec<engine::JobId> = shop
+        .engine
+        .waiting_approvals("acme", None, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|w| w.job)
+        .collect();
+    assert_eq!(waiting, [blocks[2]]);
+    shop.work().await;
+    assert_eq!(
+        shop.engine
+            .waiting_approvals("acme", None, 100)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(shop
+        .engine
+        .waiting_approvals("nobody", None, 100)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[sqlx::test]
 async fn a_new_version_cancels_the_follow_ups_and_approvals_that_wait_and_deactivating_cancels_every_job(
     pool: PgPool,

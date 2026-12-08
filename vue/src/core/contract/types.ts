@@ -617,6 +617,50 @@ export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "t
 export type Format = "number" | "money" | "percent" | "date" | "datetime";
 
 /**
+ * An approval that waits for an answer (`Engine::waiting_approvals`):
+ * what an application lists for whoever answers it. Serialized for a
+ * front end, its moment in RFC 3339 and the row's key as the JSON of its
+ * values.
+ */
+export type WaitingApproval = { 
+/**
+ * Its job: what [`Engine::approve_in`] and [`Engine::reject_in`] answer.
+ */
+job: JobId, 
+/**
+ * The rule that asked it.
+ */
+rule: RuleId, 
+/**
+ * The rule's name.
+ */
+rule_name: string, 
+/**
+ * The version of the rule that asked it.
+ */
+version: number, 
+/**
+ * The row it is about, by its primary key.
+ */
+key: Array<unknown>, 
+/**
+ * Who answers it, as its notice said.
+ */
+audience: string, 
+/**
+ * Its notice's title.
+ */
+title: string, 
+/**
+ * Its notice's message.
+ */
+message: string, 
+/**
+ * When it expires, unanswered.
+ */
+expires_at: string, };
+
+/**
  * One entry of the log. Serialized for a front end, its moment in RFC
  * 3339 and the row's key as the JSON of its values.
  */

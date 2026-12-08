@@ -85,7 +85,7 @@ pub use hooks::{
     Notifier, Origin, OwnerFacts, Question, Reply, Session, SharedFacts,
 };
 pub use interval::{Interval, IntervalError};
-pub use jobs::{Job, JobState};
+pub use jobs::{Job, JobState, WaitingApproval};
 pub use log::{
     CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome,
 };
