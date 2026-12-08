@@ -176,6 +176,7 @@ fn rules() -> Vec<Rule> {
             // The last is archived: what a list of the archived reads.
             archived_at: (id == 3).then(|| at(90)),
             archived_by: (id == 3).then(|| "ann".to_owned()),
+            renames: 0,
         })
         .collect()
 }
@@ -198,6 +199,17 @@ fn versions() -> Vec<Version> {
         definition,
         created_by: by.map(str::to_owned),
         created_at: at(version as u64 * 60),
+        // The last had a shared fact renamed in it since.
+        renamed: (version == 3)
+            .then(|| Renamed {
+                subject: "customers".into(),
+                from: "spent_7d".into(),
+                to: "spent_week".into(),
+                by: Some("ann".into()),
+                at: at(240),
+            })
+            .into_iter()
+            .collect(),
     })
     .collect()
 }
@@ -1458,6 +1470,7 @@ fn the_packages_types_are_generated_from_these() {
         (Rule::docs(), Rule::decl(&cfg)),
         (RuleStatus::docs(), RuleStatus::decl(&cfg)),
         (Version::docs(), Version::decl(&cfg)),
+        (Renamed::docs(), Renamed::decl(&cfg)),
         (Invalid::docs(), Invalid::decl(&cfg)),
         (InvalidCode::docs(), InvalidCode::decl(&cfg)),
         (Format::docs(), Format::decl(&cfg)),

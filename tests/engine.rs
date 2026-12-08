@@ -2106,7 +2106,7 @@ async fn renaming_a_shared_fact_renames_it_in_archived_rules(pool: PgPool) {
     assert_eq!(renamed, [archived.id]);
     let now = shop.engine.rule(archived.id).await.unwrap();
     assert!(now.is_archived());
-    assert_eq!(now.version, 2);
+    assert_eq!(now.version, 1);
     assert_eq!(
         now.definition.condition.as_deref(),
         Some("spent_week > 0.0 && spent_14d > 0.0")
@@ -3159,6 +3159,191 @@ async fn ran_for_ann(
     (fired(&log) == 1, fact)
 }
 
+/// Renames `owner`'s shared fact `from` to `to` where the shop keeps them
+/// and in its rules, in one transaction, by Ann.
+async fn rename_shared(shop: &Shop, from: &str, to: &str) -> Vec<engine::RuleId> {
+    let before = shop.shared.of("acme");
+    let mut tx = shop.pool.begin().await.unwrap();
+    let renamed = shop
+        .engine
+        .rename_shared_in(&mut tx, "acme", &before, from, to, Some("ann"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let after = before
+        .into_iter()
+        .map(|mut f| {
+            if f.name == from {
+                f.name = to.to_owned();
+            }
+            f
+        })
+        .collect();
+    shop.shared.keep("acme", after);
+    renamed
+}
+
+#[sqlx::test]
+async fn a_shared_fact_renamed_changes_nothing_that_runs_of_the_rules_that_name_it(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    shop.shared.keep("acme", vec![spent_7d()]);
+    let definition = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(Action::FollowUp {
+            after: Interval::days(3),
+            recheck: Some("spent_7d >= 10.0".into()),
+            then: vec![notify("{{name}} still spent {{spent_7d}}")],
+        })
+        .action(Action::Approval {
+            audience: "managers".into(),
+            title: "Thank {{name}} for {{spent_7d | money}}?".into(),
+            message: "-".into(),
+            expires: Interval::days(7),
+            then: vec![notify("{{name}} thanked for {{spent_7d}}")],
+        });
+    let rule = active(&shop, "Thanks", definition).await;
+    let (fired, read) = ran_for_ann(&shop, rule.id, "before").await;
+    assert!(fired);
+    assert_eq!(read, json!(10.0));
+    shop.work().await;
+    assert_eq!(
+        kinds(&shop, rule.id, JobState::Pending).await,
+        ["follow_up"]
+    );
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await, ["approval"]);
+    let approval = approvals_of(&shop)["Thank Ann for 10.00?"];
+
+    assert_eq!(
+        rename_shared(&shop, "spent_7d", "spent_week").await,
+        [rule.id]
+    );
+
+    // The same version, its jobs waiting as they were, nothing cancelled.
+    let now = shop.engine.rule(rule.id).await.unwrap();
+    assert_eq!(now.version, 1);
+    assert_eq!(
+        now.definition.condition.as_deref(),
+        Some("spent_week > 5.0")
+    );
+    assert_eq!(
+        kinds(&shop, rule.id, JobState::Pending).await,
+        ["follow_up"]
+    );
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await, ["approval"]);
+    assert!(cancellations(&shop, rule.id).await.is_empty());
+    let versions = shop.engine.versions(rule.id).await.unwrap();
+    assert_eq!(versions.len(), 1);
+    let renamed = &versions[0].renamed;
+    assert_eq!(renamed.len(), 1);
+    assert_eq!(
+        (
+            renamed[0].subject.as_str(),
+            renamed[0].from.as_str(),
+            renamed[0].to.as_str(),
+            renamed[0].by.as_deref(),
+            renamed[0].at
+        ),
+        (
+            "customers",
+            "spent_7d",
+            "spent_week",
+            Some("ann"),
+            SystemTime::from(noon())
+        )
+    );
+    let follow_up = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Pending), 10)
+        .await
+        .unwrap()
+        .remove(0);
+    let Action::FollowUp { recheck, then, .. } = &follow_up.action else {
+        panic!("{follow_up:?}")
+    };
+    assert_eq!(recheck.as_deref(), Some("spent_week >= 10.0"));
+    assert_eq!(then[0], notify("{{name}} still spent {{spent_week}}"));
+
+    // It evaluates as it did, under the new name.
+    let (fired, read) = ran_for_ann(&shop, rule.id, "after").await;
+    assert!(fired);
+    let evaluated = shop
+        .engine
+        .rule_log(rule.id, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e.entry {
+            Entry::Evaluated { facts, .. } => Some(facts),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(evaluated.get("spent_week"), Some(&json!(10.0)));
+    assert_eq!(read, json!(null), "no fact is named spent_7d now");
+
+    // What the approval approves, filled as it was asked, and the
+    // follow-up, rechecked under the new name.
+    shop.engine.approve(approval, "carol").await.unwrap();
+    shop.clock.advance(Duration::from_secs(3 * 24 * 60 * 60));
+    shop.work().await;
+    let titles = shop.notices.titles();
+    assert!(
+        titles.contains(&"Ann thanked for 10.0".to_owned()),
+        "{titles:?}"
+    );
+    assert!(
+        titles.contains(&"Ann still spent 10.0".to_owned()),
+        "{titles:?}"
+    );
+    assert!(shop
+        .engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// A run that read a rule before a shared fact it names was renamed fires
+/// nothing more, as one that read a version since replaced.
+#[sqlx::test]
+async fn a_run_under_way_as_a_shared_fact_is_renamed_fires_nothing_more(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    shop.shared.keep("acme", vec![spent_7d()]);
+    let definition = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .ask(AiCondition::new("Thank {{name}}?", ["name"], 0.5))
+        .action(notify("{{name}} spent {{spent_7d}}"));
+    let rule = active(&shop, "Thanks", definition).await;
+    // As the AI is asked, the rule's version has a shared fact renamed in it.
+    *shop.oracle.meanwhile.lock().unwrap() = Some((
+        shop.pool.clone(),
+        format!(
+            "UPDATE magic_automations.versions SET renamed = renamed || \
+             '[{{\"subject\": \"customers\", \"from\": \"spent_7d\", \"to\": \"spent_week\", \
+             \"by\": null, \"at\": \"2026-12-02T12:00:00Z\"}}]' WHERE rule_id = {}",
+            rule.id
+        ),
+    ));
+    let run = shop
+        .engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "r", None)
+        .await
+        .unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (1, 0, RunOutcome::Superseded));
+    *shop.oracle.meanwhile.lock().unwrap() = None;
+    let run = shop
+        .engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "again", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (1, 1, RunOutcome::Completed)
+    );
+}
+
 #[sqlx::test]
 async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) {
     let shop = shop(pool).await;
@@ -3356,9 +3541,12 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
     .await
     .unwrap();
     let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let clock = shop.clock.clone();
+    // Ann's orders are read at the shop's noon, whatever the day the test runs.
     let engine = Engine::builder(pool.clone(), facts)
         .shared_facts(Kept)
         .notifier(shop.notices.clone())
+        .clock(move || clock.now())
         .build();
     let stored = |owner: &'static str| {
         let pool = pool.clone();
@@ -3510,8 +3698,8 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         first.definition.condition.as_deref(),
         Some("spent_week > 5.0")
     );
-    assert_eq!(first.version, 2);
-    assert_eq!(engine.rule(other.id).await.unwrap().version, 3);
+    assert_eq!(first.version, 1);
+    assert_eq!(engine.rule(other.id).await.unwrap().version, 2);
     // To the name it has, it renames nothing.
     let shared = stored("acme").await;
     let mut tx = pool.begin().await.unwrap();
@@ -3521,7 +3709,7 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         .unwrap();
     assert!(same.is_empty());
     tx.commit().await.unwrap();
-    assert_eq!(engine.rule(id).await.unwrap().version, 2);
+    assert_eq!(engine.versions(id).await.unwrap()[0].renamed.len(), 1);
 
     // A save that comes while a rename is under way reads the shared facts
     // once the rename is done: an editor still naming the old name is
@@ -3681,20 +3869,27 @@ async fn a_database_of_version_1_is_upgraded_with_its_rules(pool: PgPool) {
         .unwrap();
     sqlx::raw_sql(
         "INSERT INTO magic_automations.rules (owner, name, version, active, created_at) \
-         VALUES ('acme', 'Overdue', 1, true, now())",
+         VALUES ('acme', 'Overdue', 1, true, now()); \
+         INSERT INTO magic_automations.versions (rule_id, version, definition, trigger, created_at) \
+         VALUES (1, 1, '{}', 'manual', now())",
     )
     .execute(&pool)
     .await
     .unwrap();
     engine::install(&pool).await.unwrap();
-    let (version, archived): (i32, Option<DateTime<Utc>>) = sqlx::query_as(
-        "SELECT (SELECT version FROM magic_automations.version), \
-                (SELECT archived_at FROM magic_automations.rules)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!((version, archived), (engine::SCHEMA_VERSION, None));
+    let (version, archived, renamed): (i32, Option<DateTime<Utc>>, serde_json::Value) =
+        sqlx::query_as(
+            "SELECT (SELECT version FROM magic_automations.version), \
+                    (SELECT archived_at FROM magic_automations.rules), \
+                    (SELECT renamed FROM magic_automations.versions)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (version, archived, renamed),
+        (engine::SCHEMA_VERSION, None, json!([]))
+    );
     let again = "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
                  VALUES ('acme', 'Overdue', 1, now())";
     assert!(sqlx::raw_sql(again).execute(&pool).await.is_err());

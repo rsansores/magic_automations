@@ -216,6 +216,7 @@ export const versions: Version[] = [
     definition: { ...reminder, ask: null, actions: [send!], guards: { cooldown: '7d' } },
     created_by: 'Maria',
     created_at: '2026-09-14T15:02:00Z',
+    renamed: [],
   },
   {
     rule: 1,
@@ -223,8 +224,16 @@ export const versions: Version[] = [
     definition: { ...reminder, ask: null, actions: [send!, followUp!] },
     created_by: 'Maria',
     created_at: '2026-10-01T17:30:00Z',
+    renamed: [],
   },
-  { rule: 1, version: 3, definition: reminder, created_by: 'James', created_at: '2026-11-12T14:05:00Z' },
+  {
+    rule: 1,
+    version: 3,
+    definition: reminder,
+    created_by: 'James',
+    created_at: '2026-11-12T14:05:00Z',
+    renamed: [],
+  },
 ]
 
 // One sweep of the first rule, read off the ledger: the four invoices whose

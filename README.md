@@ -427,10 +427,13 @@ calls the operators, `in` over a list of constants, `size`, `startsWith`,
 ## Calculated facts
 
 A calculated fact is a name on a subject, beside its fields, whose value
-is a `Formula`: aggregations over the subject's related lists, numbers,
+is a `Formula`: aggregations over the subject's related lists, the row's
+own fields (`Formula::field`, a column of the subject, no path), numbers,
 and `+ - * /` between them, a division by zero null. It is data, stored as
 JSON, and `Facts::define` checks it against the catalogue when it is
-saved.
+saved: a field that is no column of the row, or one that is no number
+where arithmetic takes it, is refused at its part
+(`.formula.subtract[1].field`).
 
 ```rust,no_run
 use magic_automations::{Aggregation, Catalog, Facts, Formula, Window};
@@ -455,6 +458,9 @@ async fn define(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
         "weekday_ratio",
         Formula::from(today) / (Formula::from(weekday) / 4.0),
     )?;
+    // Two columns of an order's own row (a `charged` beside its `total`): what it was
+    // charged over what it totals, as `difference > 500.0` reads it.
+    facts.define("orders", "difference", Formula::field("charged") - Formula::field("total"))?;
 
     // A calculated fact is a fact like a field: from an order, through its customer.
     facts.check("orders", "customer.spent_30d > 1000.0 && customer.paid_30d >= 2")?;
@@ -660,10 +666,16 @@ first, and decides once it does: an archive counts the rules that use the
 fact while it holds it. A rename is the shared fact and every rule that
 names it, in one transaction holding the owner: the application renames
 its shared fact, and `Engine::rename_shared_in` renames it in every rule of
-the owner, each a new version — whose follow-ups and approvals that wait
-are cancelled, as any new version's are. It refuses a name that does not
-check, and a rule whose own fact has the new name or that would not check
-renamed (`Error::Renaming`, naming the rule).
+the owner. A rename changes nothing that runs: each version of each rule
+is renamed where it is and keeps its number, so its follow-ups and
+approvals that wait still wait — renamed in what they say and what they
+were filled with — and what the application tied to the version stays
+tied to it; the version lists what was renamed in it, when and by whom
+(`Version::renamed`). A run that read a rule before the rename fires
+nothing more (`RunOutcome::Superseded`), as one that read a version since
+replaced. It refuses a name that does not check, and a rule whose own fact
+has the new name or that would not check renamed (`Error::Renaming`,
+naming the rule).
 
 A rule's own facts are in its definition, so they are archived and
 restored with it. `Engine::describe` is told the owner's shared facts
@@ -953,7 +965,7 @@ every rule's: nothing fires and no job runs until it is off.
 | `Document` | a document, by its `Documents` | `{{document.name}}`, `{{document.url}}` |
 | `Ask` | a question to the `Ai` | `{{ai.answer}}` |
 | `FollowUp` | waits, then reads the row again | runs only if the condition still holds |
-| `Approval` | asks people (`Engine::approve`, `Engine::reject`) | runs once approved; expires unanswered |
+| `Approval` | asks people (`Engine::approve_in`, `Engine::reject_in`) | runs once approved; expires unanswered |
 
 Each action of a firing is a job, its idempotency key the rule's version,
 the row, the window (the event, the sweep's tick, the request) and its
@@ -962,7 +974,12 @@ place in the rule: it runs once. A job that fails for a while
 wait, as often as allowed; one that fails for good — a refusal, a timeout,
 which may have sent — is dead at once, and runs again only by
 `Engine::retry`. A job whose process stopped while it ran is dead, never
-run twice. A new version cancels the follow-ups and approvals that wait;
+run twice. An approval is answered in the application's transaction
+(`Engine::approve_in`, `Engine::reject_in`; `approve` and `reject` in one
+of their own), and refused once answered, expired or cancelled; what an
+owner has waiting, across its rules, is `Engine::waiting_approvals`, each
+with its rule, version, row and what its notice said, a page at a time.
+A new version cancels the follow-ups and approvals that wait;
 deactivating a rule cancels every job it has not run — and a job running
 as it is deactivated leaves nothing to run after it, nor a retry. The log
 says why each was cancelled as a `CancelCause` (`new_version`,

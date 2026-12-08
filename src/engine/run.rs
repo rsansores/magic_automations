@@ -714,7 +714,10 @@ impl Engine {
                     }
                 }
             }
-            match self.fire(definition, firing, &bindings, sweep).await? {
+            match self
+                .fire(definition, (firing, rule.renames), &bindings, sweep)
+                .await?
+            {
                 Fate::Fired => {
                     decided.fired.fetch_add(1, Ordering::Relaxed);
                 }
@@ -853,7 +856,7 @@ impl Engine {
     async fn fire(
         &self,
         definition: &Definition,
-        firing: Firing<'_>,
+        (firing, renames): (Firing<'_>, i32),
         bindings: &Bindings,
         sweep: bool,
     ) -> Result<Fate, Error> {
@@ -870,24 +873,30 @@ impl Engine {
             .execute(&mut *tx)
             .await?;
         let now = self.now();
-        type State = (bool, bool, i32, bool, Option<i64>, bool);
+        type State = (bool, bool, i32, bool, Option<i64>, bool, i32);
         let state: Option<State> = sqlx::query_as(
-            "SELECT active, halted, version, \
-                    (SELECT halted FROM magic_automations.engine WHERE id = 1), sweep_run, \
-                    archived_at IS NOT NULL \
-             FROM magic_automations.rules WHERE id = $1 FOR SHARE",
+            "SELECT r.active, r.halted, r.version, \
+                    (SELECT halted FROM magic_automations.engine WHERE id = 1), r.sweep_run, \
+                    r.archived_at IS NOT NULL, jsonb_array_length(v.renamed) \
+             FROM magic_automations.rules r \
+             JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version \
+             WHERE r.id = $1 FOR SHARE OF r",
         )
         .bind(firing.rule.0)
         .fetch_optional(&mut *tx)
         .await?;
         let stopped = match state {
             None => Some(RunOutcome::Deactivated),
-            Some((.., true)) => Some(RunOutcome::Archived),
+            Some((.., true, _)) => Some(RunOutcome::Archived),
             Some((_, halted, _, all, ..)) if halted || all => Some(RunOutcome::Halted),
             Some((false, ..)) => Some(RunOutcome::Deactivated),
-            Some((_, _, version, ..)) if version != firing.version => Some(RunOutcome::Superseded),
+            // A new version, or a shared fact renamed in this one: what the
+            // run read is not what the rule says now.
+            Some((_, _, version, .., now)) if version != firing.version || now != renames => {
+                Some(RunOutcome::Superseded)
+            }
             // A sweep fires only while the rule is still its own.
-            Some((.., holder, _)) if sweep && holder != Some(firing.run.0) => {
+            Some((.., holder, _, _)) if sweep && holder != Some(firing.run.0) => {
                 Some(RunOutcome::LeaseLost)
             }
             Some(_) => None,

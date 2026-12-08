@@ -565,7 +565,8 @@ archived_by: string | null, };
 export type RuleStatus = "live" | "archived";
 
 /**
- * One version of a rule, as it was saved. Serialized for a front end, its
+ * One version of a rule, as it was saved, with the shared facts renamed
+ * in it since (`Version::renamed`). Serialized for a front end, its
  * moment in RFC 3339.
  */
 export type Version = { 
@@ -588,7 +589,40 @@ created_by: string | null,
 /**
  * When.
  */
-created_at: string, };
+created_at: string, 
+/**
+ * The shared facts renamed in it since it was saved
+ * ([`Engine::rename_shared_in`]), in order: what it says names them so.
+ */
+renamed: Array<Renamed>, };
+
+/**
+ * A shared fact renamed in a version of a rule
+ * (`Engine::rename_shared_in`): the version keeps its number, its jobs
+ * and all that is tied to it, and what it says names the fact anew.
+ * Serialized for a front end, its moment in RFC 3339.
+ */
+export type Renamed = { 
+/**
+ * The subject the shared fact is of.
+ */
+subject: string, 
+/**
+ * Its name before.
+ */
+from: string, 
+/**
+ * Its name since.
+ */
+to: string, 
+/**
+ * Who renamed it, if the application said.
+ */
+by: string | null, 
+/**
+ * When.
+ */
+at: string, };
 
 /**
  * Why a rule cannot be saved: the part of it, a code a front end words

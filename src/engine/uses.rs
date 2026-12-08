@@ -5,8 +5,8 @@
 //! and to rename one.
 
 use super::check;
-use super::template::{is_context, split};
-use super::{Definition, SharedFact};
+use super::template::{is_context, split, Bindings};
+use super::{Action, Definition, SharedFact};
 use crate::expr;
 use crate::facts::Target;
 use crate::model::Subject;
@@ -56,10 +56,10 @@ impl Definition {
 
     /// The rule with every path that names the shared fact `from` — one
     /// of `shared`, as the owner shares them before it is renamed — naming
-    /// it `to`, where [`Definition::shared_uses`] finds it: what an
-    /// application saves as a new version of each rule that uses a shared
-    /// fact it renames, with [`Engine::edit_in`](super::Engine::edit_in) in
-    /// the transaction that renames the shared fact. A fact of the rule's
+    /// it `to`, where [`Definition::shared_uses`] finds it: what
+    /// [`Engine::rename_shared_in`](super::Engine::rename_shared_in) makes of
+    /// each version of each rule that names a shared fact renamed, in the
+    /// transaction that renames the shared fact. A fact of the rule's
     /// own named `from` is not that fact, and what names it is left as it
     /// is. `to` is written as it is: it is checked as the shared fact
     /// renamed is ([`Engine::check_shared`](super::Engine::check_shared)).
@@ -130,6 +130,57 @@ pub(crate) fn rewrite(
     serde_json::from_value(json).expect("a rule rewritten reads")
 }
 
+/// A job of a version whose definition is `definition` — its action and
+/// the facts it is filled with — with every path that names the shared
+/// fact `from`, one of `shared`, naming it `to`, as
+/// [`Definition::rename_shared`] renames the version: what a rename of a
+/// shared fact does to the jobs of a rule that have not run, so that what
+/// they say and what they were filled with name it alike. None when
+/// nothing of the job names it.
+pub(crate) fn rename_job(
+    definition: &Definition,
+    facts: &Facts,
+    shared: &[SharedFact],
+    (from, to): (&str, &str),
+    action: &Action,
+    bindings: &Bindings,
+) -> Option<(Action, Bindings)> {
+    let fact = shared.iter().find(|s| s.name == from)?;
+    let context = check::context(definition, facts, shared);
+    let root = context.catalog().subject(&definition.subject)?;
+    let mut rewriter = Rewriter {
+        context: &context,
+        root,
+        rename: |subject: &str, name: &str| {
+            (subject == fact.subject && name == from && !definition.owns(subject, name))
+                .then(|| to.to_owned())
+        },
+    };
+    let mut json = serde_json::to_value(action).expect("an action serializes");
+    rewriter.walk(&mut json);
+    let action_renamed: Action = serde_json::from_value(json).expect("an action rewritten reads");
+    let mut renamed = bindings.clone();
+    let mut key = |path: &String| match rewriter.renamed(path) {
+        Some(name) => with_last(path, &name),
+        None => path.clone(),
+    };
+    renamed.facts = bindings
+        .facts
+        .iter()
+        .map(|(path, value)| (key(path), value.clone()))
+        .collect();
+    renamed.days = bindings.days.iter().map(&mut key).collect();
+    (action_renamed != *action || renamed != *bindings).then_some((action_renamed, renamed))
+}
+
+/// `path` with its last segment `name`.
+fn with_last(path: &str, name: &str) -> String {
+    match path.rsplit_once('.') {
+        Some((head, _)) => format!("{head}.{name}"),
+        None => name.to_owned(),
+    }
+}
+
 struct Rewriter<'a, F> {
     context: &'a Facts,
     root: &'a Subject,
@@ -152,14 +203,6 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
         (self.rename)(resolved.subject.name(), last)
     }
 
-    /// `path` with its last segment `name`.
-    fn with_last(path: &str, name: &str) -> String {
-        match path.rsplit_once('.') {
-            Some((head, _)) => format!("{head}.{name}"),
-            None => name.to_owned(),
-        }
-    }
-
     /// Every string under `value`, a part of a rule: a list of facts told
     /// the AI (`facts`), a recheck, or a text and its `{{…}}` — and only
     /// texts in an operation's input, whatever its keys.
@@ -174,7 +217,7 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
                             for path in paths.iter_mut() {
                                 if let Value::String(p) = path {
                                     if let Some(name) = self.renamed(p) {
-                                        *p = Self::with_last(p, &name);
+                                        *p = with_last(p, &name);
                                     }
                                 }
                             }
@@ -212,7 +255,7 @@ impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
             let (path, _) = split(inner.trim());
             out.push_str(&rest[..open + 2]);
             match (!is_context(path)).then(|| self.renamed(path)).flatten() {
-                Some(name) => out.push_str(&inner.replacen(path, &Self::with_last(path, &name), 1)),
+                Some(name) => out.push_str(&inner.replacen(path, &with_last(path, &name), 1)),
                 None => out.push_str(inner),
             }
             out.push_str("}}");
@@ -341,6 +384,58 @@ mod tests {
             Aggregation::count("orders_by_customer").into(),
         ));
         assert!(own.shared_uses(&facts, &shared).is_empty());
+    }
+
+    #[test]
+    fn a_job_is_renamed_as_its_version_is_and_its_facts_with_it() {
+        use crate::engine::template::Bindings;
+        let facts = Facts::new(sample());
+        let shared = [paid(), spent()];
+        let rule = everywhere("orders", "customer.spent");
+        let mut bindings = Bindings::default();
+        for (path, value) in [("customer.spent", 12.5), ("customer.paid", 2.0)] {
+            bindings.facts.insert(path.into(), value.into());
+        }
+        bindings.days.insert("customer.spent".into());
+        bindings
+            .context
+            .insert("ai.answer".into(), "customer.spent".into());
+        let names = ("spent", "spent_ever");
+        let (action, renamed) =
+            rename_job(&rule, &facts, &shared, names, &rule.actions[0], &bindings).unwrap();
+        let expected = everywhere("orders", "customer.spent_ever");
+        assert_eq!(action, expected.actions[0]);
+        assert_eq!(
+            renamed.facts.keys().collect::<Vec<_>>(),
+            ["customer.paid", "customer.spent_ever"]
+        );
+        assert_eq!(
+            renamed.facts["customer.spent_ever"],
+            serde_json::json!(12.5)
+        );
+        assert_eq!(
+            renamed.days.iter().collect::<Vec<_>>(),
+            ["customer.spent_ever"]
+        );
+        assert_eq!(renamed.context, bindings.context);
+        // A job that names it nowhere is left as it is.
+        let (other, hello) = (Bindings::default(), notify("{{customer.name}}"));
+        assert!(rename_job(&rule, &facts, &shared, names, &hello, &other).is_none());
+        assert!(rename_job(
+            &rule,
+            &facts,
+            &shared,
+            ("nothing", "x"),
+            &rule.actions[0],
+            &bindings
+        )
+        .is_none());
+        // A fact of the version's own of that name is its own.
+        let own = everywhere("customers", "spent").fact(CalculatedFact::new(
+            "spent",
+            Aggregation::count("orders_by_customer").into(),
+        ));
+        assert!(rename_job(&own, &facts, &shared, names, &own.actions[0], &bindings).is_none());
     }
 
     #[test]

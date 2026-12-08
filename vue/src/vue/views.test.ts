@@ -344,5 +344,6 @@ describe('the views', () => {
     expect(words).toContain('Version 3 by bob')
     expect(words).toContain('Changed: Limits')
     expect(words).toContain('The first version.')
+    expect(words).toContain('Since renamed: spent_7d is spent_week.')
   })
 })

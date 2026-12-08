@@ -48,7 +48,8 @@ export default [
       "time_zone": "America/Mexico_City"
     },
     "created_by": null,
-    "created_at": "2026-12-01T10:00:00Z"
+    "created_at": "2026-12-01T10:00:00Z",
+    "renamed": []
   },
   {
     "rule": 1,
@@ -99,7 +100,8 @@ export default [
       "time_zone": "America/Mexico_City"
     },
     "created_by": "ann",
-    "created_at": "2026-12-01T11:00:00Z"
+    "created_at": "2026-12-01T11:00:00Z",
+    "renamed": []
   },
   {
     "rule": 1,
@@ -154,6 +156,15 @@ export default [
       "time_zone": "America/Mexico_City"
     },
     "created_by": "bob",
-    "created_at": "2026-12-01T12:00:00Z"
+    "created_at": "2026-12-01T12:00:00Z",
+    "renamed": [
+      {
+        "subject": "customers",
+        "from": "spent_7d",
+        "to": "spent_week",
+        "by": "ann",
+        "at": "2026-12-01T13:00:00Z"
+      }
+    ]
   }
 ] satisfies Array<Version>

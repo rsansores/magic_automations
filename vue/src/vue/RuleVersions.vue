@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// A rule's versions, the latest first: who saved each, and the steps it
-// changed. Picking one says `select`, for the host to show or restore it.
+// A rule's versions, the latest first: who saved each, the steps it
+// changed, and the shared facts renamed in it since. Picking one says
+// `select`, for the host to show or restore it.
 import { computed } from 'vue'
 import type { Version } from '../core/contract/types.js'
 import { moment } from '../core/format.js'
@@ -31,6 +32,9 @@ const changed = (row: VersionRow) =>
       <span v-if="row.by">{{ t('versions.by', { by: row.by }) }}</span>
       <time v-if="row.at != null">{{ moment(row.at, lang) }}</time>
       <span>{{ changed(row) }}</span>
+      <span v-for="(r, i) in row.renamed" :key="i" class="ma-renamed">
+        {{ t('versions.renamed', { from: r.from, to: r.to }) }}
+      </span>
     </li>
   </ol>
 </template>

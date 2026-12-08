@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.13.0 — unreleased
+
+A shared fact renamed without a new version of the rules that name it,
+approvals answered in the application's transaction and listed by owner,
+and a row's own columns in a calculated fact's formula.
+
+- **Breaking: a shared fact renamed renames it in place.**
+  `Engine::rename_shared_in` no longer saves a new version of each rule
+  that names the fact: each version of each such rule is renamed where it
+  is and keeps its number, so nothing that runs changes — its follow-ups
+  and approvals that wait are not cancelled (before: `new_version`), and
+  what the application tied to the version (a test, a firing's window)
+  stays tied to it. The jobs of a renamed version that have not run —
+  pending, waiting, running or dead — are renamed with it, in what they
+  say and in the facts they were filled with, so an approval approved
+  after the rename fills what it approves under the new name. An earlier
+  version with a fact of its own of the new name keeps the old one, as an
+  archived rule's current version does. A run that read a rule before the
+  rename fires nothing more, `RunOutcome::Superseded`, as one that read a
+  version since replaced. Upgrading: a host that counted on the rename's
+  new version (to cancel what waits, or to number the change) reads the
+  rename off the version instead.
+- **`Version::renamed`** — a list of **`Renamed`** (`subject`, `from`,
+  `to`, `by`, `at`): the shared facts renamed in a version since it was
+  saved, in order; `by` is the `by` given to `rename_shared_in`.
+- **Breaking: the schema's version 3** (`sql/postgres/3.sql`):
+  `magic_automations.versions` gains `renamed`, a `jsonb` list, `'[]'` by
+  default — no table is rewritten. `engine::install` brings a database
+  there; an application with migrations of its own runs
+  `engine::migration(3)`. A build of 0.13 refuses a database at version 2.
+- **`Engine::approve_in(conn, job, by)`** and **`Engine::reject_in(conn,
+  job, by)`**, in the application's transaction, as 0.10.0's
+  `activate_in`: the answer, its log entry and the jobs of what it
+  approves commit with what the application records, or not at all.
+  `approve` and `reject` are each in a transaction of its own, as before.
+- **Breaking: an approval whose time is over is answered no more**, even
+  before `Engine::work` gives it up: `Error::Job(job, "answered")`, as an
+  approval answered or cancelled already. Before, one answered in the
+  moments between its expiry and the next `work` ran what it approved.
+- **`Engine::waiting_approvals(owner, after, limit)`**: the approvals of
+  an owner's rules that wait — neither answered, expired nor cancelled —
+  in the order they were made, a page of `limit` after the job `after`;
+  each a **`WaitingApproval`**: its `job`, `rule`, `rule_name`, `version`,
+  the row's `key`, and its notice's `audience`, `title` and `message`,
+  filled as they were for the notice, and `expires_at`. An application's
+  inbox of approvals, answered with `approve_in` and `reject_in`.
+- **`Formula::Field`** (`{"field": "total"}`, built with
+  `Formula::field`): a column of the subject's own row in a calculated
+  fact's formula, so that `difference = charged - total` is a fact like
+  any other (`difference > 500.0`), computed in the database with the row.
+  `Facts::define` and a rule's check refuse a field that is no column of
+  the row — a path through a relation, a keyed value, a fact — with
+  **`DefinitionError::Field`** (`unknown_field`), and one that is no
+  number where arithmetic takes it with
+  **`DefinitionError::FieldNotANumber`** (`not_a_number`), at the part
+  (`facts[0].formula.subtract[1].field`). A field alone is a fact of its
+  type. **`Formula::fields`** lists the fields a formula names. A formula's
+  most terms (16) counts its fields. `Engine::describe` is told of it.
+- **The `utoipa` feature**: `AutomationFormula` has `field`;
+  **`AutomationVersion`** has `renamed`, of **`AutomationRenamed`**; and
+  **`AutomationWaitingApproval`**, for an application that answers the
+  approvals that wait.
+- **`magic_automations_vue`**: the types `Renamed` and `WaitingApproval`,
+  and `Version.renamed` (required); `Formula` has `{ field }`.
+  `RuleVersions` says what was renamed in each version
+  (`versions.renamed`), and `log.finished.superseded` says a rename too.
+  The fact builder offers a term that is a field of the rule's own row
+  (`calculated.term.field`, `calculated.column`): any of its columns, and
+  a number where the term is a side of arithmetic (**`columnsOf`**,
+  **`columnOf`**, **`newField`**); its checks refuse a field as the crate
+  does (`problem.unknown_field`, `problem.not_a_number`), and the sentence
+  names the field. Upgrading: a `Version` the host builds by hand needs
+  `renamed`.
+
 ## 0.12.0 — 2026-12-07
 
 Formats in a rule's text: `{{balance | money}}`, written as the

@@ -337,6 +337,7 @@ const en: MessageTable = {
   'versions.first': 'The first version.',
   'versions.changed': 'Changed: {steps}',
   'versions.same': 'Nothing changed.',
+  'versions.renamed': 'Since renamed: {from} is {to}.',
 
   // The backtest.
   'backtest.title': 'Had it been active',
@@ -396,7 +397,7 @@ const en: MessageTable = {
   'log.finished.halted': 'Halted.',
   'log.finished.deactivated': 'The rule was deactivated while it ran.',
   'log.finished.archived': 'The rule was archived while it ran.',
-  'log.finished.superseded': 'A new version was saved while it ran.',
+  'log.finished.superseded': 'A new version was saved, or a shared fact renamed, while it ran.',
   'log.finished.stopped': 'The engine stopped while it ran.',
   'log.finished.lease_lost': 'Another sweep took the rule.',
   'log.finished.failed': 'It failed: {reason}',
