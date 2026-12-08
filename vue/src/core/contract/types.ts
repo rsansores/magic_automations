@@ -185,9 +185,9 @@ create?: Array<SharedFact>,
 update?: Array<SharedFact>, };
 
 /**
- * A calculated fact's formula, stored as data: aggregations, numbers, and
- * arithmetic between them — no other language. Built with `+`, `-`, `*`
- * and `/`; a division by zero has no value (null).
+ * A calculated fact's formula, stored as data: aggregations, the row's own
+ * fields, numbers, and arithmetic between them — no other language. Built
+ * with `+`, `-`, `*` and `/`; a division by zero has no value (null).
  *
  * ```
  * use magic_automations::{Aggregation, Formula, Window};
@@ -196,10 +196,12 @@ update?: Array<SharedFact>, };
  * let (month, weekday) = (spent(Window::Days(30)), spent(Window::SameWeekday(4)));
  * // This month's spend against the average of the same weekday in the last four weeks.
  * let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
- * # let _ = ratio;
+ * // What a customer may still spend: two columns of its own row.
+ * let left = Formula::field("credit_limit") - Formula::field("balance");
+ * # let _ = (ratio, left);
  * ```
  */
-export type Formula = { "aggregate": Aggregation } | { "number": number } | { "add": [Formula, Formula] } | { "subtract": [Formula, Formula] } | { "multiply": [Formula, Formula] } | { "divide": [Formula, Formula] };
+export type Formula = { "aggregate": Aggregation } | { "field": string } | { "number": number } | { "add": [Formula, Formula] } | { "subtract": [Formula, Formula] } | { "multiply": [Formula, Formula] } | { "divide": [Formula, Formula] };
 
 /**
  * An aggregation over a related list, stored as data: a `Function` of

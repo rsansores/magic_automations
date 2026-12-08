@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // One term of a calculated fact's formula: related rows — what is made of
 // them, of which list, of what field, the rows a filter keeps, within what
-// time — or a number; or arithmetic between two terms, each drawn by this
-// same view. Every change is the rule editor's.
+// time — a field of the subject's own row, or a number; or arithmetic
+// between two terms, each drawn by this same view. Every change is the rule
+// editor's.
 import { computed } from 'vue'
 import {
   ARITHMETIC,
@@ -25,6 +26,8 @@ const e = props.editor
 const term = computed(() => e.term(props.index, props.path))
 const op = computed(() => (term.value ? arithmeticOf(term.value) : null))
 const aggregate = computed(() => (term.value && 'aggregate' in term.value ? term.value.aggregate : null))
+const column = computed(() => (term.value && 'field' in term.value ? term.value.field : null))
+const kind = computed(() => (aggregate.value ? 'aggregate' : column.value != null ? 'field' : 'number'))
 const subject = computed(() => e.draft.value.subject)
 const element = computed(() => e.elementAt(props.index, props.path))
 /** Where this term is, as the crate names a part of the rule. */
@@ -80,12 +83,17 @@ const side = (i: 0 | 1) => [...props.path, i]
   <div v-else-if="term" class="ma-term" :data-invalid="problem() ? '' : undefined">
     <select
       :aria-label="e.t('calculated.term')"
-      :value="aggregate ? 'aggregate' : 'number'"
+      :value="kind"
       @change="
-        e.setTermKind(index, path, ($event.target as HTMLSelectElement).value as 'aggregate' | 'number')
+        e.setTermKind(
+          index,
+          path,
+          ($event.target as HTMLSelectElement).value as 'aggregate' | 'field' | 'number',
+        )
       "
     >
       <option value="aggregate">{{ e.t('calculated.term.aggregate') }}</option>
+      <option value="field">{{ e.t('calculated.term.field') }}</option>
       <option value="number">{{ e.t('calculated.term.number') }}</option>
     </select>
     <template v-if="aggregate">
@@ -191,6 +199,17 @@ const side = (i: 0 | 1) => [...props.path, i]
         <span v-if="problem('time')" class="ma-problem" role="alert">{{ problem('time') }}</span>
       </label>
     </template>
+    <label v-else-if="column != null" class="ma-field" :data-invalid="problem() ? '' : undefined">
+      <span class="ma-label">{{ e.t('calculated.column') }}</span>
+      <select :value="column" @change="e.setColumn(index, path, ($event.target as HTMLSelectElement).value)">
+        <option v-if="!e.columnsAt(index, path).some((f) => f.path === column)" :value="column">
+          {{ column ? e.names.value.fact(subject, column) : '' }}
+        </option>
+        <option v-for="f in e.columnsAt(index, path)" :key="f.path" :value="f.path">
+          {{ e.names.value.fact(subject, f.path) }}
+        </option>
+      </select>
+    </label>
     <label v-else class="ma-field">
       <span class="ma-label">{{ e.t('calculated.number') }}</span>
       <NumberInput

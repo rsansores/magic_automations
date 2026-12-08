@@ -1064,11 +1064,21 @@ fn operands(description: &str) -> RefOr<Schema> {
 
 fn formula() -> RefOr<Schema> {
     object(&format!(
-        "A calculated fact's formula: an aggregation, a number, or arithmetic between two \
-         formulas, as an object of exactly one of its properties. A formula is {MOST_TERMS} \
-         aggregations and numbers at most; a division by zero has no value."
+        "A calculated fact's formula: an aggregation, a field of the subject's row, a number, \
+         or arithmetic between two formulas, as an object of exactly one of its properties. A \
+         formula is {MOST_TERMS} aggregations, fields and numbers at most; a division by zero \
+         has no value."
     ))
     .property("aggregate", of::<Aggregation>("An aggregation's value."))
+    .property(
+        "field",
+        patterned(
+            NAME,
+            "A field of the subject's row, by its name: one of its own columns, a number where \
+             arithmetic takes it.",
+        )
+        .max_length(Some(LONGEST_TEXT)),
+    )
     .property(
         "number",
         ObjectBuilder::new()

@@ -182,9 +182,9 @@ impl Aggregation {
     }
 }
 
-/// A calculated fact's formula, stored as data: aggregations, numbers, and
-/// arithmetic between them — no other language. Built with `+`, `-`, `*`
-/// and `/`; a division by zero has no value (null).
+/// A calculated fact's formula, stored as data: aggregations, the row's own
+/// fields, numbers, and arithmetic between them — no other language. Built
+/// with `+`, `-`, `*` and `/`; a division by zero has no value (null).
 ///
 /// ```
 /// use magic_automations::{Aggregation, Formula, Window};
@@ -193,7 +193,9 @@ impl Aggregation {
 /// let (month, weekday) = (spent(Window::Days(30)), spent(Window::SameWeekday(4)));
 /// // This month's spend against the average of the same weekday in the last four weeks.
 /// let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
-/// # let _ = ratio;
+/// // What a customer may still spend: two columns of its own row.
+/// let left = Formula::field("credit_limit") - Formula::field("balance");
+/// # let _ = (ratio, left);
 /// ```
 // Read through `FormulaShape`, which holds how its JSON reads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -203,6 +205,9 @@ impl Aggregation {
 pub enum Formula {
     /// An aggregation's value.
     Aggregate(Aggregation),
+    /// A field of the subject's row, by its name: one of its own columns,
+    /// of a type a fact has — a number, where arithmetic takes it.
+    Field(String),
     /// A number.
     Number(f64),
     /// The sum of two.
@@ -216,22 +221,27 @@ pub enum Formula {
 }
 
 impl Formula {
+    /// The field `name` of the subject's row: one of its own columns.
+    pub fn field(name: impl Into<String>) -> Self {
+        Formula::Field(name.into())
+    }
+
     /// Its operator, as its JSON names it (`add`, `subtract`, `multiply`,
-    /// `divide`); none for an aggregation or a number.
+    /// `divide`); none for an aggregation, a field or a number.
     pub(crate) fn operator(&self) -> Option<&'static str> {
         match self {
             Formula::Add(..) => Some("add"),
             Formula::Subtract(..) => Some("subtract"),
             Formula::Multiply(..) => Some("multiply"),
             Formula::Divide(..) => Some("divide"),
-            Formula::Aggregate(_) | Formula::Number(_) => None,
+            Formula::Aggregate(_) | Formula::Field(_) | Formula::Number(_) => None,
         }
     }
 
-    /// How many aggregations and numbers it is made of.
+    /// How many aggregations, fields and numbers it is made of.
     pub(crate) fn terms(&self) -> usize {
         match self {
-            Formula::Aggregate(_) | Formula::Number(_) => 1,
+            Formula::Aggregate(_) | Formula::Field(_) | Formula::Number(_) => 1,
             Formula::Add(l, r)
             | Formula::Subtract(l, r)
             | Formula::Multiply(l, r)
@@ -246,10 +256,26 @@ impl Formula {
         found
     }
 
+    /// The fields of the subject's row it names, in order.
+    pub fn fields(&self) -> Vec<&str> {
+        match self {
+            Formula::Field(name) => vec![name.as_str()],
+            Formula::Aggregate(_) | Formula::Number(_) => Vec::new(),
+            Formula::Add(l, r)
+            | Formula::Subtract(l, r)
+            | Formula::Multiply(l, r)
+            | Formula::Divide(l, r) => {
+                let mut found = l.fields();
+                found.extend(r.fields());
+                found
+            }
+        }
+    }
+
     fn collect<'a>(&'a self, found: &mut Vec<&'a Aggregation>) {
         match self {
             Formula::Aggregate(a) => found.push(a),
-            Formula::Number(_) => {}
+            Formula::Field(_) | Formula::Number(_) => {}
             Formula::Add(l, r)
             | Formula::Subtract(l, r)
             | Formula::Multiply(l, r)
@@ -266,6 +292,7 @@ impl Formula {
 #[serde(remote = "Formula", rename_all = "snake_case")]
 enum FormulaShape {
     Aggregate(Aggregation),
+    Field(String),
     Number(f64),
     Add(Box<Formula>, Box<Formula>),
     Subtract(Box<Formula>, Box<Formula>),
@@ -281,6 +308,7 @@ impl<'de> Deserialize<'de> for Formula {
             deserializer,
             &[
                 "aggregate",
+                "field",
                 "number",
                 "add",
                 "subtract",
@@ -375,5 +403,27 @@ mod tests {
         );
         assert_eq!(serde_json::from_value::<Formula>(json).unwrap(), f);
         assert!(serde_json::from_value::<Window>(serde_json::json!("30x")).is_err());
+    }
+
+    #[test]
+    fn a_field_of_the_row_is_a_term() {
+        let f = Formula::field("total_volume_sum") - Formula::field("calculated_total_volume_sum");
+        let json = serde_json::to_value(&f).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"subtract": [
+                {"field": "total_volume_sum"},
+                {"field": "calculated_total_volume_sum"}
+            ]})
+        );
+        assert_eq!(serde_json::from_value::<Formula>(json).unwrap(), f);
+        assert_eq!(
+            f.fields(),
+            ["total_volume_sum", "calculated_total_volume_sum"]
+        );
+        assert!(f.aggregations().is_empty());
+        assert_eq!(f.terms(), 2);
+        let wrong = serde_json::from_value::<Formula>(serde_json::json!({"field": 1}));
+        assert!(wrong.is_err());
     }
 }

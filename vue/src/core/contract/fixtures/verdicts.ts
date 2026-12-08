@@ -1235,6 +1235,150 @@ export default [
     "refused": "facts[0].formula.add[0].aggregate"
   },
   {
+    "case": "a fact of the row's own fields",
+    "code": null,
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "{{gap}}",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "condition": "gap > 500.0 && called == \"Ann\"",
+      "facts": [
+        {
+          "formula": {
+            "subtract": [
+              {
+                "field": "id"
+              },
+              {
+                "field": "district_id"
+              }
+            ]
+          },
+          "name": "gap"
+        },
+        {
+          "formula": {
+            "field": "name"
+          },
+          "name": "called"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": null
+  },
+  {
+    "case": "a field of the row that is not there",
+    "code": "unknown_field",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "subtract": [
+              {
+                "field": "credit"
+              },
+              {
+                "field": "id"
+              }
+            ]
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.subtract[0].field"
+  },
+  {
+    "case": "a field of the row through a relation",
+    "code": "unknown_field",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "field": "district.name"
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.field"
+  },
+  {
+    "case": "arithmetic over a text field of the row",
+    "code": "not_a_number",
+    "definition": {
+      "actions": [
+        {
+          "audience": "sales",
+          "body": "x",
+          "do": "notify",
+          "title": "t"
+        }
+      ],
+      "facts": [
+        {
+          "formula": {
+            "add": [
+              {
+                "field": "name"
+              },
+              {
+                "number": 1.0
+              }
+            ]
+          },
+          "name": "n"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "facts[0].formula.add[0].field"
+  },
+  {
     "case": "too many calculated facts",
     "code": "too_many_facts",
     "definition": {

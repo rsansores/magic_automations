@@ -496,7 +496,7 @@ fn every_part() -> Value {
                 {"number": 4.5}
             ]}},
             {"name": "_mixed", "formula": {"add": [
-                {"subtract": [{"number": 1}, {"number": 2}]},
+                {"subtract": [{"field": "id"}, {"number": 2}]},
                 {"multiply": [
                     {"aggregate": {"function": "count", "list": "orders_by_customer",
                         "field": null, "filter": null, "window": null, "time": null}},
@@ -897,7 +897,9 @@ fn the_bounds_published_are_the_engines() {
     assert!(schemas["AutomationFormula"]["description"]
         .as_str()
         .unwrap()
-        .contains(&format!("{MOST_TERMS} aggregations and numbers at most")));
+        .contains(&format!(
+            "{MOST_TERMS} aggregations, fields and numbers at most"
+        )));
     let threshold = &schemas["AutomationAiCondition"]["properties"]["threshold"];
     assert_eq!(
         (threshold["minimum"].as_f64(), threshold["maximum"].as_f64()),

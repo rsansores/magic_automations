@@ -80,7 +80,7 @@ const en: MessageTable = {
   // Calculated facts of a rule's own.
   'calculated.title': 'Calculated facts',
   'calculated.hint':
-    'How many related rows there are, or the sum, average, least, greatest or latest of a field of theirs — named here, and used in the conditions like any other fact.',
+    'How many related rows there are, or the sum, average, least, greatest or latest of a field of theirs, and arithmetic with the row’s own fields — named here, and used in the conditions like any other fact.',
   'calculated.add': 'Add a calculated fact',
   'calculated.remove': 'Remove',
   'calculated.name': 'Name',
@@ -97,7 +97,9 @@ const en: MessageTable = {
   'calculated.keep': 'Keep only this side',
   'calculated.term': 'Term',
   'calculated.term.aggregate': 'Related rows',
+  'calculated.term.field': 'A field of its own',
   'calculated.term.number': 'A number',
+  'calculated.column': 'Field',
   'calculated.share': 'Use it in other rules',
   'calculated.shared': 'Used in other rules',
   'calculated.changes_all': {

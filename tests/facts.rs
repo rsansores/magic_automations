@@ -1066,3 +1066,106 @@ async fn a_date_key_and_a_composite_key_with_a_moment_find_their_rows(pool: PgPo
         }
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_fact_over_two_columns_of_the_row_is_computed_per_row_in_the_database(pool: PgPool) {
+    shop(&pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE tallies (
+             id       bigint PRIMARY KEY,
+             declared numeric(12, 2),
+             counted  integer NOT NULL,
+             note     text
+         );
+         GRANT SELECT ON tallies TO automations_reader;
+         INSERT INTO tallies VALUES (1, 1600, 1000, 'a'), (2, 1200, 1000, 'b'),
+                                    (3, NULL, 10, 'c'), (4, 400, 1000, 'd');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut facts = facts(&pool).await;
+    facts
+        .define(
+            "tallies",
+            "difference",
+            Formula::field("declared") - Formula::field("counted"),
+        )
+        .unwrap();
+    facts
+        .define("tallies", "label", Formula::field("note"))
+        .unwrap();
+    assert_eq!(
+        facts.defined("tallies", "difference"),
+        Some(ValueType::Double)
+    );
+    assert_eq!(facts.defined("tallies", "label"), Some(ValueType::String));
+    let query = facts
+        .query("tallies")
+        .unwrap()
+        .select("difference")
+        .unwrap()
+        .select("label")
+        .unwrap()
+        .filter("difference > 500.0")
+        .unwrap();
+    assert!(query.in_memory().is_empty(), "{:?}", query.in_memory());
+    let (rows, statements) = counted(&pool, &query, &Scope::All).await;
+    assert_eq!(statements, 1);
+    // The condition is computed in the database: only the row it holds of
+    // is read.
+    let read: Vec<(&[Value], &Value, &Value)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.key(),
+                r.fact("difference").unwrap(),
+                r.fact("label").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [(
+            &[Value::Int(1)][..],
+            &Value::Double(600.0),
+            &Value::from("a")
+        )]
+    );
+    let all = facts
+        .query("tallies")
+        .unwrap()
+        .select("difference")
+        .unwrap();
+    let values: Vec<Value> = all
+        .fetch(&pool, &Scope::All, &at())
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.fact("difference").unwrap().clone())
+        .collect();
+    assert_eq!(
+        values,
+        [
+            Value::Double(600.0),
+            Value::Double(200.0),
+            Value::Null,
+            Value::Double(-600.0)
+        ]
+    );
+    // A negative difference is one too, and a null one neither.
+    let both = facts
+        .query("tallies")
+        .unwrap()
+        .filter("difference < 0.0 || difference > 500.0")
+        .unwrap();
+    let held: Vec<Value> = both
+        .fetch(&pool, &Scope::All, &at())
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.holds())
+        .map(|r| r.key()[0].clone())
+        .collect();
+    assert_eq!(held, [Value::Int(1), Value::Int(4)]);
+}

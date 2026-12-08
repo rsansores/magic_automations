@@ -1280,6 +1280,29 @@ fn the_package_refuses_what_the_crate_refuses() {
                     + Formula::from(open()),
             ),
         ),
+        (
+            "a fact of the row's own fields",
+            manual()
+                .fact(CalculatedFact::new(
+                    "gap",
+                    Formula::field("id") - Formula::field("district_id"),
+                ))
+                .fact(CalculatedFact::new("called", Formula::field("name")))
+                .condition(r#"gap > 500.0 && called == "Ann""#)
+                .action(notify("{{gap}}")),
+        ),
+        (
+            "a field of the row that is not there",
+            fact("n", Formula::field("credit") - Formula::field("id")),
+        ),
+        (
+            "a field of the row through a relation",
+            fact("n", Formula::field("district.name")),
+        ),
+        (
+            "arithmetic over a text field of the row",
+            fact("n", Formula::field("name") + 1.0),
+        ),
         ("too many calculated facts", too_many),
         (
             "too many event types",

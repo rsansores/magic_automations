@@ -61,11 +61,13 @@ import type {
 import { gapsLeft } from '../core/describe.js'
 import {
   arithmetic,
+  columnsOf,
   factParts,
   fieldsFor,
   listsOf,
   nameTaken,
   newAggregation,
+  newField,
   renameFact as renamed,
   replaceTerm,
   rowField,
@@ -543,13 +545,31 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** Within a window, or over all time for none. */
   const setWindow = (index: number, path: TermPath, window: TimeWindow | null) =>
     changeAggregation(index, path, (a) => withWindow(listing.value, subjectAt(index), a, window))
-  /** The term is related rows, or a number. */
-  const setTermKind = (index: number, path: TermPath, kind: 'aggregate' | 'number') => {
+  /** The term is related rows, a field of the subject's own row, or a
+   * number. */
+  const setTermKind = (index: number, path: TermPath, kind: 'aggregate' | 'field' | 'number') => {
     const now = term(index, path)
     if (!now || kind in now) return
     forgetFilters()
-    setTerm(index, path, kind === 'number' ? { number: 1 } : newAggregation(listing.value, subjectAt(index)))
+    setTerm(
+      index,
+      path,
+      kind === 'number'
+        ? { number: 1 }
+        : kind === 'field'
+          ? newField(listing.value, subjectAt(index), path.length > 0)
+          : newAggregation(listing.value, subjectAt(index)),
+    )
   }
+  /** The field of the subject's own row the term at `path` is. */
+  const setColumn = (index: number, path: TermPath, field: string) => {
+    const now = term(index, path)
+    if (now && 'field' in now) setTerm(index, path, { field })
+  }
+  /** The fields of the subject's own row the term at `path` can be: numbers
+   * when it is a side of arithmetic. */
+  const columnsAt = (index: number, path: TermPath) =>
+    columnsOf(listing.value, subjectAt(index), path.length > 0)
   /** A number, as typed: one that does not read is named a problem. */
   const setNumber = (index: number, path: TermPath, raw: string) =>
     setTerm(index, path, { number: raw.trim() === '' ? Number.NaN : Number(raw) })
@@ -994,6 +1014,8 @@ export function useRuleEditor(options: RuleEditorOptions) {
     setTime,
     setWindow,
     setTermKind,
+    setColumn,
+    columnsAt,
     setNumber,
     combine,
     setArithmetic,

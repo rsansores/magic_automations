@@ -159,6 +159,28 @@ describe('the rule editor', () => {
     expect(step).not.toContain('role="alert"')
   })
 
+  it('draws a term that is a field of the subject’s own row as a pick of its columns', async () => {
+    const definition = {
+      ...rules[2]!.definition,
+      facts: [
+        {
+          name: 'gap',
+          formula: { subtract: [{ field: 'id' }, { field: 'district_id' }] },
+        },
+      ],
+      condition: 'gap > 500.0',
+    }
+    const html = await render(RuleEditor, { definition, catalogue })
+    const step = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('class="ma-condition"'))
+    expect(step).toContain('<option value="field">A field of its own</option>')
+    expect(step).toMatch(/<select[^>]*value="field">/)
+    // Each side offers the numbers of the row: its own, not its relations'.
+    expect(step).toContain('<select value="district_id">')
+    expect(step).toContain('<option value="district_id">district_id</option>')
+    expect(step).not.toContain('<option value="name">name</option>')
+    expect(step).not.toContain('role="alert"')
+  })
+
   it('draws the shared facts a rule uses, and asks how to change one other rules use', async () => {
     const definition = {
       ...rules[2]!.definition,

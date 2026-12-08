@@ -8,11 +8,13 @@ import { factAt } from './catalogue.js'
 import {
   FUNCTIONS,
   arithmetic,
+  columnsOf,
   factParts,
   fieldsFor,
   freeName,
   listsOf,
   newAggregation,
+  newField,
   parseWindow,
   renameFact,
   replaceTerm,
@@ -105,6 +107,31 @@ describe('a formula', () => {
     expect(valueTypeOf(listing, 'customers', last)).toBe('string')
     const ids: Formula = { aggregate: { function: 'sum', list: 'orders_by_customer', field: 'customer_id' } }
     expect(valueTypeOf(listing, 'customers', ids)).toBe('int')
+  })
+
+  it('names the fields of the subject’s own row, typed as their columns', () => {
+    // Its columns that have a value: no relation, no fact defined, no JSON.
+    expect(columnsOf(listing, 'customers').map((f) => f.path)).toEqual([
+      'id',
+      'district_id',
+      'name',
+      'birthday',
+      'vip',
+    ])
+    expect(columnsOf(listing, 'customers', true).map((f) => f.path)).toEqual(['id', 'district_id'])
+    expect(newField(listing, 'orders')).toEqual({ field: 'customer_id' })
+    expect(newField(listing, 'districts', true)).toEqual({ field: 'id' })
+    const gap = arithmetic('subtract', { field: 'total' }, { field: 'customer_id' })
+    expect(valueTypeOf(listing, 'orders', gap)).toBe('double')
+    expect(valueTypeOf(listing, 'orders', { field: 'status' })).toBe('string')
+    expect(valueTypeOf(listing, 'orders', { field: 'customer.name' })).toBeNull()
+    expect(termPart(gap, [1])).toBe('.formula.subtract[1].field')
+    expect(factParts({ name: 'gap', formula: gap })).toEqual([
+      '.name',
+      '.formula',
+      '.formula.subtract[0].field',
+      '.formula.subtract[1].field',
+    ])
   })
 
   it('starts as a count, and keeps what a new function, list or window still takes', () => {

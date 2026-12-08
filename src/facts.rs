@@ -196,6 +196,22 @@ pub enum DefinitionError {
     /// A number of the formula is not finite.
     #[error("{0} is no finite number")]
     NotFinite(f64),
+    /// A field a formula names is no column of the subject's row.
+    #[error("the field `{field}` of the row: {cause}")]
+    Field {
+        /// The field, as written.
+        field: String,
+        /// Why.
+        cause: Box<Cause>,
+    },
+    /// Arithmetic over a field of the row whose value is no number.
+    #[error("arithmetic takes numbers, and the field `{field}` is a {ty}")]
+    FieldNotANumber {
+        /// The field.
+        field: String,
+        /// Its type.
+        ty: ValueType,
+    },
     /// An input of a registered fact is no fact of its subject.
     #[error("the input `{input}`: {cause}")]
     Input {
@@ -476,6 +492,13 @@ impl Facts {
                         ty,
                     },
                 ))),
+                (Formula::Field(name), ty) => Err(Box::new((
+                    format!("{at}.field"),
+                    DefinitionError::FieldNotANumber {
+                        field: name.clone(),
+                        ty,
+                    },
+                ))),
                 _ => unreachable!("arithmetic is a number"),
             }
         };
@@ -487,6 +510,9 @@ impl Facts {
                 filters.push(filter);
                 Ok(ty)
             }
+            Formula::Field(name) => self
+                .row_field(anchor, name)
+                .map_err(|e| Box::new((format!("{at}.field"), e))),
             Formula::Number(n) if n.is_finite() => Ok(ValueType::Double),
             Formula::Number(n) => Err(Box::new((
                 format!("{at}.number"),
@@ -501,6 +527,37 @@ impl Facts {
                 number(r, format!("{at}.{op}[1]"), filters)?;
                 Ok(ValueType::Double)
             }
+        }
+    }
+
+    /// The type of `name`, a field of a row of `anchor` a formula names:
+    /// one of its own columns, of a type a fact has — no relation, no
+    /// keyed value and no fact defined.
+    fn row_field(&self, anchor: &Subject, name: &str) -> Result<ValueType, DefinitionError> {
+        let error = |cause| DefinitionError::Field {
+            field: name.to_owned(),
+            cause: Box::new(cause),
+        };
+        let names: Vec<&str> = name.split('.').collect();
+        if names.iter().any(|n| n.is_empty()) {
+            return Err(error(Cause::Path(PathError::Empty {
+                path: name.to_owned(),
+            })));
+        }
+        if names.len() > 1 {
+            return Err(error(Cause::Unsupported(
+                "a path through a relation, as a field of a formula,",
+            )));
+        }
+        match self.resolve_fact(anchor, &names, true) {
+            Ok(Resolved {
+                target: Target::Field(field),
+                ..
+            }) => Ok(ValueType::of(field.ty()).expect("a usable field")),
+            Ok(_) | Err((_, Cause::Unsupported(_))) => Err(error(Cause::Unsupported(
+                "a fact that is no column, as a field of a formula,",
+            ))),
+            Err((_, cause)) => Err(error(cause)),
         }
     }
 
@@ -972,6 +1029,52 @@ mod tests {
             define(Formula::from(Aggregation::count("orders_by_customer")) * f64::NAN),
             Err(DefinitionError::NotFinite(_))
         ));
+    }
+
+    #[test]
+    fn a_field_of_the_row_is_one_of_its_own_columns() {
+        let mut facts = Facts::new(sample());
+        let at = |facts: &mut Facts, formula: Formula| {
+            facts
+                .define_at("orders", "fact", formula)
+                .map(|()| facts.defined("orders", "fact"))
+        };
+        let spent = || Formula::from(Aggregation::count("customer.orders_by_customer"));
+        assert_eq!(
+            at(&mut facts, Formula::field("total") - spent()),
+            Ok(Some(ValueType::Double))
+        );
+        assert_eq!(
+            at(&mut Facts::new(sample()), Formula::field("status")),
+            Ok(Some(ValueType::String))
+        );
+        let (part, error) =
+            *at(&mut Facts::new(sample()), spent() - Formula::field("totl")).unwrap_err();
+        assert_eq!(part, ".formula.subtract[1].field");
+        assert!(
+            matches!(&error, DefinitionError::Field { field, cause }
+                if field == "totl" && matches!(**cause, Cause::Path(PathError::Missing { .. }))),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the field `totl` of the row: `totl`: `orders` has no field or relation `totl`"
+        );
+        let (part, error) =
+            *at(&mut Facts::new(sample()), Formula::field("status") * 2.0).unwrap_err();
+        assert_eq!(part, ".formula.multiply[0].field");
+        assert_eq!(
+            error,
+            DefinitionError::FieldNotANumber {
+                field: "status".into(),
+                ty: ValueType::String,
+            }
+        );
+        for name in ["customer.vip", "customer", "", "customer_id."] {
+            let (part, error) = *at(&mut Facts::new(sample()), Formula::field(name)).unwrap_err();
+            assert_eq!(part, ".formula.field", "{name}");
+            assert!(matches!(error, DefinitionError::Field { .. }), "{error:?}");
+        }
     }
 
     #[test]

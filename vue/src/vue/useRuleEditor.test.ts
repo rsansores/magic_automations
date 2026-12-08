@@ -403,6 +403,49 @@ describe('useRuleEditor', () => {
     scope.stop()
   })
 
+  it('offers the subject’s own fields as terms of a formula, numbers where arithmetic takes them', async () => {
+    const definition = ref<Definition>({
+      subject: 'orders',
+      trigger: { on: 'manual' },
+      guards: {},
+      actions: [{ do: 'notify', audience: 'managers', title: 'x', body: '-' }],
+      time_zone: 'UTC',
+    })
+    const { e, scope } = editor(definition)
+    e.addFact()
+    e.setTermKind(0, [], 'field')
+    expect(e.term(0, [])).toEqual({ field: 'customer_id' })
+    expect(e.columnsAt(0, []).map((f) => f.path)).toEqual([
+      'id',
+      'customer_id',
+      'total',
+      'status',
+      'placed_at',
+    ])
+    e.setColumn(0, [], 'total')
+    e.combine(0, [], 'subtract')
+    expect(e.columnsAt(0, [1]).map((f) => f.path)).toEqual(['customer_id', 'total'])
+    e.setTermKind(0, [1], 'field')
+    e.setColumn(0, [1], 'customer_id')
+    e.renameFact(0, 'gap')
+    expect(e.draft.value.facts).toEqual([
+      { name: 'gap', formula: { subtract: [{ field: 'total' }, { field: 'customer_id' }] } },
+    ])
+    expect(e.factOf('gap')).toMatchObject({ kind: 'calculated', valueType: 'double' })
+    e.condition.add('gap')
+    e.condition.update(0, { op: 'gt', value: 500 })
+    expect(e.draft.value.condition).toBe('gap > 500.0')
+    expect(e.problems.value).toEqual([])
+    await nextTick()
+    expect(e.sentence.value.facts).toEqual(['gap is total minus customer_id'])
+    // A text, where arithmetic takes a number, is named where it is.
+    e.setColumn(0, [1], 'status')
+    expect(e.problemAt('facts[0].formula.subtract[1].field')).toBe(
+      'Arithmetic takes numbers, and this is not one.',
+    )
+    scope.stop()
+  })
+
   it('shows the server’s refusal of a calculated fact beside the part it names', () => {
     const rule: Definition = {
       ...(rules[2]!.definition as Definition),

@@ -1,8 +1,8 @@
 // A rule's own calculated facts as an editor builds them: each a name and a
 // formula — an aggregation of the rows of a related list (how many, their
 // sum, average, least, greatest or latest value of a field), of the rows a
-// filter keeps, within a window of their time; a number; or arithmetic of
-// two formulas. What a picker offers is what the crate takes
+// filter keeps, within a window of their time; a field of the subject's own
+// row; a number; or arithmetic of two formulas. What a picker offers is what the crate takes
 // (`Facts::define`), and every function here returns a new value and leaves
 // the one it was given as it was.
 
@@ -31,7 +31,7 @@ export const ARITHMETIC: readonly Arithmetic[] = ['add', 'subtract', 'multiply',
 
 /** The most calculated facts a rule has of its own. */
 export const MOST_FACTS = 16
-/** The most aggregations and numbers one formula has. */
+/** The most aggregations, fields and numbers one formula has. */
 export const MOST_TERMS = 16
 
 /** An ASCII letter or `_`, then letters, digits and `_`. */
@@ -169,6 +169,20 @@ export function rowField(
   return rowFieldsOf(listing, walked.element, path.split('.').length - 1).find((f) => f.path === path)
 }
 
+/** The fields of the subject's own row a formula can name: its columns
+ * that have a value — no relation, no keyed value, no fact defined — and,
+ * where arithmetic takes them, only numbers. */
+export function columnsOf(listing: Listing, subject: string, numbers = false): FactOption[] {
+  return factsOf(listing, subject, { depth: 0 }).filter(
+    (f) => f.kind === 'field' && (!numbers || f.valueType === 'int' || f.valueType === 'double'),
+  )
+}
+
+/** The column `name` of the subject's own row; undefined when it is none. */
+export function columnOf(listing: Listing, subject: string, name: string): FactOption | undefined {
+  return columnsOf(listing, subject).find((f) => f.path === name)
+}
+
 // ---------------------------------------------------------------- windows
 
 /** A window's unit: hours, days, or the same weekday of weeks. */
@@ -208,13 +222,14 @@ export function windowOf(window: WindowLength): TimeWindow {
  * on the way, 0 the left and 1 the right. */
 export type TermPath = readonly (0 | 1)[]
 
-/** A formula's arithmetic, or null for an aggregation or a number. */
+/** A formula's arithmetic, or null for an aggregation, a field or a number. */
 export function arithmeticOf(formula: Formula): Arithmetic | null {
   for (const op of ARITHMETIC) if (op in formula) return op
   return null
 }
 
-/** The two sides of an arithmetic; null for an aggregation or a number. */
+/** The two sides of an arithmetic; null for an aggregation, a field or a
+ * number. */
 export function sidesOf(formula: Formula): [Formula, Formula] | null {
   const op = arithmeticOf(formula)
   return op ? (formula as Record<Arithmetic, [Formula, Formula]>)[op] : null
@@ -245,7 +260,7 @@ export function replaceTerm(formula: Formula, path: TermPath, term: Formula): Fo
 }
 
 /** Where the term at `path` is, as the crate names a part of a calculated
- * fact: `.formula.divide[0].aggregate`, `.formula.number`. */
+ * fact: `.formula.divide[0].aggregate`, `.formula.field`, `.formula.number`. */
 export function termPart(formula: Formula, path: TermPath): string {
   let part = '.formula'
   let at: Formula | undefined = formula
@@ -256,12 +271,13 @@ export function termPart(formula: Formula, path: TermPath): string {
     at = sidesOf(at)![side]
   }
   if (at && 'aggregate' in at) return `${part}.aggregate`
+  if (at && 'field' in at) return `${part}.field`
   if (at && 'number' in at) return `${part}.number`
   return part
 }
 
-/** Every aggregation and number of a formula, each with its path, left to
- * right. */
+/** Every aggregation, field and number of a formula, each with its path,
+ * left to right. */
 export function termsOf(formula: Formula): { term: Formula; path: (0 | 1)[] }[] {
   const sides = sidesOf(formula)
   if (!sides) return [{ term: formula, path: [] }]
@@ -294,9 +310,10 @@ export function factParts(fact: CalculatedFact): string[] {
 
 /** The type of a formula's values, as the crate types it: a count an `int`,
  * a sum an `int` over integers and a `double` otherwise, an average a
- * `double`, the rest their field's type, and arithmetic and numbers a
- * `double`; null when it does not type. */
+ * `double`, the rest their field's type, a field of the row its own, and
+ * arithmetic and numbers a `double`; null when it does not type. */
 export function valueTypeOf(listing: Listing, subject: string, formula: Formula): ValueType | null {
+  if ('field' in formula) return columnOf(listing, subject, formula.field)?.valueType ?? null
   if (!('aggregate' in formula)) return 'double'
   const a = formula.aggregate
   if (a.function === 'count') return 'int'
@@ -357,6 +374,13 @@ export function nameTaken(listing: Listing, definition: Definition, name: string
     (subject?.relations.some((r) => r.name === name) ?? false) ||
     (definition.facts ?? []).some((f, i) => i !== except && f.name === name)
   )
+}
+
+/** The first number of the subject's own row, else its first field, or
+ * none: what a term that is a field starts with. */
+export function newField(listing: Listing, subject: string, numbers = false): Formula {
+  const first = columnsOf(listing, subject, true)[0] ?? (numbers ? undefined : columnsOf(listing, subject)[0])
+  return { field: first?.path ?? '' }
 }
 
 /** A name for a new fact that nothing of the subject has: `fact_1`,
