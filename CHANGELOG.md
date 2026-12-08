@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.0 — unreleased
+## 0.14.0 — 2026-12-08
 
 What became of the messages the engine sent: each carries its job's
 reference, and a status its provider posts of it is recorded against the
