@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.0 — unreleased
+## 0.13.0 — 2026-12-08
 
 A shared fact renamed without a new version of the rules that name it,
 approvals answered in the application's transaction and listed by owner,
