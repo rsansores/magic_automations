@@ -710,10 +710,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
     const { least, most } = thresholds.value
     const at = work.value.ask?.threshold ?? least
     const kept = at >= 0 && at <= 1 ? at : least
-    return {
-      min: Math.min(Math.floor(least * 100 + 1e-9) / 100, kept),
-      max: Math.max(Math.ceil(most * 100 - 1e-9) / 100, kept),
-    }
+    const down = (n: number) => Math.floor(n * 100 + 1e-9) / 100
+    const up = (n: number) => Math.ceil(n * 100 - 1e-9) / 100
+    return { min: down(Math.min(least, kept)), max: up(Math.max(most, kept)) }
   })
   /** The least confidence a slider moved to: the nearest of the
    * thresholds. */

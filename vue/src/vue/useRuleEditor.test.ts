@@ -195,6 +195,23 @@ describe('useRuleEditor', () => {
     e.setThreshold('0.32')
     expect(e.problemAt('ask.threshold')).toBe('A confidence is from 0.333 to 0.99.')
     scope.stop()
+    // A kept threshold not in hundredths widens the slider in hundredths,
+    // both ends reachable.
+    for (const [threshold, scale] of [
+      [0.305, { min: 0.3, max: 0.99 }],
+      [0.995, { min: 0.33, max: 1 }],
+    ] as const) {
+      const kept = effectScope()
+      const k = kept.run(() =>
+        useRuleEditor({
+          definition: ref({ ...saved, ask: { ...saved.ask!, threshold } }),
+          catalogue: { ...catalogue, facts: { ...listing, thresholds: { least: 0.333, most: 0.99 } } },
+          locale: 'en',
+        }),
+      )!
+      expect(k.thresholdScale.value).toEqual(scale)
+      kept.stop()
+    }
   })
 
   it('adds, moves and removes actions anywhere in the tree', () => {
