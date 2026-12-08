@@ -50,7 +50,8 @@ job and said in the run log, never going back.
 - **`magic_automations_vue`**: the type `Delivery`, and `Entry` has
   `{ kind: 'delivery' }`. `runsOf` gives each job the furthest status its
   log tells (**`JobView.delivery`**, a **`DeliveryView`**: `status`,
-  `messageId`, `at`, `reason`), whatever order the entries come in, and
+  `messageId`, `at`, `reason`), whatever order the entries come in —
+  afresh after the job is retried by hand (`retrying` of attempt `0`) — and
   `jobStateOf` says `failed` of a job whose message did not get through.
   `RunLog` says it beside the job (`log.delivery.sent`, `.delivered`,
   `.read`, `.failed`, and `log.delivery.failed.reason` with `{reason}`),

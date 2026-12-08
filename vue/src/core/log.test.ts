@@ -57,6 +57,22 @@ describe('a run’s log', () => {
     expect(said('sent', 'failed')).toBe('failed')
     expect(said('failed', 'delivered')).toBe('delivered')
     expect(said('delivered', 'failed')).toBe('delivered')
+    // Retried by hand, the job sends a new message: its status starts afresh;
+    // a retry of its own is no new message.
+    const retried = (attempt: number): LogEntry => ({
+      ...delivery(2, 'sent'),
+      entry: {
+        kind: 'action',
+        job: 9,
+        step: 'actions[0]',
+        action: 'send',
+        outcome: { outcome: 'retrying', attempt, at: '2026-12-01T10:00:00Z', reason: 'retried by hand' },
+      },
+    })
+    const afresh = runOf([delivery(1, 'failed'), retried(0), { ...delivery(3, 'sent') }])!.rows[0]!.jobs[0]!
+    expect([afresh.delivery?.status, jobStateOf(afresh)]).toEqual(['sent', 'waiting'])
+    const again = runOf([delivery(1, 'failed'), retried(1), { ...delivery(3, 'sent') }])!.rows[0]!.jobs[0]!
+    expect(again.delivery?.status).toBe('failed')
     // A job known only by its status still says where it is in the rule,
     // and its run, whose start is further back, is not said to be running.
     const late = runOf([delivery(1, 'sent')])!

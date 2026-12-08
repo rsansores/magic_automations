@@ -290,7 +290,8 @@ pub enum Outcome {
     },
     /// It failed for a while: it runs again later.
     Retrying {
-        /// Which attempt failed, from 1.
+        /// Which attempt failed, from 1; `0` for a dead job retried by hand
+        /// ([`Engine::retry`]), whose message's status starts afresh.
         attempt: i32,
         /// When it runs again.
         #[serde(with = "moment")]

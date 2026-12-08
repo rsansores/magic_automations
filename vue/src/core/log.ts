@@ -200,6 +200,9 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
       j.action = e.action
       j.outcomes.push(e.outcome)
       j.outcome = e.outcome
+      // Retried by hand (attempt 0): it sends a new message, whose status
+      // starts afresh, as the crate's does.
+      if (e.outcome.outcome === 'retrying' && e.outcome.attempt === 0) j.delivery = null
       if (e.outcome.outcome === 'done' && e.outcome.cost) run.cost = add(run.cost, e.outcome.cost)
       break
     }

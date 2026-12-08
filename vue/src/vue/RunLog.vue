@@ -20,7 +20,11 @@ defineExpose({ log })
 </script>
 
 <template>
-  <article v-if="run" class="ma-run" :data-outcome="run.outcome?.outcome ?? 'running'">
+  <article
+    v-if="run"
+    class="ma-run"
+    :data-outcome="run.partial ? 'partial' : (run.outcome?.outcome ?? 'running')"
+  >
     <header>
       <h3>{{ t('log.title', { run: run.run }) }}</h3>
       <p v-if="run.cause">{{ log.sayCause(run.cause) }}</p>

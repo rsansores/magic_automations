@@ -1007,7 +1007,9 @@ it stays delivered. A reference names one message: a notifier that tells
 several people gives one of them the job's reference, or each its own,
 for the statuses of messages that share one are taken as one message's.
 The provider's moment, where it gives one, is the entry's `at`; a
-retried job sends a new message, and forgets its last one's status.
+retried job sends a new message, and forgets its last one's status — a
+status of the last message that arrives after the retry is taken as the
+new one's, its `message_id` telling them apart in the log.
 `record_delivery` says whether it recorded
 the status: not one of another owner's job, of a job `Engine::prune`
 deleted, nor one whose reference `JobId::from_reference` does not read —

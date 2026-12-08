@@ -921,7 +921,8 @@ result?: unknown,
  */
 cost?: Cost | null, } | { "outcome": "retrying", 
 /**
- * Which attempt failed, from 1.
+ * Which attempt failed, from 1; `0` for a dead job retried by hand
+ * ([`Engine::retry`]), whose message's status starts afresh.
  */
 attempt: number, 
 /**
