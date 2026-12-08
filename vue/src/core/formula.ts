@@ -335,6 +335,7 @@ export function withRuleFacts(
   const own = (definition.facts ?? []).filter((_, i) => only?.(i) ?? true)
   if (own.length === 0) return listing
   return {
+    ...listing,
     subjects: listing.subjects.map((s) =>
       s.name !== definition.subject
         ? s

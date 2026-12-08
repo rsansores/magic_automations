@@ -36,6 +36,7 @@ export function withSharedFacts(
   })
   if (seen.length === 0) return listing
   return {
+    ...listing,
     subjects: listing.subjects.map((subject) => {
       const here = seen.filter((s) => s.subject === subject.name)
       if (here.length === 0) return subject

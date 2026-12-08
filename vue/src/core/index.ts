@@ -7,6 +7,11 @@ export {
   ruleSubjects,
   eventsName,
   factsOf,
+  factsToTell,
+  namesARow,
+  searchFacts,
+  thresholdsOf,
+  withinThresholds,
   factAt,
   eventsOf,
   operationsOf,
@@ -142,6 +147,6 @@ export type { RunView, RowView, JobView, AiView, JobState, DeliveryView } from '
 export { stateOf, statusOf, ruleRow, searchRules, fold, versionRows } from './rules.js'
 export type { RuleState, RuleRow, VersionRow } from './rules.js'
 export { parseMoment } from './time.js'
-export { count, moment, amount, normalizeLocale } from './format.js'
+export { count, moment, amount, confidence, normalizeLocale } from './format.js'
 export { builtinMessages, mergeMessages, translator } from './i18n.js'
 export type { Messages, MessageTable, Message, Plural, Locale, Translate } from './i18n.js'

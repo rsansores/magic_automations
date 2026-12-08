@@ -15,8 +15,10 @@ import type {
   ListedFact,
   ListedSubject,
   SharedFact,
+  Thresholds,
   ValueType,
 } from './contract/types.js'
+import { fold } from './rules.js'
 
 /** An event type a rule can listen to. */
 export interface EventType {
@@ -195,6 +197,58 @@ export function factAt(listing: Listing, subject: string, path: string): FactOpt
   }
   const fact = at?.facts.find((f) => f.name === names[names.length - 1])
   return fact && at ? option(fact, at.name, via) : undefined
+}
+
+/** Whether the fact `name` of `subject` is an id: a number or a uuid that
+ * names a row rather than says something of one — a column of its key, or
+ * of a relation's to one row (a foreign key, `customer_id`). An id means
+ * nothing to a person reading a row, nor to the AI; a key in words — a
+ * code, a status a lookup lists — does, and is no id. */
+export function namesARow(subject: ListedSubject, name: string): boolean {
+  const type = subject.facts.find((f) => f.name === name && f.kind === 'field')?.field_type
+  return (
+    (type === 'integer' || type === 'uuid') &&
+    ((subject.key?.includes(name) ?? false) ||
+      subject.relations.some((r) => !r.many && r.columns.includes(name)))
+  )
+}
+
+/** The facts the AI can be told of a row of `subject`: those a condition
+ * can name (`factsOf`), but the ids — the numbers and uuids of a key's
+ * columns and a foreign key's, of the subject or of a row a path reaches
+ * (`namesARow`). */
+export function factsToTell(listing: Listing, subject: string, options: FactsOptions = {}): FactOption[] {
+  return factsOf(listing, subject, options).filter((fact) => {
+    const owner = subjectOf(listing, fact.owner)
+    return !(owner && namesARow(owner, fact.name))
+  })
+}
+
+/** The facts of `facts` whose name — as `name` says it — or path holds
+ * every word of `query`, case and accents aside; every one for no query. */
+export function searchFacts(
+  facts: FactOption[],
+  query: string,
+  name: (path: string) => string = (path) => path,
+): FactOption[] {
+  const words = fold(query).split(/\s+/).filter(Boolean)
+  if (words.length === 0) return facts
+  return facts.filter((fact) => {
+    const text = fold(`${name(fact.path)} ${fact.path}`)
+    return words.every((w) => text.includes(w))
+  })
+}
+
+/** The thresholds an AI condition may be saved with: the listing's, which
+ * `Engine::listing` gives as the application set them; from 0 to 1 for a
+ * listing that says none. */
+export function thresholdsOf(listing: Listing): Thresholds {
+  return (listing as Partial<Listing>).thresholds ?? { least: 0, most: 1 }
+}
+
+/** `threshold` within `thresholds`: the nearest of them. */
+export function withinThresholds(threshold: number, thresholds: Thresholds): number {
+  return Math.min(thresholds.most, Math.max(thresholds.least, threshold))
 }
 
 /** The event types a rule about `subject` can listen to. */

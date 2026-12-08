@@ -27,6 +27,9 @@ const numberFormat = cached((locale) => new Intl.NumberFormat(locale, { maximumF
 const dateTimeFormat = cached(
   (locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }),
 )
+const confidenceFormat = cached(
+  (locale) => new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+)
 const amountFormat = cached((locale) => new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 }))
 export const pluralRules = cached((locale) => new Intl.PluralRules(locale))
 
@@ -46,4 +49,9 @@ export function moment(at: number, locale: string): string {
  * bills in its own. */
 export function amount(n: number, locale: string): string {
   return amountFormat(locale).format(n)
+}
+
+/** A confidence, from 0 to 1, to two decimals: 0.85. */
+export function confidence(n: number, locale: string): string {
+  return confidenceFormat(locale).format(n)
 }

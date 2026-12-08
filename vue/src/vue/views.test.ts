@@ -98,6 +98,39 @@ describe('the rule editor', () => {
     expect(html).not.toContain('value="status | money"')
   })
 
+  it('draws the facts the AI is told and what a yes extracts as chips, and the threshold as a slider', async () => {
+    const asking: Definition = {
+      ...rules[0]!.definition,
+      subject: 'orders',
+      ask: {
+        question: 'Late {{total}}?',
+        facts: ['total', 'customer.name'],
+        fields: ['date'],
+        threshold: 0.85,
+      },
+    }
+    const html = await render(RuleEditor, {
+      definition: asking,
+      catalogue: { ...catalogue, facts: { ...listing, thresholds: { least: 0.5, most: 0.99 } } },
+      names: { fact: (_: string, path: string) => (path === 'customer.name' ? 'Customer' : path) },
+    })
+    const step = html.slice(html.indexOf('data-step="ask"'), html.indexOf('data-step="do"'))
+    const chips = [...step.matchAll(/class="ma-chip-label">([^<]*)</g)].map((m) => m[1])
+    // The facts told, then what a yes extracts.
+    expect(chips).toEqual(['total', 'Customer', 'date'])
+    expect(step).toContain('aria-label="Take out Customer"')
+    expect(step).toContain('role="combobox"')
+    expect(step).not.toContain('type="checkbox"')
+    const options = [...step.matchAll(/role="option"[^>]*>\s*([^<]*?)\s*</g)].map((m) => m[1])
+    expect(options).not.toContain('total')
+    expect(options).not.toContain('Customer')
+    expect(options).not.toContain('id')
+    expect(options).not.toContain('customer_id')
+    expect(options).toContain('customer.district.name')
+    expect(step).toMatch(/type="range" min="0.5" max="0.99" step="0.01"/)
+    expect(text(step)).toContain('0.85')
+  })
+
   it('offers an owner’s facts as fields, a list’s options as the values to pick', async () => {
     const definition: Definition = {
       subject: 'orders',

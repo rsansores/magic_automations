@@ -51,6 +51,9 @@ export default {
         {
           "name": "customer",
           "target": "customers",
+          "columns": [
+            "customer_id"
+          ],
           "many": false,
           "description": null
         }
@@ -152,18 +155,27 @@ export default {
         {
           "name": "customer_values_by_customer",
           "target": "customer_values",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         },
         {
           "name": "district",
           "target": "districts",
+          "columns": [
+            "district_id"
+          ],
           "many": false,
           "description": null
         },
         {
           "name": "orders_by_customer",
           "target": "orders",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         }
@@ -199,6 +211,9 @@ export default {
         {
           "name": "customers_by_district",
           "target": "customers",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         }
@@ -252,6 +267,9 @@ export default {
         {
           "name": "order",
           "target": "orders",
+          "columns": [
+            "order_id"
+          ],
           "many": false,
           "description": null
         }
@@ -314,16 +332,26 @@ export default {
         {
           "name": "customer",
           "target": "customers",
+          "columns": [
+            "customer_id"
+          ],
           "many": false,
           "description": null
         },
         {
           "name": "order_values_by_order",
           "target": "order_values",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         }
       ]
     }
-  ]
+  ],
+  "thresholds": {
+    "least": 0.0,
+    "most": 1.0
+  }
 } satisfies Listing

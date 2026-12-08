@@ -26,7 +26,7 @@ use crate::engine::{
     Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId, RuleStatus, Saving, Schedule,
     SharedFact, TimeOfDay, Trigger, Variable, Version, WaitingApproval,
 };
-use crate::{Aggregation, Formula, Function, Window};
+use crate::{Aggregation, Formula, Function, Thresholds, Window};
 use std::borrow::Cow;
 use utoipa::openapi::schema::{
     AdditionalProperties, AnyOfBuilder, ArrayBuilder, Discriminator, KnownFormat, Object,
@@ -51,6 +51,7 @@ const ACTION_APPROVAL: &str = "AutomationApprovalAction";
 const TEMPLATE_CONTENT: &str = "AutomationTemplateContent";
 const TEXT_CONTENT: &str = "AutomationTextContent";
 const OPERATION_INPUT: &str = "AutomationOperationInput";
+const AI_CONDITION: &str = "AutomationAiCondition";
 
 /// A name a fact or a field the AI extracts has.
 const NAME: &str = "^[A-Za-z_][A-Za-z0-9_]*$";
@@ -636,19 +637,22 @@ fn ai_condition() -> RefOr<Schema> {
             ),
         ),
     )
-    .property(
-        "threshold",
-        ObjectBuilder::new()
-            .schema_type(Type::Number)
-            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Double)))
-            .minimum(Some(0.0))
-            .maximum(Some(1.0))
-            .description(Some(
-                "The least confidence, from 0 to 1, of a yes that fires.",
-            )),
-    )
+    .property("threshold", threshold(Thresholds::ANY))
     .required("threshold")
     .into()
+}
+
+/// An AI condition's threshold, one of `thresholds`.
+fn threshold(thresholds: Thresholds) -> ObjectBuilder {
+    let Thresholds { least, most, .. } = thresholds;
+    ObjectBuilder::new()
+        .schema_type(Type::Number)
+        .format(Some(SchemaFormat::KnownFormat(KnownFormat::Double)))
+        .minimum(Some(least))
+        .maximum(Some(most))
+        .description(Some(format!(
+            "The least confidence of a yes that fires, from {least} to {most}."
+        )))
 }
 
 component!(Action, "AutomationAction", action, |s: &mut Schemas| {
@@ -1571,6 +1575,60 @@ fn invalid_code() -> RefOr<Schema> {
              reads and does not check, each named for what is wrong.",
         ))
         .into()
+}
+
+/// The confidences an application takes as an AI condition's threshold,
+/// laid over a document that holds the schemas of a rule ([`Modify`]): the
+/// `threshold` of `AutomationAiCondition` is bounded and described as the
+/// engine checks it ([`Builder::thresholds`](crate::engine::Builder::thresholds)),
+/// in place of from 0 to 1. A document without the schema is left as it is.
+///
+/// The schema is one, of what is sent and of what is answered. A rule
+/// saved before the range was narrowed holds the threshold it was saved
+/// with, which may be outside it: it is answered with it, and saved again
+/// keeping it. An application that builds its engine with its range from
+/// its first rule has none.
+///
+/// ```
+/// use magic_automations::openapi::AiThresholds;
+/// use magic_automations::Thresholds;
+/// use utoipa::{Modify, OpenApi};
+///
+/// #[derive(OpenApi)]
+/// #[openapi(components(schemas(magic_automations::engine::Saving)))]
+/// struct Api;
+///
+/// let mut api = Api::openapi();
+/// // The engine's: `engine.thresholds()`.
+/// AiThresholds::new(Thresholds::within(0.5..=0.99)).modify(&mut api);
+/// let json = serde_json::to_value(&api).unwrap();
+/// let threshold = &json["components"]["schemas"]["AutomationAiCondition"]["properties"]["threshold"];
+/// assert_eq!((threshold["minimum"].as_f64(), threshold["maximum"].as_f64()), (Some(0.5), Some(0.99)));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AiThresholds(Thresholds);
+
+impl AiThresholds {
+    /// `thresholds`, the engine's
+    /// ([`Engine::thresholds`](crate::engine::Engine::thresholds)).
+    pub fn new(thresholds: Thresholds) -> Self {
+        AiThresholds(thresholds)
+    }
+}
+
+impl Modify for AiThresholds {
+    fn modify(&self, openapi: &mut OpenApi) {
+        let Some(components) = openapi.components.as_mut() else {
+            return;
+        };
+        let Some(RefOr::T(Schema::Object(condition))) = components.schemas.get_mut(AI_CONDITION)
+        else {
+            return;
+        };
+        condition
+            .properties
+            .insert("threshold".to_owned(), threshold(self.0).into());
+    }
 }
 
 /// The operations an application's executor runs, each with the schema of

@@ -672,10 +672,95 @@ input[type='checkbox'] {
 .ma-field:has(.ma-insert) > textarea {
   width: 100%;
 }
-.ma-step[data-step='ask'] fieldset.ma-field {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px 16px;
+/* The facts the AI is told: chips, and a search that adds one. */
+.ma-fact-picker {
+  width: min(520px, 100%);
+}
+.ma-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ma-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+  background: var(--ai-soft);
+  color: var(--ai);
+  font-size: 13px;
+}
+.ma-chip[data-invalid] {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.ma-ask-fields {
+  width: min(520px, 100%);
+}
+.ma-ask-fields > input {
   width: 100%;
+}
+.ma-chip-remove {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 15px;
+  line-height: 1;
+}
+.ma-fact-search {
+  position: relative;
+  width: 100%;
+}
+.ma-fact-search input {
+  width: 100%;
+}
+.ma-fact-options {
+  position: absolute;
+  z-index: 10;
+  inset: calc(100% + 4px) 0 auto;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(16 24 40 / 12%);
+}
+.ma-fact-option {
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ma-fact-option[aria-selected='true'],
+.ma-fact-option:hover {
+  background: var(--ai-soft);
+}
+/* The least confidence: a slider, its value beside it. */
+.ma-threshold {
+  grid-template-columns: minmax(0, 320px) auto;
+  align-items: center;
+  column-gap: 12px;
+}
+.ma-threshold > .ma-label,
+.ma-threshold > .ma-problem {
+  grid-column: 1 / -1;
+}
+.ma-threshold input[type='range'] {
+  width: 100%;
+  accent-color: var(--ai);
+}
+.ma-threshold-value {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ai);
 }
 .ma-step[data-step='limits'] .ma-field:has(input[type='time']) {
   display: flex;

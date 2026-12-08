@@ -103,8 +103,34 @@ describe('a draft', () => {
     expect(problemsOf(event, catalogue).map((p) => p.code)).toEqual(['no_event', 'no_action'])
   })
 
+  it('refuses a threshold outside the application’s', () => {
+    const asking = (threshold: number): Definition => ({
+      ...emptyDefinition('orders'),
+      ask: { question: 'Late?', facts: [], fields: [], threshold },
+      actions: [{ do: 'notify', audience: 'a', title: 't', body: 'b' }],
+    })
+    const narrowed = { facts: { ...listing, thresholds: { least: 0.5, most: 0.99 } } }
+    const at = (threshold: number) =>
+      problemsOf(asking(threshold), narrowed).filter((p) => p.part === 'ask.threshold')
+    expect(at(0.49)).toEqual([
+      { part: 'ask.threshold', code: 'threshold', params: { least: 0.5, most: 0.99 } },
+    ])
+    expect(at(1)).toHaveLength(1)
+    expect(at(0.5)).toEqual([])
+    expect(at(0.99)).toEqual([])
+    expect(problemsOf(asking(0.3), { facts: listing }).filter((p) => p.part === 'ask.threshold')).toEqual([])
+    // Kept from the version saved before the thresholds narrowed, it is taken.
+    const kept = (threshold: number) =>
+      problemsOf(asking(threshold), narrowed, { previous: asking(0.3) }).filter(
+        (p) => p.part === 'ask.threshold',
+      )
+    expect(kept(0.3)).toEqual([])
+    expect(kept(0.4)).toHaveLength(1)
+  })
+
   it('refuses an event rule about rows a key of several columns names', () => {
     const lines = {
+      ...listing,
       subjects: [{ ...listing.subjects[0]!, name: 'lines', key: ['order_id', 'product_id'] }],
     }
     const event: Definition = {

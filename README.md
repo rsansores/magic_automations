@@ -942,7 +942,13 @@ whatever its row-level security reads — so a rule sees what its identity
 may. The condition decides; for the rows it holds of, and only those, the
 AI condition (`AiCondition`: a question, the facts the AI is told, the
 fields it extracts, a least confidence) asks the application's `Ai`, whose
-yes or no, confidence, fields and cost are logged. The AI is told the
+yes or no, confidence, fields and cost are logged; a yes of less than the
+least confidence does not fire. That threshold is a confidence from 0 to 1,
+or from what the application allows: `Engine::builder(..).thresholds(0.5..=0.99)`
+refuses a rule saved with any other at `ask.threshold`
+(`InvalidCode::Threshold`), while one saved before the range was narrowed
+still runs, and is saved again — edited, or a shared fact it names
+renamed — as long as it keeps that threshold. The AI is told the
 facts the condition lists and no other: a `{{fact}}` its question quotes
 must be one of them, or the rule is refused (`ask.question`), and the
 question is filled with those alone. An `Ask` action is held to its own
@@ -1234,7 +1240,9 @@ stored, and `Definition::from_json` reads what an editor sends: a key no
 rule has, or anything else that does not read, is an `Invalid` at its part.
 An editor that shares facts sends a `Saving` (`Saving::from_json`), whose
 refusals name a part of it (`definition.condition`, `create[0].name`). `Facts::listing` lists every subject, the facts a path reaches on
-it and its relations, for an editor's pickers.
+it and its relations (each with the columns it joins on), for an editor's
+pickers; `Engine::listing` lists them for an owner, with the engine's
+`thresholds`, which an editor bounds its threshold by.
 [`magic_automations_vue`](vue/README.md) is the editor over them, released
 with the crate at its version; its types are generated from these.
 
@@ -1255,7 +1263,8 @@ Every schema is named `Automation…` (`AutomationDefinition`,
 `AutomationAction`), so none takes the place of one of the application's,
 and is a contract a stranger can call from: every type and property
 described, and every text, number and list sent bounded as the engine
-checks it (the bounds above, a confidence from 0 to 1, a most per hour from
+checks it (the bounds above, a confidence from 0 to 1 — the application's
+range with `openapi::AiThresholds` — a most per hour from
 1; an interval, a window, a schedule and a time of day as patterned text,
 to the engine's ranges). A trigger (`on`) and an action (`do`) are a
 `oneOf` of named alternatives with a discriminator mapping each tag to one;
@@ -1273,11 +1282,22 @@ fills each `{{…}}` of an input's texts with a fact of the row, and holds
 them to the bounds above: an input's schema takes a text with `{{…}}`
 wherever a value may come from a fact, and is no looser than those bounds.
 
+A schema is a type's, the same in every document, so the threshold of
+`AutomationAiCondition` says 0 to 1 whatever the engine allows. An
+application that narrows it lays its range over the document with
+`openapi::AiThresholds::new(engine.thresholds())` (or
+`Thresholds::within` of the range it builds the engine with), and its
+document bounds and describes the threshold as the engine checks it. A
+rule saved before the range was narrowed keeps the threshold it had, which
+may be outside it: an application that narrows its range from its first
+rule answers none.
+
 ```rust
 # #[cfg(feature = "utoipa")]
 # mod example {
 use magic_automations::engine::{Invalid, Rule, Saving};
-use magic_automations::openapi::OperationInputs;
+use magic_automations::openapi::{AiThresholds, OperationInputs};
+use magic_automations::Thresholds;
 use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
 use utoipa::{Modify, OpenApi};
 
@@ -1307,6 +1327,8 @@ fn document() -> utoipa::openapi::OpenApi {
         .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)));
     let mut api = Api::openapi();
     OperationInputs::new().operation("hold_order", hold).modify(&mut api);
+    // The engine's: `Engine::thresholds`.
+    AiThresholds::new(Thresholds::within(0.5..=0.99)).modify(&mut api);
     api
 }
 # }

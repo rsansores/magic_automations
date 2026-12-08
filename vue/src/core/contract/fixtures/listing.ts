@@ -96,12 +96,18 @@ export default {
         {
           "name": "district",
           "target": "districts",
+          "columns": [
+            "district_id"
+          ],
           "many": false,
           "description": null
         },
         {
           "name": "orders_by_customer",
           "target": "orders",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         }
@@ -137,18 +143,27 @@ export default {
         {
           "name": "customers_by_district",
           "target": "customers",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         },
         {
           "name": "transfers_by_destination",
           "target": "transfers",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         },
         {
           "name": "transfers_by_origin",
           "target": "transfers",
+          "columns": [
+            "id"
+          ],
           "many": true,
           "description": null
         }
@@ -215,6 +230,9 @@ export default {
         {
           "name": "customer",
           "target": "customers",
+          "columns": [
+            "customer_id"
+          ],
           "many": false,
           "description": null
         }
@@ -259,16 +277,26 @@ export default {
         {
           "name": "destination",
           "target": "districts",
+          "columns": [
+            "destination_id"
+          ],
           "many": false,
           "description": null
         },
         {
           "name": "origin",
           "target": "districts",
+          "columns": [
+            "origin_id"
+          ],
           "many": false,
           "description": null
         }
       ]
     }
-  ]
+  ],
+  "thresholds": {
+    "least": 0.0,
+    "most": 1.0
+  }
 } satisfies Listing

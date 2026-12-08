@@ -7,6 +7,7 @@ import savingInvalid from '../core/contract/fixtures/saving_invalid.js'
 import sharedFacts from '../core/contract/fixtures/shared.js'
 import unknownKey from '../core/contract/fixtures/unknown_key.js'
 import type { Definition, Invalid } from '../core/contract/types.js'
+import { emptyDefinition } from '../core/rule.js'
 import type { Catalogue } from '../core/catalogue.js'
 import { useRuleEditor } from './useRuleEditor.js'
 
@@ -113,7 +114,7 @@ describe('useRuleEditor', () => {
     expect(e.problemsByStep.value.ask).toBe(1)
     e.updateAsk({ question: 'Is {{name}} upset?' })
     expect(e.problemAt('ask.question')).toBe(
-      '{{name}} is not among the facts the AI is told: tick it, or take it out.',
+      '{{name}} is not among the facts the AI is told: add it, or take it out.',
     )
     e.toggleAskFact('name', true)
     e.setAskFields('why, answer 2x')
@@ -128,6 +129,89 @@ describe('useRuleEditor', () => {
     e.setAsk(null)
     expect(e.draft.value.ask).toBeNull()
     scope.stop()
+  })
+
+  it('asks the AI within the application’s thresholds, telling it no id', () => {
+    const narrowed = (least: number, most: number) => {
+      const scope = effectScope()
+      const e = scope.run(() =>
+        useRuleEditor({
+          definition: ref(emptyDefinition('orders')),
+          catalogue: { ...catalogue, facts: { ...listing, thresholds: { least, most } } },
+          locale: 'en',
+        }),
+      )!
+      return { e, scope }
+    }
+    const { e, scope } = narrowed(0.5, 0.99)
+    expect(e.thresholds.value).toEqual({ least: 0.5, most: 0.99 })
+    e.startAsk()
+    expect(e.draft.value.ask?.threshold).toBe(0.8)
+    e.setThreshold('0.3')
+    expect(e.problemAt('ask.threshold')).toBe('A confidence is from 0.5 to 0.99.')
+    e.setThreshold('0.99')
+    expect(e.problemAt('ask.threshold')).toBeNull()
+    const told = e.tellable.value.map((f) => f.path)
+    expect(told).toContain('customer.name')
+    expect(told).not.toContain('id')
+    expect(told).not.toContain('customer_id')
+    expect(e.facts.value.map((f) => f.path)).toContain('customer_id')
+    // The slider spans the thresholds, and a slide is the nearest of them.
+    expect(e.thresholdScale.value).toEqual({ min: 0.5, max: 0.99 })
+    e.slideThreshold('0.2')
+    expect(e.draft.value.ask?.threshold).toBe(0.5)
+    // What a yes extracts: one field at a time, taken out by its place.
+    e.addAskField('date')
+    e.addAskField('amount, why')
+    expect(e.draft.value.ask?.fields).toEqual(['date', 'amount', 'why'])
+    e.removeAskField(1)
+    expect(e.draft.value.ask?.fields).toEqual(['date', 'why'])
+    scope.stop()
+    // 80 % is not allowed: the nearest is.
+    const above = narrowed(0.85, 0.99)
+    above.e.startAsk()
+    expect(above.e.draft.value.ask?.threshold).toBe(0.85)
+    above.scope.stop()
+  })
+
+  it('keeps a threshold the rule was saved with before the thresholds narrowed, and shows it', () => {
+    const saved: Definition = {
+      ...emptyDefinition('orders'),
+      ask: { question: 'Late?', facts: [], fields: [], threshold: 0.3 },
+      actions: [{ do: 'notify', audience: 'sales', title: 't', body: 'b' }],
+    }
+    const scope = effectScope()
+    const e = scope.run(() =>
+      useRuleEditor({
+        definition: ref(saved),
+        catalogue: { ...catalogue, facts: { ...listing, thresholds: { least: 0.333, most: 0.99 } } },
+        locale: 'en',
+      }),
+    )!
+    expect(e.problemAt('ask.threshold')).toBeNull()
+    expect(e.thresholdScale.value).toEqual({ min: 0.3, max: 0.99 })
+    e.slideThreshold('0.31')
+    expect(e.draft.value.ask?.threshold).toBe(0.333)
+    e.setThreshold('0.32')
+    expect(e.problemAt('ask.threshold')).toBe('A confidence is from 0.333 to 0.99.')
+    scope.stop()
+    // A kept threshold not in hundredths widens the slider in hundredths,
+    // both ends reachable.
+    for (const [threshold, scale] of [
+      [0.305, { min: 0.3, max: 0.99 }],
+      [0.995, { min: 0.33, max: 1 }],
+    ] as const) {
+      const kept = effectScope()
+      const k = kept.run(() =>
+        useRuleEditor({
+          definition: ref({ ...saved, ask: { ...saved.ask!, threshold } }),
+          catalogue: { ...catalogue, facts: { ...listing, thresholds: { least: 0.333, most: 0.99 } } },
+          locale: 'en',
+        }),
+      )!
+      expect(k.thresholdScale.value).toEqual(scale)
+      kept.stop()
+    }
   })
 
   it('adds, moves and removes actions anywhere in the tree', () => {

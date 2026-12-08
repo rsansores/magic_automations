@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.15.0 — unreleased
+
+The application decides the thresholds an AI condition may fire on, and
+the editor's "Ask the AI" picks the facts it tells and the fields a yes
+extracts as chips, and its least confidence on a slider bounded by them.
+
+- **`Engine::builder(..).thresholds(RangeInclusive<f64>)`**: the
+  confidences an AI condition's threshold may be when a rule is saved,
+  both ends included — from 0 to 1 by default, and it panics on a range
+  that is empty or not within 0 and 1. A rule saved with another is
+  refused at `ask.threshold`, `InvalidCode::Threshold` ("a confidence is
+  from 0.5 to 0.99"), by `Engine::create`, `Engine::edit`, `Engine::check`,
+  `Engine::check_with` and `Engine::check_saving`. A rule saved before
+  the range was narrowed still runs (a run takes any threshold from 0 to
+  1), and is saved again — edited, or a shared fact it names renamed or
+  changed — as long as it keeps the threshold its version had, as a fact
+  of its own keeps a name a shared fact took after it. **`Engine::thresholds`**
+  says them.
+- **`Thresholds`** (`least`, `most`, `Thresholds::ANY`,
+  `Thresholds::within(range)`, `contains`), and **`Listing::thresholds`**:
+  `Engine::listing` gives the engine's, `Facts::listing` from 0 to 1.
+  **`ListedRelation::columns`**: the subject's columns a relation joins
+  on — a foreign key's, of a relation to one row — which tell an editor
+  which fields are ids.
+- `Engine::describe` tells the AI the range, and its schema bounds
+  `ask.threshold` by it; a drafted threshold outside it is said
+  (`ask.threshold`, refused) and made the nearest to 0.8 within it.
+- **`openapi::AiThresholds`** (`utoipa`): a `Modify` that bounds and
+  describes `AutomationAiCondition.threshold` as the engine checks it,
+  `AiThresholds::new(engine.thresholds())`. A schema is a type's, the same
+  in every document, so without it the document still says 0 to 1. The
+  schema is one of what is sent and what is answered: a rule saved before
+  the range was narrowed may hold, and keep, a threshold outside it.
+- **`magic_automations_vue`**:
+  - `AskStep` draws the facts the AI is told as chips, each named through
+    `names` and taken out by its button, and a search that adds one
+    (**`FactPicker`**, a combobox: the arrows move, Enter adds, Escape
+    closes; **`useFactPicker`** under it). It offers the facts a condition
+    can name but the ids — the numbers and uuids of the key's columns and
+    of a foreign key's, of the subject and of every row a path reaches
+    (**`factsToTell`**, **`namesARow`**); a key in words, a code or a
+    status, is offered — searched by name and path, case and accents aside
+    (**`searchFacts`**). An `ask` action's facts are picked the same way.
+    The question's "Insert…" offers the facts the AI is told, the only
+    ones it may quote.
+  - What a yes extracts is chips too, one added at a time and each taken
+    out by its button (`useRuleEditor`'s **`addAskField`**,
+    **`removeAskField`**).
+  - The least confidence is a slider (`input type="range"`, step 0.01)
+    over the listing's thresholds, as far as a threshold the rule kept
+    outside them (**`thresholdScale`**), a slide the nearest of them
+    (**`slideThreshold`**), its value beside it to two decimals (an
+    `<output>`, **`confidence`**). `useRuleEditor` has **`thresholds`**
+    and **`tellable`**; `startAsk` starts at 0.8, or the nearest the
+    thresholds allow (**`thresholdsOf`**, which reads 0 to 1 of a listing
+    that says none, **`withinThresholds`**). `problemsOf` refuses a
+    threshold outside the listing's, but the one the saved version had.
+  - New messages: `ask.fields.add`, `tell.none`, `tell.add`,
+    `tell.no_match`, `tell.remove` (`{name}`), `tell.remove.mark`;
+    `problem.threshold` says `{least}` and `{most}`; `problem.untold_fact`
+    says "add it" for "tick it".
+
+Upgrading:
+
+- **Breaking for a host that builds a listing by hand** (a test, a demo, a
+  catalogue it keeps): the package's `Listing` has `thresholds` and each
+  `ListedRelation` its `columns`. What the crate serializes has both.
+- A host that rewords the package (`messages`) adds the new messages and
+  gives its `problem.threshold` the range; one that styles `AskStep`
+  styles `.ma-fact-picker` (`.ma-chips`, `.ma-chip`, `.ma-chip-label`,
+  `.ma-chip-remove`, `.ma-fact-search`, `.ma-fact-options`,
+  `.ma-fact-option[aria-selected]`), `.ma-ask-fields` (its chips, and
+  `.ma-chip[data-invalid]`) and `.ma-threshold` (`input[type="range"]`,
+  `.ma-threshold-value`) in place of its checkboxes and its text and
+  number fields.
+- An application that refused thresholds out of its range itself builds
+  the engine with `.thresholds(..)` and lays `openapi::AiThresholds` over
+  its document instead. A Rust caller that matches `Listing` or
+  `ListedRelation` exhaustively is unaffected: both are `non_exhaustive`.
+
 ## 0.14.0 — 2026-12-08
 
 What became of the messages the engine sent: each carries its job's

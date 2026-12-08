@@ -6,7 +6,7 @@
 // shown the same way.
 
 import type { Action, Definition, Format, Interval, InvalidCode } from './contract/types.js'
-import { factAt, subjectOf, type Catalogue } from './catalogue.js'
+import { factAt, subjectOf, thresholdsOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
 import { parseInterval, parseSchedule, parseTimeOfDay } from './durations.js'
@@ -119,7 +119,8 @@ export interface Sharing {
    * rule's. None is the rule's alone. */
   facts?: readonly ({ shared: boolean; changes?: string; subject?: string } | undefined)[]
   /** The rule as it was saved: a fact of its own it had keeps a name a
-   * shared fact has taken since. */
+   * shared fact has taken since, and its AI condition the threshold it
+   * had, which the application's thresholds may have left out since. */
   previous?: Definition
 }
 
@@ -243,7 +244,11 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   const ask = definition.ask
   if (ask) {
     text('ask.question', ask.question)
-    if (!(ask.threshold >= 0 && ask.threshold <= 1)) add('ask.threshold', 'threshold')
+    const { least, most } = thresholdsOf(listing)
+    const keeps =
+      ask.threshold >= 0 && ask.threshold <= 1 && ask.threshold === sharing.previous?.ask?.threshold
+    if (!keeps && !(ask.threshold >= least && ask.threshold <= most))
+      add('ask.threshold', 'threshold', { least, most })
     listed('ask.facts', ask.facts)
     listed('ask.fields', ask.fields)
     ask.facts.forEach((path, i) => {

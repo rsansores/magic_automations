@@ -32,6 +32,9 @@ const field = (
 })
 
 export const listing: Listing = {
+  // The app lets a rule fire on an AI's yes of 50 % to 99 % sure:
+  // `Engine::builder(..).thresholds(0.5..=0.99)`.
+  thresholds: { least: 0.5, most: 0.99 },
   subjects: [
     {
       name: 'invoices',
@@ -59,8 +62,14 @@ export const listing: Listing = {
         },
       ],
       relations: [
-        { name: 'customer', target: 'customers', many: false, description: 'The customer billed.' },
-        { name: 'payments_by_invoice', target: 'payments', many: true, description: null },
+        {
+          name: 'customer',
+          target: 'customers',
+          columns: ['customer_id'],
+          many: false,
+          description: 'The customer billed.',
+        },
+        { name: 'payments_by_invoice', target: 'payments', columns: ['id'], many: true, description: null },
       ],
     },
     {
@@ -91,7 +100,9 @@ export const listing: Listing = {
           description: 'What the customer owes, over every invoice not yet paid.',
         },
       ],
-      relations: [{ name: 'invoices_by_customer', target: 'invoices', many: true, description: null }],
+      relations: [
+        { name: 'invoices_by_customer', target: 'invoices', columns: ['id'], many: true, description: null },
+      ],
     },
     {
       name: 'payments',
@@ -103,7 +114,15 @@ export const listing: Listing = {
         field('received_at', 'timestamp', 'When it was received.'),
         field('invoice_id', 'integer', 'The invoice it pays.'),
       ],
-      relations: [{ name: 'invoice', target: 'invoices', many: false, description: 'The invoice it pays.' }],
+      relations: [
+        {
+          name: 'invoice',
+          target: 'invoices',
+          columns: ['invoice_id'],
+          many: false,
+          description: 'The invoice it pays.',
+        },
+      ],
     },
   ],
 }

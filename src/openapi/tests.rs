@@ -9,9 +9,10 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
-/// The schemas of what is sent and of what is answered, by name, the
-/// operations' inputs said by `operations`.
-fn document_with(operations: &OperationInputs) -> (Map<String, Value>, BTreeSet<String>) {
+/// The schemas of what is sent and of what is answered, by name, as
+/// `modify` lays them out: the operations' inputs said, the thresholds
+/// narrowed.
+fn document_with(modify: &dyn Modify) -> (Map<String, Value>, BTreeSet<String>) {
     let mut schemas = Schemas::new();
     add_type::<Saving>(&mut schemas);
     add_type::<RuleId>(&mut schemas);
@@ -26,7 +27,7 @@ fn document_with(operations: &OperationInputs) -> (Map<String, Value>, BTreeSet<
     if let Some(components) = api.components.as_mut() {
         components.schemas = schemas.into_iter().collect();
     }
-    operations.modify(&mut api);
+    modify.modify(&mut api);
     let all: Map<String, Value> = serde_json::to_value(api).unwrap()["components"]["schemas"]
         .as_object()
         .unwrap()
@@ -958,4 +959,38 @@ fn the_bounds_published_are_the_engines() {
         .map(|c| serde_json::to_value(c).unwrap())
         .collect();
     assert_eq!(schemas["AutomationInvalidCode"]["enum"], json!(codes));
+}
+
+/// The thresholds an application narrows are those its document
+/// publishes, and what is outside them it refuses, as the engine does.
+#[test]
+fn the_thresholds_published_are_the_applications() {
+    let narrowed = document_with(&AiThresholds::new(Thresholds::within(0.5..=0.99)));
+    assert_eq!(every_breach(&narrowed), every_breach(&document()));
+    let (schemas, _) = narrowed;
+    let threshold = &schemas["AutomationAiCondition"]["properties"]["threshold"];
+    assert_eq!(
+        (threshold["minimum"].as_f64(), threshold["maximum"].as_f64()),
+        (Some(0.5), Some(0.99))
+    );
+    assert!(threshold["description"]
+        .as_str()
+        .unwrap()
+        .contains("from 0.5 to 0.99"));
+    let mut validator = Validator {
+        schemas: &schemas,
+        seen: BTreeSet::new(),
+    };
+    for (value, taken) in [(0.49, false), (0.5, true), (0.99, true), (1.0, false)] {
+        let mut rule = every_part();
+        rule["ask"]["threshold"] = json!(value);
+        assert_eq!(
+            validator.errors("AutomationDefinition", &rule).is_empty(),
+            taken,
+            "{value}"
+        );
+    }
+    let mut api = OpenApi::default();
+    AiThresholds::new(Thresholds::within(0.5..=0.99)).modify(&mut api);
+    assert!(api == OpenApi::default());
 }

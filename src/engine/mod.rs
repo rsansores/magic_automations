@@ -95,10 +95,11 @@ pub use schema::{install, migration, SCHEMA_VERSION};
 pub use template::Format;
 
 use crate::value::rfc3339 as moment;
-use crate::{Facts, Listing};
+use crate::{Facts, Listing, Thresholds};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
@@ -420,6 +421,7 @@ struct Settings {
     first_retry: Duration,
     longest_retry: Duration,
     most_moments: usize,
+    thresholds: Thresholds,
 }
 
 impl Default for Settings {
@@ -432,6 +434,7 @@ impl Default for Settings {
             first_retry: Duration::from_secs(30),
             longest_retry: Duration::from_secs(60 * 60),
             most_moments: 10_000,
+            thresholds: Thresholds::ANY,
         }
     }
 }
@@ -490,6 +493,21 @@ impl Engine {
         }
     }
 
+    /// The confidences an AI condition's threshold may be when a rule is
+    /// saved ([`Builder::thresholds`]): from 0 to 1 by default. What an
+    /// application gives `openapi::AiThresholds` (feature `utoipa`) for
+    /// the schema it publishes.
+    pub fn thresholds(&self) -> Thresholds {
+        self.0.settings.thresholds
+    }
+
+    /// `facts` as an editor lists them, with the engine's thresholds.
+    pub(crate) fn listing_of(&self, facts: &Facts) -> Listing {
+        let mut listing = facts.listing();
+        listing.thresholds = self.0.settings.thresholds;
+        listing
+    }
+
     /// The facts rules are checked and read against.
     pub fn facts(&self) -> Arc<Facts> {
         Arc::clone(&self.0.facts.read().unwrap_or_else(|e| e.into_inner()))
@@ -536,7 +554,7 @@ impl Engine {
             definition,
             &self.facts_for(owned),
             shared,
-            check::Mode::Save(previous),
+            check::Mode::Save(previous, self.0.settings.thresholds),
             self.0.executor.as_deref(),
         )
         .map(drop)
@@ -632,6 +650,7 @@ impl Engine {
             &self.facts_for(owned),
             shared,
             previous,
+            self.0.settings.thresholds,
             self.0.executor.as_deref(),
         )
     }
@@ -704,7 +723,8 @@ impl Engine {
     /// ([`OwnerFacts`]), each that checks, but one a shared fact of its
     /// subject and name takes the place of. No other owner's are in it. The
     /// owner's shared facts are the application's to list beside it, as it
-    /// keeps them.
+    /// keeps them. Its [`thresholds`](Listing::thresholds) are the
+    /// engine's.
     ///
     /// # Errors
     ///
@@ -716,7 +736,7 @@ impl Engine {
         let shared = self.shared_of(&mut conn, owner).await?;
         let mut facts = self.facts_for(&owned);
         check::give_way(&mut facts, &shared, None);
-        Ok(facts.listing())
+        Ok(self.listing_of(&facts))
     }
 
     fn now(&self) -> SystemTime {
@@ -938,6 +958,30 @@ impl Builder {
     #[must_use]
     pub fn most_moments(mut self, most: usize) -> Self {
         self.settings.most_moments = most;
+        self
+    }
+
+    /// The confidences an AI condition's threshold may be, both ends
+    /// included: from 0 to 1 by default. A rule saved with another is
+    /// refused at `ask.threshold` ([`InvalidCode::Threshold`]); one saved
+    /// before the range was narrowed still runs, and is saved again —
+    /// edited, or its shared facts renamed — as long as it keeps that
+    /// threshold. [`Engine::listing`] carries them to an editor, and
+    /// [`Engine::describe`] tells the AI.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::Engine;
+    /// # fn f(pool: sqlx::PgPool, facts: magic_automations::Facts) {
+    /// let engine = Engine::builder(pool, facts).thresholds(0.5..=0.99).build();
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When `range` is empty, or not within 0 and 1.
+    #[must_use]
+    pub fn thresholds(mut self, range: RangeInclusive<f64>) -> Self {
+        self.settings.thresholds = Thresholds::within(range);
         self
     }
 

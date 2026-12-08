@@ -28,11 +28,14 @@ import {
   eventsOf,
   factAt,
   factsOf,
+  factsToTell,
   inputFields,
   operationsOf,
   ruleSubjects,
   subjectOf,
   templatesOf,
+  thresholdsOf,
+  withinThresholds,
   type Catalogue,
   type FactOption,
   type InputField,
@@ -310,6 +313,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const facts = computed<FactOption[]>(() =>
     factsOf(ruleListing.value, work.value.subject, { depth: depth() }),
   )
+  /** The facts the AI can be told — an ask's, or an `ask` action's: those
+   * a condition can name, but the ids. */
+  const tellable = computed<FactOption[]>(() =>
+    factsToTell(ruleListing.value, work.value.subject, { depth: depth() }),
+  )
+  /** The thresholds an AI condition may be saved with: the application's,
+   * as its listing says. */
+  const thresholds = computed(() => thresholdsOf(listing.value))
   /** The fact a path reaches, however far. */
   const factOf = (path: string) => factAt(ruleListing.value, work.value.subject, path)
   /** The formats a text may write each fact as, by its path: those of its
@@ -680,8 +691,10 @@ export function useRuleEditor(options: RuleEditorOptions) {
 
   // ------------------------------------------------------------ ask the AI
   const setAsk = (ask: AiCondition | null) => change({ ask })
-  /** The AI is asked: an empty question, at 80 % at least. */
-  const startAsk = () => setAsk({ question: '', facts: [], fields: [], threshold: 0.8 })
+  /** The AI is asked: an empty question, at 80 % at least — or the nearest
+   * the application allows. */
+  const startAsk = () =>
+    setAsk({ question: '', facts: [], fields: [], threshold: withinThresholds(0.8, thresholds.value) })
   const updateAsk = (patch: Partial<AiCondition>) => {
     if (work.value.ask) setAsk({ ...work.value.ask, ...patch })
   }
@@ -690,6 +703,27 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The least confidence, as typed: no number is none, which a check
    * names. */
   const setThreshold = (raw: string) => updateAsk({ threshold: raw.trim() === '' ? Number.NaN : Number(raw) })
+  /** What a slider of the least confidence spans, in hundredths: the
+   * thresholds, and as far as the threshold when the rule kept one
+   * outside them, so that it shows where it is. */
+  const thresholdScale = computed(() => {
+    const { least, most } = thresholds.value
+    const at = work.value.ask?.threshold ?? least
+    const kept = at >= 0 && at <= 1 ? at : least
+    const down = (n: number) => Math.floor(n * 100 + 1e-9) / 100
+    const up = (n: number) => Math.ceil(n * 100 - 1e-9) / 100
+    return { min: down(Math.min(least, kept)), max: up(Math.max(most, kept)) }
+  })
+  /** The least confidence a slider moved to: the nearest of the
+   * thresholds. */
+  const slideThreshold = (raw: string) =>
+    updateAsk({ threshold: withinThresholds(Number(raw), thresholds.value) })
+  /** What a yes extracts, one more field: the text typed, by spaces or
+   * commas. */
+  const addAskField = (text: string) => setAskFields([...(work.value.ask?.fields ?? []), text].join(' '))
+  /** What a yes extracts, but the field at `index`. */
+  const removeAskField = (index: number) =>
+    updateAsk({ fields: (work.value.ask?.fields ?? []).filter((_, i) => i !== index) })
   /** One fact told the AI, or not. */
   const toggleAskFact = (path: string, on: boolean) => {
     const told = (work.value.ask?.facts ?? []).filter((f) => f !== path)
@@ -993,6 +1027,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     subject,
     setSubject,
     facts,
+    tellable,
     factOf,
     formatsByFact,
     trigger,
@@ -1054,7 +1089,12 @@ export function useRuleEditor(options: RuleEditorOptions) {
     startAsk,
     updateAsk,
     setAskFields,
+    thresholds,
+    thresholdScale,
     setThreshold,
+    slideThreshold,
+    addAskField,
+    removeAskField,
     toggleAskFact,
     // do this
     action,

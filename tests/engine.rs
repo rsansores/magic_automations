@@ -14,7 +14,9 @@ use magic_automations::engine::{
     MissingKind, Named, Neutral, Notice, Notifier, Outcome, Question, QuietHours, Reply,
     RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
 };
-use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
+use magic_automations::{
+    Aggregation, Catalog, Facts, RlsBypass, Subject, Thresholds, Value, Window,
+};
 use magic_channels::{Chat, DeliveryStatus, DeliveryUpdate, Mailer, Message, SendError, WhatsApp};
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -2886,6 +2888,122 @@ async fn what_an_action_says_is_what_the_actions_after_it_use(pool: PgPool) {
         Entry::Action { action, outcome: Outcome::Done { cost: Some(cost), .. }, .. }
             if action == "ask" && cost.output_tokens == 20
     )));
+}
+
+#[sqlx::test]
+async fn the_application_narrows_the_thresholds_a_rule_is_saved_with(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let asking = |threshold| {
+        Definition::new(
+            "customers",
+            Trigger::Event {
+                types: vec!["customer.paid.v1".into()],
+                key: EventKey::Body("/id".into()),
+            },
+        )
+        .ask(AiCondition::new("Will {{name}} pay?", ["name"], threshold))
+        .action(notify("{{name}} will pay"))
+    };
+    // Saved before the application narrowed its thresholds.
+    let before = active(&shop, "Before", asking(0.3)).await;
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let narrowed = Engine::builder(pool, facts)
+        .notifier(shop.notices.clone())
+        .ai(shop.oracle.clone())
+        .thresholds(0.5..=0.99)
+        .build();
+    assert_eq!(narrowed.thresholds(), Thresholds::within(0.5..=0.99));
+    assert_eq!(shop.engine.thresholds(), Thresholds::ANY);
+    let listed = narrowed.listing("acme").await.unwrap().thresholds;
+    assert_eq!((listed.least, listed.most), (0.5, 0.99));
+    let listed = shop.engine.listing("acme").await.unwrap().thresholds;
+    assert_eq!((listed.least, listed.most), (0.0, 1.0));
+
+    for threshold in [0.3, 1.0] {
+        match narrowed
+            .create("acme", "Unsure", asking(threshold), None)
+            .await
+        {
+            Err(Error::Invalid(invalid)) => {
+                assert_eq!(
+                    (invalid.part(), invalid.code()),
+                    ("ask.threshold", InvalidCode::Threshold)
+                );
+                assert_eq!(invalid.reason(), "a confidence is from 0.5 to 0.99");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let refused = narrowed
+        .check_saving(&Saving::new(asking(0.3)), &[], &[], None)
+        .unwrap_err();
+    assert_eq!(refused.part(), "definition.ask.threshold");
+    assert!(narrowed.check(&asking(0.3)).is_err());
+    assert!(narrowed.check(&asking(0.5)).is_ok());
+    narrowed
+        .create("acme", "Sure", asking(0.99), None)
+        .await
+        .unwrap();
+
+    // What was saved before still runs, as it was saved, and is refused
+    // only once it is edited.
+    shop.owes("Ann", 3).await;
+    shop.oracle
+        .answers(Ok(Decision::new(true, 0.4, Cost::default())));
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": 1}));
+    narrowed.handle(&event).await.unwrap();
+    while narrowed.work().await.unwrap() > 0 {}
+    assert_eq!(shop.notices.titles(), ["Ann will pay"]);
+    // Saved again keeping its threshold — edited, or a shared fact it names
+    // renamed — it is taken; moved, it is held to the range.
+    narrowed
+        .edit(before.id, asking(0.3).condition("overdue_days > 1"), None)
+        .await
+        .unwrap();
+    match narrowed.edit(before.id, asking(0.4), None).await {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "ask.threshold"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[sqlx::test]
+async fn a_shared_fact_is_renamed_in_a_rule_saved_before_the_thresholds_narrowed(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    shop.shared.keep("acme", vec![spent_7d()]);
+    let rule = active(
+        &shop,
+        "Big spender",
+        Definition::new("customers", Trigger::Manual)
+            .condition("spent_7d > 5.0")
+            .ask(AiCondition::new("Will {{name}} buy again?", ["name"], 0.3))
+            .action(notify("{{name}} spent {{spent_7d}}")),
+    )
+    .await;
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let narrowed = Engine::builder(pool, facts)
+        .shared_facts(shop.shared.clone())
+        .thresholds(0.5..=0.99)
+        .build();
+    let mut tx = shop.pool.begin().await.unwrap();
+    let renamed = narrowed
+        .rename_shared_in(
+            &mut tx,
+            "acme",
+            &shop.shared.of("acme"),
+            "spent_7d",
+            "spent_week",
+            None,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(renamed, [rule.id]);
+    let now = narrowed.rule(rule.id).await.unwrap();
+    assert_eq!(
+        now.definition.condition.as_deref(),
+        Some("spent_week > 5.0")
+    );
+    assert_eq!(now.definition.ask.map(|a| a.threshold), Some(0.3));
 }
 
 #[sqlx::test]

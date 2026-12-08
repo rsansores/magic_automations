@@ -791,6 +791,7 @@ pub fn magic_automations::engine::Builder::poll(self, core::time::Duration) -> S
 pub fn magic_automations::engine::Builder::retries(self, u16, core::time::Duration, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::session(self, impl magic_automations::engine::Session + 'static) -> Self
 pub fn magic_automations::engine::Builder::shared_facts(self, impl magic_automations::engine::SharedFacts + 'static) -> Self
+pub fn magic_automations::engine::Builder::thresholds(self, core::ops::range::RangeInclusive<f64>) -> Self
 impl core::fmt::Debug for magic_automations::engine::Builder
 pub fn magic_automations::engine::Builder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for magic_automations::engine::Builder
@@ -1063,6 +1064,7 @@ pub async fn magic_automations::engine::Engine::listing(&self, &str) -> core::re
 pub async fn magic_automations::engine::Engine::owner_facts(&self, &mut sqlx_postgres::connection::PgConnection, &str) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::OwnerFact>, magic_automations::engine::Error>
 pub fn magic_automations::engine::Engine::set_facts(&self, magic_automations::Facts)
 pub async fn magic_automations::engine::Engine::start(&self) -> core::result::Result<magic_automations::engine::Running, magic_automations::engine::Error>
+pub fn magic_automations::engine::Engine::thresholds(&self) -> magic_automations::Thresholds
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::describe(&self, &str, &str, &magic_automations::engine::Vocabulary) -> core::result::Result<magic_automations::engine::Drafted, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
@@ -2185,6 +2187,26 @@ pub fn magic_automations::engine::SharedFacts::shared<'life0, 'life1, 'life2, 'a
 pub async fn magic_automations::engine::install(&sqlx_postgres::PgPool) -> core::result::Result<(), magic_automations::engine::Error>
 pub fn magic_automations::engine::migration(i32) -> core::option::Option<alloc::string::String>
 pub mod magic_automations::openapi
+pub struct magic_automations::openapi::AiThresholds(_)
+impl magic_automations::openapi::AiThresholds
+pub fn magic_automations::openapi::AiThresholds::new(magic_automations::Thresholds) -> Self
+impl core::clone::Clone for magic_automations::openapi::AiThresholds
+pub fn magic_automations::openapi::AiThresholds::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::openapi::AiThresholds
+pub fn magic_automations::openapi::AiThresholds::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::openapi::AiThresholds
+pub fn magic_automations::openapi::AiThresholds::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::openapi::AiThresholds
+impl core::marker::StructuralPartialEq for magic_automations::openapi::AiThresholds
+impl utoipa::Modify for magic_automations::openapi::AiThresholds
+pub fn magic_automations::openapi::AiThresholds::modify(&self, &mut utoipa::openapi::OpenApi)
+impl core::marker::Freeze for magic_automations::openapi::AiThresholds
+impl core::marker::Send for magic_automations::openapi::AiThresholds
+impl core::marker::Sync for magic_automations::openapi::AiThresholds
+impl core::marker::Unpin for magic_automations::openapi::AiThresholds
+impl core::marker::UnsafeUnpin for magic_automations::openapi::AiThresholds
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::openapi::AiThresholds
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::openapi::AiThresholds
 pub struct magic_automations::openapi::OperationInputs
 impl magic_automations::openapi::OperationInputs
 pub fn magic_automations::openapi::OperationInputs::new() -> Self
@@ -3069,6 +3091,7 @@ impl core::marker::UnsafeUnpin for magic_automations::ListedFact
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::ListedFact
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::ListedFact
 #[non_exhaustive] pub struct magic_automations::ListedRelation
+pub magic_automations::ListedRelation::columns: alloc::vec::Vec<alloc::string::String>
 pub magic_automations::ListedRelation::description: core::option::Option<alloc::string::String>
 pub magic_automations::ListedRelation::many: bool
 pub magic_automations::ListedRelation::name: alloc::string::String
@@ -3113,6 +3136,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::ListedSubjec
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::ListedSubject
 #[non_exhaustive] pub struct magic_automations::Listing
 pub magic_automations::Listing::subjects: alloc::vec::Vec<magic_automations::ListedSubject>
+pub magic_automations::Listing::thresholds: magic_automations::Thresholds
 impl core::clone::Clone for magic_automations::Listing
 pub fn magic_automations::Listing::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::Listing
@@ -3310,6 +3334,32 @@ impl core::marker::Unpin for magic_automations::Table
 impl core::marker::UnsafeUnpin for magic_automations::Table
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Table
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Table
+#[non_exhaustive] pub struct magic_automations::Thresholds
+pub magic_automations::Thresholds::least: f64
+pub magic_automations::Thresholds::most: f64
+impl magic_automations::Thresholds
+pub const magic_automations::Thresholds::ANY: magic_automations::Thresholds
+pub fn magic_automations::Thresholds::contains(&self, f64) -> bool
+pub fn magic_automations::Thresholds::within(core::ops::range::RangeInclusive<f64>) -> Self
+impl core::clone::Clone for magic_automations::Thresholds
+pub fn magic_automations::Thresholds::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::Thresholds
+pub fn magic_automations::Thresholds::eq(&self, &Self) -> bool
+impl core::default::Default for magic_automations::Thresholds
+pub fn magic_automations::Thresholds::default() -> Self
+impl core::fmt::Debug for magic_automations::Thresholds
+pub fn magic_automations::Thresholds::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::Thresholds
+impl core::marker::StructuralPartialEq for magic_automations::Thresholds
+impl serde_core::ser::Serialize for magic_automations::Thresholds
+pub fn magic_automations::Thresholds::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for magic_automations::Thresholds
+impl core::marker::Send for magic_automations::Thresholds
+impl core::marker::Sync for magic_automations::Thresholds
+impl core::marker::Unpin for magic_automations::Thresholds
+impl core::marker::UnsafeUnpin for magic_automations::Thresholds
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Thresholds
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::Thresholds
 pub struct magic_automations::TimeZoneError(_)
 impl core::clone::Clone for magic_automations::TimeZoneError
 pub fn magic_automations::TimeZoneError::clone(&self) -> Self

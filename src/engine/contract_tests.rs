@@ -8,7 +8,7 @@ use super::check::{self, check, Invalid, Mode, MOST_FACTS, MOST_LISTED, MOST_TER
 use super::*;
 use crate::catalog::tests::sample;
 use crate::{Aggregation, FactKind, Facts, Formula, ListedFact, ListedRelation, ListedSubject};
-use crate::{FieldKind, Function, Listing, Value, ValueType, Window};
+use crate::{FieldKind, Function, Listing, Thresholds, Value, ValueType, Window};
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 use ts_rs::TS;
@@ -683,7 +683,7 @@ fn what_an_editor_saves_is_the_contract() {
             .filter("vip == true")
             .into(),
     ));
-    let after = check::saving(&saving, &facts, &shared(), None, None).unwrap();
+    let after = check::saving(&saving, &facts, &shared(), None, Thresholds::ANY, None).unwrap();
     assert_eq!(after.len(), 3);
     let json = serde_json::to_value(&saving).unwrap();
     assert_eq!(Saving::from_json(json.clone()).unwrap(), saving);
@@ -696,7 +696,8 @@ fn what_an_editor_saves_is_the_contract() {
     fixture("saving", "Saving", &saving);
     let mut taken = saving.clone();
     taken.create[0].name = "spent_30d".into();
-    let refused = check::saving(&taken, &facts, &shared(), None, None).unwrap_err();
+    let refused =
+        check::saving(&taken, &facts, &shared(), None, Thresholds::ANY, None).unwrap_err();
     assert_eq!(refused.part(), "create[0].name");
     fixture("saving_invalid", "Invalid", refused);
 }
@@ -1453,7 +1454,7 @@ fn the_package_refuses_what_the_crate_refuses() {
     let verdicts: Vec<serde_json::Value> = cases
         .into_iter()
         .map(|(case, definition)| {
-            let refused = check(&definition, &facts, &[], Mode::Save(None), None).err();
+            let refused = check(&definition, &facts, &[], Mode::Save(None, Thresholds::ANY), None).err();
             let part = refused.as_ref().map(Invalid::part);
             let code = refused.as_ref().map(Invalid::code);
             serde_json::json!({ "case": case, "definition": definition, "refused": part, "code": code })
@@ -1548,6 +1549,7 @@ fn the_packages_types_are_generated_from_these() {
         (Backtest::docs(), Backtest::decl(&cfg)),
         (Firing::docs(), Firing::decl(&cfg)),
         (Listing::docs(), Listing::decl(&cfg)),
+        (Thresholds::docs(), Thresholds::decl(&cfg)),
         (ListedSubject::docs(), ListedSubject::decl(&cfg)),
         (ListedFact::docs(), ListedFact::decl(&cfg)),
         (FactKind::docs(), FactKind::decl(&cfg)),
