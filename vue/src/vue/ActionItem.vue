@@ -10,6 +10,7 @@ import type { Action } from '../core/contract/types.js'
 import { holdsThen, partOf, type ActionPath } from '../core/rule.js'
 import ActionList from './ActionList.vue'
 import ConditionClauses from './ConditionClauses.vue'
+import FactPicker from './FactPicker.vue'
 import IntervalInput from './IntervalInput.vue'
 import ProblemList from './ProblemList.vue'
 import TextField from './TextField.vue'
@@ -67,7 +68,7 @@ const shown = computed(() => {
     case 'document':
       return own(['kind'])
     case 'ask':
-      return own(['question'])
+      return own(['question', 'facts'])
     case 'follow_up':
       return own(['after', 'recheck'])
   }
@@ -363,17 +364,16 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
         :fact-name="factName"
         @update:model-value="set({ question: $event })"
       />
-      <fieldset class="ma-field">
-        <legend class="ma-label">{{ t('action.facts') }}</legend>
-        <label v-for="fact in e.facts.value" :key="fact.path">
-          <input
-            type="checkbox"
-            :checked="action.facts.includes(fact.path)"
-            @change="e.toggleActionFact(path, fact.path, ($event.target as HTMLInputElement).checked)"
-          />
-          {{ factName(fact.path) }}
-        </label>
-      </fieldset>
+      <FactPicker
+        :chosen="action.facts"
+        :offered="e.tellable.value"
+        :label="t('action.facts')"
+        :t="t"
+        :fact-name="factName"
+        :problem="problem('facts')"
+        @add="e.toggleActionFact(path, $event, true)"
+        @remove="e.toggleActionFact(path, $event, false)"
+      />
     </template>
 
     <template v-else-if="action.do === 'follow_up' && recheck">

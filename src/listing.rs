@@ -14,6 +14,64 @@ use serde::Serialize;
 pub struct Listing {
     /// The subjects.
     pub subjects: Vec<ListedSubject>,
+    /// The confidences an AI condition's threshold may be: what the
+    /// engine takes as `ask.threshold` when a rule is saved, the
+    /// application's, and what an editor offers. From 0 to 1 in what
+    /// `Facts::listing` answers; the engine's in what `Engine::listing`
+    /// does.
+    pub thresholds: Thresholds,
+}
+
+/// The confidences an AI condition's threshold may be, from `least` to
+/// `most`, both included: from 0 to 1 unless the application narrows them
+/// ([`Builder::thresholds`](crate::engine::Builder::thresholds)).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct Thresholds {
+    /// The least, from 0.
+    pub least: f64,
+    /// The most, to 1.
+    pub most: f64,
+}
+
+impl Thresholds {
+    /// Every confidence: from 0 to 1.
+    pub const ANY: Thresholds = Thresholds {
+        least: 0.0,
+        most: 1.0,
+    };
+
+    /// The confidences of `range`, both ends included.
+    ///
+    /// # Panics
+    ///
+    /// When `range` is empty, or not within 0 and 1.
+    pub(crate) fn within(range: std::ops::RangeInclusive<f64>) -> Self {
+        let (least, most) = range.into_inner();
+        assert!(
+            0.0 <= least && least <= most && most <= 1.0,
+            "a threshold's range is within 0 and 1, and not empty: {least}..={most}"
+        );
+        Thresholds { least, most }
+    }
+
+    /// Whether `threshold` is one of them: never a number that is none.
+    pub fn contains(&self, threshold: f64) -> bool {
+        (self.least..=self.most).contains(&threshold)
+    }
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds::ANY
+    }
+}
+
+impl From<Thresholds> for std::ops::RangeInclusive<f64> {
+    fn from(thresholds: Thresholds) -> Self {
+        thresholds.least..=thresholds.most
+    }
 }
 
 /// A subject, as a front end lists it.
@@ -119,6 +177,11 @@ pub struct ListedRelation {
     pub name: String,
     /// The subject it leads to.
     pub target: String,
+    /// The subject's columns it joins on, in the key's order: of a
+    /// relation to one row, its foreign key's, which name that row rather
+    /// than say anything of the subject's own; of a list, the subject's
+    /// key, which the list's rows name.
+    pub columns: Vec<String>,
     /// Whether it leads to many rows: a list, which only an aggregation
     /// reads, and no condition walks.
     pub many: bool,
@@ -178,6 +241,7 @@ impl Facts {
                             .map(|r| ListedRelation {
                                 name: r.name().to_owned(),
                                 target: r.target().to_owned(),
+                                columns: r.columns().to_vec(),
                                 many: r.cardinality() == Cardinality::OneToMany,
                                 description: r.description().map(str::to_owned),
                             })
@@ -185,7 +249,10 @@ impl Facts {
                     }
                 })
                 .collect();
-        Listing { subjects }
+        Listing {
+            subjects,
+            thresholds: Thresholds::ANY,
+        }
     }
 }
 

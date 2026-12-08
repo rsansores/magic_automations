@@ -7,6 +7,7 @@ import savingInvalid from '../core/contract/fixtures/saving_invalid.js'
 import sharedFacts from '../core/contract/fixtures/shared.js'
 import unknownKey from '../core/contract/fixtures/unknown_key.js'
 import type { Definition, Invalid } from '../core/contract/types.js'
+import { emptyDefinition } from '../core/rule.js'
 import type { Catalogue } from '../core/catalogue.js'
 import { useRuleEditor } from './useRuleEditor.js'
 
@@ -113,7 +114,7 @@ describe('useRuleEditor', () => {
     expect(e.problemsByStep.value.ask).toBe(1)
     e.updateAsk({ question: 'Is {{name}} upset?' })
     expect(e.problemAt('ask.question')).toBe(
-      '{{name}} is not among the facts the AI is told: tick it, or take it out.',
+      '{{name}} is not among the facts the AI is told: add it, or take it out.',
     )
     e.toggleAskFact('name', true)
     e.setAskFields('why, answer 2x')
@@ -128,6 +129,39 @@ describe('useRuleEditor', () => {
     e.setAsk(null)
     expect(e.draft.value.ask).toBeNull()
     scope.stop()
+  })
+
+  it('asks the AI within the application’s thresholds, telling it no id', () => {
+    const narrowed = (least: number, most: number) => {
+      const scope = effectScope()
+      const e = scope.run(() =>
+        useRuleEditor({
+          definition: ref(emptyDefinition('orders')),
+          catalogue: { ...catalogue, facts: { ...listing, thresholds: { least, most } } },
+          locale: 'en',
+        }),
+      )!
+      return { e, scope }
+    }
+    const { e, scope } = narrowed(0.5, 0.99)
+    expect(e.thresholds.value).toEqual({ least: 0.5, most: 0.99 })
+    e.startAsk()
+    expect(e.draft.value.ask?.threshold).toBe(0.8)
+    e.setThreshold('0.3')
+    expect(e.problemAt('ask.threshold')).toBe('A confidence is from 0.5 to 0.99.')
+    e.setThreshold('0.99')
+    expect(e.problemAt('ask.threshold')).toBeNull()
+    const told = e.tellable.value.map((f) => f.path)
+    expect(told).toContain('customer.name')
+    expect(told).not.toContain('id')
+    expect(told).not.toContain('customer_id')
+    expect(e.facts.value.map((f) => f.path)).toContain('customer_id')
+    scope.stop()
+    // 80 % is not allowed: the nearest is.
+    const above = narrowed(0.85, 0.99)
+    above.e.startAsk()
+    expect(above.e.draft.value.ask?.threshold).toBe(0.85)
+    above.scope.stop()
   })
 
   it('adds, moves and removes actions anywhere in the tree', () => {

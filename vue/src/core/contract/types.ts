@@ -361,7 +361,9 @@ facts: Array<string>,
  */
 fields: Array<string>, 
 /**
- * The least confidence, from 0 to 1, of a yes that fires.
+ * The least confidence of a yes that fires: from 0 to 1, or within
+ * the range the application allows when the rule is saved
+ * ([`Builder::thresholds`](super::Builder::thresholds)).
  */
 threshold: number, };
 
@@ -1110,7 +1112,30 @@ export type Listing = {
 /**
  * The subjects.
  */
-subjects: Array<ListedSubject>, };
+subjects: Array<ListedSubject>, 
+/**
+ * The confidences an AI condition's threshold may be: what the
+ * engine takes as `ask.threshold` when a rule is saved, the
+ * application's, and what an editor offers. From 0 to 1 in what
+ * `Facts::listing` answers; the engine's in what `Engine::listing`
+ * does.
+ */
+thresholds: Thresholds, };
+
+/**
+ * The confidences an AI condition's threshold may be, from `least` to
+ * `most`, both included: from 0 to 1 unless the application narrows them
+ * (`Builder::thresholds`).
+ */
+export type Thresholds = { 
+/**
+ * The least, from 0.
+ */
+least: number, 
+/**
+ * The most, to 1.
+ */
+most: number, };
 
 /**
  * A subject, as a front end lists it.
@@ -1201,6 +1226,13 @@ name: string,
  * The subject it leads to.
  */
 target: string, 
+/**
+ * The subject's columns it joins on, in the key's order: of a
+ * relation to one row, its foreign key's, which name that row rather
+ * than say anything of the subject's own; of a list, the subject's
+ * key, which the list's rows name.
+ */
+columns: Array<string>, 
 /**
  * Whether it leads to many rows: a list, which only an aggregation
  * reads, and no condition walks.

@@ -2889,6 +2889,76 @@ async fn what_an_action_says_is_what_the_actions_after_it_use(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn the_application_narrows_the_thresholds_a_rule_is_saved_with(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let asking = |threshold| {
+        Definition::new(
+            "customers",
+            Trigger::Event {
+                types: vec!["customer.paid.v1".into()],
+                key: EventKey::Body("/id".into()),
+            },
+        )
+        .ask(AiCondition::new("Will {{name}} pay?", ["name"], threshold))
+        .action(notify("{{name}} will pay"))
+    };
+    // Saved before the application narrowed its thresholds.
+    let before = active(&shop, "Before", asking(0.3)).await;
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let narrowed = Engine::builder(pool, facts)
+        .notifier(shop.notices.clone())
+        .ai(shop.oracle.clone())
+        .thresholds(0.5..=0.99)
+        .build();
+    assert_eq!(narrowed.thresholds(), 0.5..=0.99);
+    assert_eq!(shop.engine.thresholds(), 0.0..=1.0);
+    let listed = narrowed.listing("acme").await.unwrap().thresholds;
+    assert_eq!((listed.least, listed.most), (0.5, 0.99));
+    let listed = shop.engine.listing("acme").await.unwrap().thresholds;
+    assert_eq!((listed.least, listed.most), (0.0, 1.0));
+
+    for threshold in [0.3, 1.0] {
+        match narrowed
+            .create("acme", "Unsure", asking(threshold), None)
+            .await
+        {
+            Err(Error::Invalid(invalid)) => {
+                assert_eq!(
+                    (invalid.part(), invalid.code()),
+                    ("ask.threshold", InvalidCode::Threshold)
+                );
+                assert_eq!(invalid.reason(), "a confidence is from 0.5 to 0.99");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let refused = narrowed
+        .check_saving(&Saving::new(asking(0.3)), &[], &[], None)
+        .unwrap_err();
+    assert_eq!(refused.part(), "definition.ask.threshold");
+    assert!(narrowed.check(&asking(0.3)).is_err());
+    assert!(narrowed.check(&asking(0.5)).is_ok());
+    narrowed
+        .create("acme", "Sure", asking(0.99), None)
+        .await
+        .unwrap();
+
+    // What was saved before still runs, as it was saved, and is refused
+    // only once it is edited.
+    shop.owes("Ann", 3).await;
+    shop.oracle
+        .answers(Ok(Decision::new(true, 0.4, Cost::default())));
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": 1}));
+    narrowed.handle(&event).await.unwrap();
+    while narrowed.work().await.unwrap() > 0 {}
+    assert_eq!(shop.notices.titles(), ["Ann will pay"]);
+    match narrowed.edit(before.id, asking(0.3), None).await {
+        Err(Error::Invalid(invalid)) => assert_eq!(invalid.part(), "ask.threshold"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[sqlx::test]
 async fn a_question_to_the_ai_quotes_only_the_facts_it_tells(pool: PgPool) {
     let shop = shop(pool).await;
     let refused = |definition: Definition| {

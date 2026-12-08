@@ -147,7 +147,9 @@ pub use facts::{DefinitionError, Facts};
 pub use formula::{Aggregation, Formula, Function};
 pub use keyed::{KeyedType, KeyedValue};
 pub use lint::{Conventions, Finding, Report};
-pub use listing::{FactKind, FieldKind, ListedFact, ListedRelation, ListedSubject, Listing};
+pub use listing::{
+    FactKind, FieldKind, ListedFact, ListedRelation, ListedSubject, Listing, Thresholds,
+};
 pub use model::{Cardinality, Field, FieldType, Relation, Subject, Table, Trigger};
 pub use options::{Introspection, View};
 pub use path::{Fact, PathError, Walk};

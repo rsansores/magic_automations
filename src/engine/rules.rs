@@ -99,7 +99,7 @@ impl Engine {
             definition,
             &self.facts_for(owned),
             shared,
-            check::Mode::Save(previous),
+            check::Mode::Save(previous, self.0.settings.thresholds),
             self.0.executor.as_deref(),
         )?;
         let (zone, offset) = crate::query::time_zone(&definition.time_zone)

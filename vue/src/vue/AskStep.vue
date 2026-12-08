@@ -1,18 +1,24 @@
 <script setup lang="ts">
 // Step 3, ask the AI: a yes-or-no question, asked only of the rows the
-// conditions hold of, the facts it is told, what a yes extracts, and the
-// least confidence that fires.
-import { computed } from 'vue'
+// conditions hold of, the facts it is told — chips, and a search that adds
+// one — what a yes extracts, and the least confidence that fires, a slider
+// over the thresholds the application allows.
+import { computed, useId } from 'vue'
+import { confidence } from '../core/format.js'
+import FactPicker from './FactPicker.vue'
 import ProblemList from './ProblemList.vue'
 import TextField from './TextField.vue'
 import type { RuleEditor } from './useRuleEditor.js'
-import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{ editor: RuleEditor }>()
 const e = props.editor
 const ask = computed(() => e.draft.value.ask)
+const factName = (path: string) => e.names.value.fact(e.draft.value.subject, path)
+const threshold = useId()
+/** The threshold as the slider says it: two decimals. */
+const shown = computed(() => confidence(ask.value?.threshold ?? 0, e.locale.value))
 /** The parts drawn beside their field; the rest of the step's are listed. */
-const SHOWN = ['ask.question', 'ask.threshold']
+const SHOWN = ['ask.question', 'ask.facts', 'ask.threshold']
 </script>
 
 <template>
@@ -24,26 +30,25 @@ const SHOWN = ['ask.question', 'ask.threshold']
         :label="e.t('ask.question')"
         multiline
         :placeholders="{
-          facts: e.facts.value.map((f) => f.path),
+          facts: ask.facts,
           context: [],
           formats: e.formatsByFact.value,
         }"
         :problem="e.problemAt('ask.question')"
         :t="e.t"
-        :fact-name="(path) => e.names.value.fact(e.draft.value.subject, path)"
+        :fact-name="factName"
         @update:model-value="e.updateAsk({ question: $event })"
       />
-      <fieldset class="ma-field">
-        <legend class="ma-label">{{ e.t('ask.facts') }}</legend>
-        <label v-for="fact in e.facts.value" :key="fact.path">
-          <input
-            type="checkbox"
-            :checked="ask.facts.includes(fact.path)"
-            @change="e.toggleAskFact(fact.path, ($event.target as HTMLInputElement).checked)"
-          />
-          {{ e.names.value.fact(e.draft.value.subject, fact.path) }}
-        </label>
-      </fieldset>
+      <FactPicker
+        :chosen="ask.facts"
+        :offered="e.tellable.value"
+        :label="e.t('ask.facts')"
+        :t="e.t"
+        :fact-name="factName"
+        :problem="e.problemAt('ask.facts')"
+        @add="e.toggleAskFact($event, true)"
+        @remove="e.toggleAskFact($event, false)"
+      />
       <label class="ma-field">
         <span class="ma-label">{{ e.t('ask.fields') }}</span>
         <input
@@ -52,19 +57,23 @@ const SHOWN = ['ask.question', 'ask.threshold']
           @change="e.setAskFields(($event.target as HTMLInputElement).value)"
         />
       </label>
-      <label class="ma-field" :data-invalid="e.problemAt('ask.threshold') ? '' : undefined">
-        <span class="ma-label">{{ e.t('ask.threshold') }}</span>
-        <NumberInput
-          min="0"
-          max="1"
-          step="0.05"
-          :model-value="ask.threshold"
-          @update:model-value="e.setThreshold($event)"
+      <div class="ma-field ma-threshold" :data-invalid="e.problemAt('ask.threshold') ? '' : undefined">
+        <label class="ma-label" :for="threshold">{{ e.t('ask.threshold') }}</label>
+        <input
+          :id="threshold"
+          type="range"
+          :min="e.thresholds.value.least"
+          :max="e.thresholds.value.most"
+          step="0.01"
+          :value="ask.threshold"
+          :aria-valuetext="shown"
+          @input="e.setThreshold(($event.target as HTMLInputElement).value)"
         />
+        <output class="ma-threshold-value" :for="threshold">{{ shown }}</output>
         <span v-if="e.problemAt('ask.threshold')" class="ma-problem" role="alert">
           {{ e.problemAt('ask.threshold') }}
         </span>
-      </label>
+      </div>
       <p class="ma-hint">{{ e.t('ask.detail') }}</p>
       <button type="button" class="ma-remove" @click="e.setAsk(null)">{{ e.t('ask.remove') }}</button>
     </template>

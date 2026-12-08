@@ -8,6 +8,7 @@ use super::{
 };
 use crate::catalog::is_name;
 use crate::facts::Target;
+use crate::Thresholds;
 use crate::{Cause, DefinitionError, ExpressionError, Facts, FieldType, Formula, ValueType};
 use std::borrow::Cow;
 use std::fmt;
@@ -284,11 +285,25 @@ impl Invalid {
 pub(crate) enum Mode<'a> {
     /// To be saved, after the version given if any: a fact of its own may
     /// not have the name of a shared fact or of an owner's fact, unless
-    /// that version had the fact already — the other came after it.
-    Save(Option<&'a Definition>),
+    /// that version had the fact already — the other came after it; and
+    /// its AI condition's threshold is one of the thresholds given, the
+    /// application's ([`Builder::thresholds`](super::Builder::thresholds)).
+    Save(Option<&'a Definition>, Thresholds),
     /// To run: a fact of its own is read in place of a shared fact or an
-    /// owner's fact of its subject that has its name.
+    /// owner's fact of its subject that has its name; a threshold from 0
+    /// to 1 runs, so that a rule saved before the application narrowed
+    /// its thresholds still does.
     Run,
+}
+
+impl Mode<'_> {
+    /// The thresholds an AI condition may have.
+    fn thresholds(self) -> Thresholds {
+        match self {
+            Mode::Save(_, thresholds) => thresholds,
+            Mode::Run => Thresholds::ANY,
+        }
+    }
 }
 
 impl fmt::Display for Invalid {
@@ -497,7 +512,7 @@ fn own_facts<'a>(
             problems.push(problem.within(&format!("{part}.formula")));
             continue;
         }
-        if let Mode::Save(previous) = mode {
+        if let Mode::Save(previous, _) = mode {
             let kept = previous.is_some_and(|p| p.facts.iter().any(|f| f.name == fact.name));
             let taken = if shared.iter().any(|s| s.name == fact.name) {
                 Some((InvalidCode::SharedNameTaken, "a shared fact"))
@@ -630,6 +645,7 @@ pub(crate) fn saving(
     facts: &Facts,
     shared: &[SharedFact],
     previous: Option<&Definition>,
+    thresholds: Thresholds,
     executor: Option<&dyn ActionExecutor>,
 ) -> Result<Vec<SharedFact>, Invalid> {
     for (part, list) in [("create", &saving.create), ("update", &saving.update)] {
@@ -684,7 +700,7 @@ pub(crate) fn saving(
         &saving.definition,
         facts,
         &after,
-        Mode::Save(previous.as_ref()),
+        Mode::Save(previous.as_ref(), thresholds),
         executor,
     )
     .map_err(|e| e.within("definition"))?;
@@ -759,11 +775,15 @@ fn examine<'a>(
     let mut scope = Scope::default();
     if let Some(ask) = &definition.ask {
         checker.report(text("ask.question", &ask.question));
-        if !(0.0..=1.0).contains(&ask.threshold) {
+        let thresholds = mode.thresholds();
+        if !thresholds.contains(ask.threshold) {
             checker.report(Err(Invalid::new(
                 InvalidCode::Threshold,
                 "ask.threshold",
-                "a confidence is from 0 to 1",
+                format!(
+                    "a confidence is from {} to {}",
+                    thresholds.least, thresholds.most
+                ),
             )));
         }
         for (i, path) in ask.facts.iter().enumerate() {
@@ -798,7 +818,7 @@ fn examine<'a>(
     }
     checker.actions("actions", &definition.actions, &scope, 1);
     let (reads, mut problems) = (checker.reads, checker.problems);
-    if let Mode::Save(_) = mode {
+    if let Mode::Save(..) = mode {
         // What is too big is said first, and in its place alone.
         let mut big = match serde_json::to_value(definition) {
             Ok(json) => oversized("", &json),
@@ -1443,8 +1463,68 @@ mod tests {
     /// The part and the code of what is wrong first with `definition`,
     /// checked to be saved.
     fn refused(definition: &Definition) -> (String, InvalidCode) {
-        let invalid = check(definition, &facts(), &[], Mode::Save(None), None).unwrap_err();
+        let invalid = check(
+            definition,
+            &facts(),
+            &[],
+            Mode::Save(None, Thresholds::ANY),
+            None,
+        )
+        .unwrap_err();
         (invalid.part().to_owned(), invalid.code())
+    }
+
+    #[test]
+    fn a_threshold_is_saved_within_the_applications_range_and_runs_within_0_and_1() {
+        let narrowed = Thresholds::within(0.5..=0.99);
+        let catalogue = facts();
+        let asking = |threshold| {
+            rule()
+                .ask(AiCondition::new("Sure?", Vec::<String>::new(), threshold))
+                .action(notify("hi"))
+        };
+        for (threshold, saved) in [
+            (0.49, false),
+            (0.5, true),
+            (0.99, true),
+            (1.0, false),
+            (f64::NAN, false),
+        ] {
+            let checked = check(
+                &asking(threshold),
+                &catalogue,
+                &[],
+                Mode::Save(None, narrowed),
+                None,
+            );
+            match checked {
+                Ok(_) => assert!(saved, "{threshold}"),
+                Err(refused) => {
+                    assert!(!saved, "{threshold}");
+                    assert_eq!(
+                        (refused.part(), refused.code()),
+                        ("ask.threshold", InvalidCode::Threshold)
+                    );
+                    assert_eq!(refused.reason(), "a confidence is from 0.5 to 0.99");
+                }
+            }
+        }
+        // Saved before the range was narrowed, it still runs.
+        assert!(check(&asking(0.3), &catalogue, &[], Mode::Run, None).is_ok());
+        assert!(check(&asking(1.5), &catalogue, &[], Mode::Run, None).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "within 0 and 1, and not empty")]
+    fn an_empty_threshold_range_is_none() {
+        let _ = Thresholds::within(0.9..=0.5);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "within 0 and 1, and not empty")]
+    async fn an_engine_is_not_built_with_thresholds_beyond_1() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/none").unwrap();
+        let _ = super::super::Engine::builder(pool, facts()).thresholds(0.5..=1.5);
     }
 
     #[test]
@@ -1631,7 +1711,7 @@ mod tests {
             &input(MOST_LISTED, &"x".repeat(LONGEST_TEXT)),
             &facts(),
             &[],
-            Mode::Save(None),
+            Mode::Save(None, Thresholds::ANY),
             None
         )
         .is_ok());
@@ -1922,10 +2002,17 @@ mod tests {
         let rule = Definition::new("orders", Trigger::Manual)
             .condition("customer.spent > 100.0")
             .action(notify("{{customer.spent}}"));
-        let (reads, _) = check(&rule, &facts, &shared, Mode::Save(None), None).unwrap();
+        let (reads, _) = check(
+            &rule,
+            &facts,
+            &shared,
+            Mode::Save(None, Thresholds::ANY),
+            None,
+        )
+        .unwrap();
         assert_eq!(reads.paths, ["customer.spent"]);
         assert_eq!(
-            check(&rule, &facts, &[], Mode::Save(None), None)
+            check(&rule, &facts, &[], Mode::Save(None, Thresholds::ANY), None)
                 .unwrap_err()
                 .part(),
             "condition"
@@ -1959,18 +2046,40 @@ mod tests {
             Some(crate::ValueType::Int)
         );
         // Saved, a fact of its own does not take a shared fact's name…
-        let refused = check(&rule, &facts, &shared, Mode::Save(None), None).unwrap_err();
+        let refused = check(
+            &rule,
+            &facts,
+            &shared,
+            Mode::Save(None, Thresholds::ANY),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(refused.part(), "facts[0].name");
         assert!(refused.reason().contains("a shared fact is named `spent`"));
         // …unless the version it follows had it, before the shared one came.
-        assert!(check(&rule, &facts, &shared, Mode::Save(Some(&rule)), None).is_ok());
+        assert!(check(
+            &rule,
+            &facts,
+            &shared,
+            Mode::Save(Some(&rule), Thresholds::ANY),
+            None
+        )
+        .is_ok());
         let renamed = Definition::new("customers", Trigger::Manual)
             .fact(own_count("orders"))
             .action(notify("x"));
-        assert!(check(&rule, &facts, &shared, Mode::Save(Some(&renamed)), None).is_err());
+        assert!(check(
+            &rule,
+            &facts,
+            &shared,
+            Mode::Save(Some(&renamed), Thresholds::ANY),
+            None
+        )
+        .is_err());
         // Nor the name of a field or of another fact of the subject.
         let field = rule.clone().fact(own_count("name"));
-        let refused = check(&field, &facts, &[], Mode::Save(None), None).unwrap_err();
+        let refused =
+            check(&field, &facts, &[], Mode::Save(None, Thresholds::ANY), None).unwrap_err();
         assert_eq!(
             (refused.part(), refused.reason()),
             (
@@ -1979,7 +2088,8 @@ mod tests {
             )
         );
         let twice = rule.clone().fact(own_count("spent"));
-        let refused = check(&twice, &facts, &[], Mode::Save(None), None).unwrap_err();
+        let refused =
+            check(&twice, &facts, &[], Mode::Save(None, Thresholds::ANY), None).unwrap_err();
         assert_eq!(
             (refused.part(), refused.reason()),
             (
@@ -2050,14 +2160,22 @@ mod tests {
             .by("placed_at");
         let made = SharedFact::new("customers", "orders_7d", week.clone().into());
         let saving = Saving::new(rule.clone()).create(made.clone());
-        let after = super::saving(&saving, &facts, &shared, None, None).unwrap();
+        let after = super::saving(&saving, &facts, &shared, None, Thresholds::ANY, None).unwrap();
         assert_eq!(after, [spent(), made.clone()]);
         // Without it, the rule names what is not there.
-        let refused =
-            super::saving(&Saving::new(rule.clone()), &facts, &shared, None, None).unwrap_err();
+        let refused = super::saving(
+            &Saving::new(rule.clone()),
+            &facts,
+            &shared,
+            None,
+            Thresholds::ANY,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(refused.part(), "definition.condition");
         // Made twice, it is refused.
-        let refused = super::saving(&saving, &facts, &after, None, None).unwrap_err();
+        let refused =
+            super::saving(&saving, &facts, &after, None, Thresholds::ANY, None).unwrap_err();
         assert_eq!(refused.part(), "create[0].name");
         // Changed, it is what it is from now on; one that is not there is
         // refused.
@@ -2074,6 +2192,7 @@ mod tests {
             &facts,
             &after,
             Some(&rule),
+            Thresholds::ANY,
             None,
         )
         .unwrap();
@@ -2083,6 +2202,7 @@ mod tests {
             &facts,
             &after,
             None,
+            Thresholds::ANY,
             None,
         )
         .unwrap_err();
@@ -2094,6 +2214,7 @@ mod tests {
             &facts,
             &after,
             None,
+            Thresholds::ANY,
             None,
         )
         .unwrap_err();
@@ -2112,6 +2233,7 @@ mod tests {
             &facts,
             &shared,
             Some(&private),
+            Thresholds::ANY,
             None
         )
         .is_ok());
@@ -2123,6 +2245,7 @@ mod tests {
                 &facts,
                 &shared,
                 previous,
+                Thresholds::ANY,
                 None,
             )
             .unwrap_err();
@@ -2136,6 +2259,7 @@ mod tests {
             &facts,
             &shared,
             None,
+            Thresholds::ANY,
             None,
         )
         .unwrap_err();

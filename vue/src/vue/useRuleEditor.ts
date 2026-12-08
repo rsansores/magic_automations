@@ -28,11 +28,14 @@ import {
   eventsOf,
   factAt,
   factsOf,
+  factsToTell,
   inputFields,
   operationsOf,
   ruleSubjects,
   subjectOf,
   templatesOf,
+  thresholdsOf,
+  withinThresholds,
   type Catalogue,
   type FactOption,
   type InputField,
@@ -310,6 +313,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const facts = computed<FactOption[]>(() =>
     factsOf(ruleListing.value, work.value.subject, { depth: depth() }),
   )
+  /** The facts the AI can be told — an ask's, or an `ask` action's: those
+   * a condition can name, but the ids. */
+  const tellable = computed<FactOption[]>(() =>
+    factsToTell(ruleListing.value, work.value.subject, { depth: depth() }),
+  )
+  /** The thresholds an AI condition may be saved with: the application's,
+   * as its listing says. */
+  const thresholds = computed(() => thresholdsOf(listing.value))
   /** The fact a path reaches, however far. */
   const factOf = (path: string) => factAt(ruleListing.value, work.value.subject, path)
   /** The formats a text may write each fact as, by its path: those of its
@@ -680,8 +691,10 @@ export function useRuleEditor(options: RuleEditorOptions) {
 
   // ------------------------------------------------------------ ask the AI
   const setAsk = (ask: AiCondition | null) => change({ ask })
-  /** The AI is asked: an empty question, at 80 % at least. */
-  const startAsk = () => setAsk({ question: '', facts: [], fields: [], threshold: 0.8 })
+  /** The AI is asked: an empty question, at 80 % at least — or the nearest
+   * the application allows. */
+  const startAsk = () =>
+    setAsk({ question: '', facts: [], fields: [], threshold: withinThresholds(0.8, thresholds.value) })
   const updateAsk = (patch: Partial<AiCondition>) => {
     if (work.value.ask) setAsk({ ...work.value.ask, ...patch })
   }
@@ -993,6 +1006,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     subject,
     setSubject,
     facts,
+    tellable,
     factOf,
     formatsByFact,
     trigger,
@@ -1054,6 +1068,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     startAsk,
     updateAsk,
     setAskFields,
+    thresholds,
     setThreshold,
     toggleAskFact,
     // do this

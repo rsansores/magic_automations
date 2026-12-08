@@ -732,7 +732,9 @@ pub struct AiCondition {
     /// `{{ai.<name>}}` in the actions.
     #[serde(default)]
     pub fields: Vec<String>,
-    /// The least confidence, from 0 to 1, of a yes that fires.
+    /// The least confidence of a yes that fires: from 0 to 1, or within
+    /// the range the application allows when the rule is saved
+    /// ([`Builder::thresholds`](super::Builder::thresholds)).
     pub threshold: f64,
 }
 

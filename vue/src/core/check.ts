@@ -6,7 +6,7 @@
 // shown the same way.
 
 import type { Action, Definition, Format, Interval, InvalidCode } from './contract/types.js'
-import { factAt, subjectOf, type Catalogue } from './catalogue.js'
+import { factAt, subjectOf, thresholdsOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
 import { parseInterval, parseSchedule, parseTimeOfDay } from './durations.js'
@@ -243,7 +243,8 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   const ask = definition.ask
   if (ask) {
     text('ask.question', ask.question)
-    if (!(ask.threshold >= 0 && ask.threshold <= 1)) add('ask.threshold', 'threshold')
+    const { least, most } = thresholdsOf(listing)
+    if (!(ask.threshold >= least && ask.threshold <= most)) add('ask.threshold', 'threshold', { least, most })
     listed('ask.facts', ask.facts)
     listed('ask.fields', ask.fields)
     ask.facts.forEach((path, i) => {
