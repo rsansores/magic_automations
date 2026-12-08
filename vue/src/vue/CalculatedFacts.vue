@@ -81,12 +81,7 @@ const started = ref<string>()
           fact.description ?? sayFormula(fact.formula, fact.subject, e.say.value)
         }}</span>
         <div v-if="e.changing.value === fact.name" class="ma-confirm" role="alert">
-          <p v-if="e.canCopy(fact.name)">
-            {{ e.t('calculated.shared_warning', e.warningOf(fact.name)) }}
-          </p>
-          <p v-else>
-            {{ e.t('calculated.shared_warning_all', e.warningOf(fact.name)) }}
-          </p>
+          <p>{{ e.warning(fact.name) }}</p>
           <button type="button" data-answer="all" @click="e.answerChange('all')">
             {{ e.t('calculated.change_all') }}
           </button>

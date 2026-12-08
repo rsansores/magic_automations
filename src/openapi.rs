@@ -1295,9 +1295,9 @@ fn shared_fact() -> RefOr<Schema> {
             .minimum(Some(0))
             .maximum(Some(u32::MAX))
             .description(Some(
-                "How many of the rules that name it a change to it switches off, as the \
-                 application decides, for an editor to say before it is changed. Saving \
-                 ignores it.",
+                "How many of the rules `rules` counts, every rule of the owner that names it, \
+                 a change to it switches off, as the application decides, for an editor to say \
+                 before it is changed. Saving ignores it.",
             )),
     )
     .into()

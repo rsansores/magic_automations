@@ -162,11 +162,12 @@ description?: string | null,
  */
 rules?: number | null, 
 /**
- * How many of those rules a change to it switches off, as the
- * application decides — one that holds its rules to a test before
- * they run again, say: what an editor says beside [`SharedFact::rules`]
- * before it is changed. The engine reads nothing of it, and switches
- * nothing off.
+ * How many of the rules [`SharedFact::rules`] counts — every rule of
+ * the owner that names it, the one being edited among them — a change
+ * to it switches off, as the application decides (one that holds its
+ * rules to a test before they run again, say): what an editor says
+ * beside the count before it is changed. The engine reads nothing of
+ * it, and switches nothing off.
  */
 switched_off?: number | null, };
 

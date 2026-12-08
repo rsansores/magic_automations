@@ -163,22 +163,24 @@ which its conditions then name (`calculated.shared_warning`: `{n}` other
 rules, `{count}` with this one); editing one no other rule uses asks
 nothing. A host that switches rules off when a fact they name changes —
 until they are tested again, say — says how many per shared fact
-(`SharedFact.switched_off`, of the `rules` that name it): the warning then
-has `{off}`, and `{switched}`, that number said by
-`calculated.switched_off` (`; 2 of them are switched off until tested`).
-Unsaid, `{switched}` is empty and the warning reads as it did. A host's
-own words name `{off}` where they need it:
+(`SharedFact.switched_off`, of the rules `SharedFact.rules` counts, the
+one being edited among them): the warning is then
+`calculated.shared_warning_off` (or `calculated.shared_warning_all_off`),
+a whole message of its own with `{off}` beside `{n}` and `{count}`. Unsaid,
+the warning reads as it did. A host words its own:
 
-````ts
+```ts
 const messages = {
   es: {
-    'calculated.shared_warning': {
+    'calculated.shared_warning_off': {
       other:
         'Este hecho lo usan {count} reglas y el cambio aplica a todas; {off} se desactivan hasta probarlas. ¿Deseas continuar, o guardarlo como copia solo para esta regla?',
     },
   },
 }
-``` A change is sent in `saving.update`, the name kept: a shared fact
+```
+
+A change is sent in `saving.update`, the name kept: a shared fact
 is renamed where the host keeps it (`Engine::rename_shared_in` renames it
 in each rule's versions, which keep their numbers; `RuleVersions` says
 what was renamed in each). The host's API never asks: the screen does.
@@ -276,7 +278,7 @@ calculated fact aggregates (`list`) — its own way through `names`:
   :messages="{ es: { 'step.when': 'Cuándo', 'step.only_if': 'Solo si', 'op.in': 'es uno de' } }"
   :names="{ subject: (name) => labels[name], fact: (subject, path) => labels[`${subject}.${path}`] ?? path }"
 />
-````
+```
 
 When the app uses vue-i18n, the views follow its locale with no wiring. A
 sentence that names a thing is a whole message (`sentence.action.notify`:
