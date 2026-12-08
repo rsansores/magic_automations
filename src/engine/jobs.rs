@@ -2,7 +2,7 @@
 //! they fail for a while, dead when they fail for good, and never run twice
 //! — a job whose run was interrupted is given up rather than run again.
 
-use super::log::{self, key_of, Place};
+use super::log::{self, key_of, plain, Place};
 use super::run::sends;
 use super::template::{self, Bindings};
 use super::{
@@ -10,9 +10,11 @@ use super::{
     Entry, Error, Execution, Failure, JobId, Notice, Origin, Outcome, Question, RuleId, RunId,
 };
 use crate::value::clamped;
+use crate::value::rfc3339 as moment;
 use crate::Value;
 use chrono::{DateTime, Utc};
 use magic_channels::{Body, Message, Template};
+use serde::Serialize;
 use sqlx::types::Json;
 use sqlx::PgConnection;
 use std::time::{Duration, SystemTime};
@@ -92,6 +94,38 @@ pub struct Job {
     pub run_at: SystemTime,
     /// Why it failed last, if it did.
     pub error: Option<String>,
+}
+
+/// An approval that waits for an answer ([`Engine::waiting_approvals`]):
+/// what an application lists for whoever answers it. Serialized for a
+/// front end, its moment in RFC 3339 and the row's key as the JSON of its
+/// values.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct WaitingApproval {
+    /// Its job: what [`Engine::approve_in`] and [`Engine::reject_in`] answer.
+    pub job: JobId,
+    /// The rule that asked it.
+    pub rule: RuleId,
+    /// The rule's name.
+    pub rule_name: String,
+    /// The version of the rule that asked it.
+    pub version: i32,
+    /// The row it is about, by its primary key.
+    #[serde(serialize_with = "plain::key")]
+    #[cfg_attr(test, ts(type = "Array<unknown>"))]
+    pub key: Vec<Value>,
+    /// Who answers it, as its notice said.
+    pub audience: String,
+    /// Its notice's title.
+    pub title: String,
+    /// Its notice's message.
+    pub message: String,
+    /// When it expires, unanswered.
+    #[serde(with = "moment")]
+    #[cfg_attr(test, ts(type = "string"))]
+    pub expires_at: SystemTime,
 }
 
 /// One firing, whose actions become jobs.
@@ -898,46 +932,98 @@ impl Engine {
 
     /// Approves the approval `job` waits for: what it approves runs. `by`
     /// is who approved, as the application names them.
+    /// [`Engine::approve_in`], in a transaction of its own.
     ///
     /// # Errors
     ///
-    /// [`Error::Job`] when the job is no approval that waits.
+    /// [`Error::Job`] when the job is no approval that waits: answered,
+    /// expired or cancelled.
     pub async fn approve(&self, job: JobId, by: &str) -> Result<(), Error> {
-        self.answer(job, by, true).await
+        let mut tx = self.pool().begin().await?;
+        self.answer(&mut tx, job, by, true).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Approves the approval `job` waits for in the transaction `conn` is
+    /// in — the application's, which records the answer in the same one:
+    /// what it approves becomes jobs, and the answer is logged, as that
+    /// transaction commits, or neither. An approval whose time is over is
+    /// answered no more, even before the engine gives it up. Nothing is
+    /// committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Job`] when the job is no approval that waits: answered,
+    /// expired or cancelled.
+    pub async fn approve_in(
+        &self,
+        conn: &mut PgConnection,
+        job: JobId,
+        by: &str,
+    ) -> Result<(), Error> {
+        self.answer(conn, job, by, true).await
     }
 
     /// Refuses the approval `job` waits for: what it approves does not run.
+    /// [`Engine::reject_in`], in a transaction of its own.
     ///
     /// # Errors
     ///
-    /// [`Error::Job`] when the job is no approval that waits.
+    /// [`Error::Job`] when the job is no approval that waits: answered,
+    /// expired or cancelled.
     pub async fn reject(&self, job: JobId, by: &str) -> Result<(), Error> {
-        self.answer(job, by, false).await
+        let mut tx = self.pool().begin().await?;
+        self.answer(&mut tx, job, by, false).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
-    async fn answer(&self, job: JobId, by: &str, approved: bool) -> Result<(), Error> {
+    /// Refuses the approval `job` waits for in the transaction `conn` is
+    /// in, as [`Engine::approve_in`] approves one: what it approves does not
+    /// run. Nothing is committed here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Job`] when the job is no approval that waits: answered,
+    /// expired or cancelled.
+    pub async fn reject_in(
+        &self,
+        conn: &mut PgConnection,
+        job: JobId,
+        by: &str,
+    ) -> Result<(), Error> {
+        self.answer(conn, job, by, false).await
+    }
+
+    async fn answer(
+        &self,
+        conn: &mut PgConnection,
+        job: JobId,
+        by: &str,
+        approved: bool,
+    ) -> Result<(), Error> {
         let now = self.now();
-        let mut tx = self.pool().begin().await?;
         let rule: Option<i64> =
             sqlx::query_scalar("SELECT rule_id FROM magic_automations.jobs WHERE id = $1")
                 .bind(job.0)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut *conn)
                 .await?;
         let rule = RuleId(rule.ok_or(Error::Job(job, "answered"))?);
         // The rule before the job, as an archive or a deactivation takes
         // them: one waits for the other, and an approval it cancelled is
         // answered no more.
-        let stopped = stopped(&mut tx, rule).await?;
+        let stopped = stopped(&mut *conn, rule).await?;
         let row: Option<ClaimedRow> = sqlx::query_as(&format!(
             "UPDATE magic_automations.jobs j SET state = 'done', finished_at = $2 \
              FROM magic_automations.rules r, magic_automations.versions v \
-             WHERE j.id = $1 AND j.state = 'waiting' AND j.kind = 'approval' AND r.id = j.rule_id \
-               AND v.rule_id = j.rule_id AND v.version = j.version \
+             WHERE j.id = $1 AND j.state = 'waiting' AND j.kind = 'approval' AND j.run_at > $2 \
+               AND r.id = j.rule_id AND v.rule_id = j.rule_id AND v.version = j.version \
              RETURNING {CLAIMED}"
         ))
         .bind(job.0)
         .bind(clamped(now))
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
         let job = Claimed::from(row.ok_or(Error::Job(job, "answered"))?);
         let by = by.to_owned();
@@ -946,13 +1032,100 @@ impl Engine {
         } else {
             Outcome::Rejected { by }
         };
-        log::write(&mut tx, now, job.place(), &job.entry(outcome)).await?;
+        log::write(&mut *conn, now, job.place(), &job.entry(outcome)).await?;
         if approved {
             let then = (job.action.then(), &job.bindings);
-            then_runs(&mut tx, &job, then, now, stopped).await?;
+            then_runs(conn, &job, then, now, stopped).await?;
         }
-        tx.commit().await?;
         Ok(())
+    }
+
+    /// The approvals of `owner`'s rules that wait for an answer — asked,
+    /// neither answered, expired nor cancelled — in the order they were
+    /// made, `limit` of them at most: after `after`, the last of the page
+    /// before, when it is given. Each says its rule, its version and its
+    /// row, and what its notice said, its texts filled as they were for it
+    /// ([`Notice`]). Each is filled, with the application's
+    /// [`Formatter`](super::Formatter) where a text formats a fact, as it is
+    /// read: `limit` is a page a person reads — tens, a hundred — and the
+    /// next is read `after` its last.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`]; [`Error::Failure`] when the
+    /// [`Formatter`](super::Formatter) fails to write a fact of a text.
+    pub async fn waiting_approvals(
+        &self,
+        owner: &str,
+        after: Option<JobId>,
+        limit: u32,
+    ) -> Result<Vec<WaitingApproval>, Error> {
+        type Row = (
+            i64,
+            i64,
+            String,
+            i32,
+            String,
+            Json<Action>,
+            Json<Bindings>,
+            DateTime<Utc>,
+            String,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT j.id, j.rule_id, r.name, j.version, j.subject, j.action, j.variables, \
+                    j.run_at, v.definition ->> 'time_zone' \
+             FROM magic_automations.rules r \
+             JOIN magic_automations.jobs j ON j.rule_id = r.id \
+             JOIN magic_automations.versions v ON v.rule_id = j.rule_id AND v.version = j.version \
+             WHERE r.owner = $1 AND j.state = 'waiting' AND j.kind = 'approval' \
+               AND j.run_at > $2 AND j.id > $3 \
+             ORDER BY j.id LIMIT $4",
+        )
+        .bind(owner)
+        .bind(clamped(self.now()))
+        .bind(after.map_or(0, |a| a.0))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await?;
+        let mut waiting = Vec::with_capacity(rows.len());
+        for (id, rule, name, version, subject, action, bindings, run_at, time_zone) in rows {
+            let Action::Approval {
+                audience,
+                title,
+                message,
+                ..
+            } = action.0
+            else {
+                continue;
+            };
+            let writer = template::Writer {
+                formatter: &*self.0.formatter,
+                pool: self.pool(),
+                owner,
+                time_zone: &time_zone,
+            };
+            let texts = [audience.as_str(), title.as_str(), message.as_str()];
+            let variables = bindings
+                .0
+                .variables_for(&texts, &writer)
+                .await
+                .map_err(Error::Failure)?;
+            let fill = |text: &str| {
+                template::fill(text, &variables).map_err(|e| Error::Failure(Failure::permanent(e)))
+            };
+            waiting.push(WaitingApproval {
+                job: JobId(id),
+                rule: RuleId(rule),
+                rule_name: name,
+                version,
+                key: key_of(&subject),
+                audience: fill(&audience)?,
+                title: fill(&title)?,
+                message: fill(&message)?,
+                expires_at: run_at.into(),
+            });
+        }
+        Ok(waiting)
     }
 
     /// Runs a dead job again, now: by hand, once its cause is fixed.

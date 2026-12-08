@@ -176,6 +176,7 @@ fn rules() -> Vec<Rule> {
             // The last is archived: what a list of the archived reads.
             archived_at: (id == 3).then(|| at(90)),
             archived_by: (id == 3).then(|| "ann".to_owned()),
+            renames: 0,
         })
         .collect()
 }
@@ -198,6 +199,17 @@ fn versions() -> Vec<Version> {
         definition,
         created_by: by.map(str::to_owned),
         created_at: at(version as u64 * 60),
+        // The last had a shared fact renamed in it since.
+        renamed: (version == 3)
+            .then(|| Renamed {
+                subject: "customers".into(),
+                from: "spent_7d".into(),
+                to: "spent_week".into(),
+                by: Some("ann".into()),
+                at: at(240),
+            })
+            .into_iter()
+            .collect(),
     })
     .collect()
 }
@@ -534,6 +546,30 @@ fn the_json_the_package_reads_is_the_contract() {
     fixture("backtest", "Backtest", backtest());
     fixture("invalid", "Invalid", invalid);
     fixture("drafted", "Drafted", drafted());
+    fixture(
+        "waiting_approvals",
+        "Array<WaitingApproval>",
+        waiting_approvals(),
+    );
+}
+
+/// The approvals the first rule asked of two customers, waiting.
+fn waiting_approvals() -> Vec<WaitingApproval> {
+    let rule = &rules()[0];
+    [(41, "Ann", 1), (42, "Bob", 2)]
+        .into_iter()
+        .map(|(job, name, id)| WaitingApproval {
+            job: JobId(job),
+            rule: rule.id,
+            rule_name: rule.name.clone(),
+            version: rule.version,
+            key: vec![Value::Int(id)],
+            audience: "managers".into(),
+            title: format!("Block {name}?"),
+            message: format!("{name} owes."),
+            expires_at: at(3 * 24 * 60),
+        })
+        .collect()
 }
 
 /// What a customer spent in the last 30 days.
@@ -550,7 +586,8 @@ fn shared() -> Vec<SharedFact> {
     vec![
         SharedFact::new("customers", "spent_30d", spent_30d())
             .description("What the customer spent in the last 30 days.")
-            .rules(2),
+            .rules(2)
+            .switched_off(1),
         SharedFact::new(
             "districts",
             "customers_count",
@@ -1280,6 +1317,29 @@ fn the_package_refuses_what_the_crate_refuses() {
                     + Formula::from(open()),
             ),
         ),
+        (
+            "a fact of the row's own fields",
+            manual()
+                .fact(CalculatedFact::new(
+                    "gap",
+                    Formula::field("id") - Formula::field("district_id"),
+                ))
+                .fact(CalculatedFact::new("called", Formula::field("name")))
+                .condition(r#"gap > 500.0 && called == "Ann""#)
+                .action(notify("{{gap}}")),
+        ),
+        (
+            "a field of the row that is not there",
+            fact("n", Formula::field("credit") - Formula::field("id")),
+        ),
+        (
+            "a field of the row through a relation",
+            fact("n", Formula::field("district.name")),
+        ),
+        (
+            "arithmetic over a text field of the row",
+            fact("n", Formula::field("name") + 1.0),
+        ),
         ("too many calculated facts", too_many),
         (
             "too many event types",
@@ -1411,9 +1471,11 @@ fn the_packages_types_are_generated_from_these() {
         (Rule::docs(), Rule::decl(&cfg)),
         (RuleStatus::docs(), RuleStatus::decl(&cfg)),
         (Version::docs(), Version::decl(&cfg)),
+        (Renamed::docs(), Renamed::decl(&cfg)),
         (Invalid::docs(), Invalid::decl(&cfg)),
         (InvalidCode::docs(), InvalidCode::decl(&cfg)),
         (Format::docs(), Format::decl(&cfg)),
+        (WaitingApproval::docs(), WaitingApproval::decl(&cfg)),
         (LogEntry::docs(), LogEntry::decl(&cfg)),
         (Entry::docs(), Entry::decl(&cfg)),
         (Cause::docs(), Cause::decl(&cfg)),

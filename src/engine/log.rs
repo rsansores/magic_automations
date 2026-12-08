@@ -342,8 +342,9 @@ pub enum RunOutcome {
     Deactivated,
     /// The rule was archived while it ran: nothing more fires.
     Archived,
-    /// A new version of the rule was saved while it ran: nothing more fires
-    /// of this one.
+    /// A new version of the rule was saved while it ran, or a shared fact
+    /// it names renamed in its version ([`Engine::rename_shared_in`]):
+    /// nothing more fires of what this run read.
     Superseded,
     /// The engine stopped while it ran: the rows it had not decided are
     /// decided by the next run.

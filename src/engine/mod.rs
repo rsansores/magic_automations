@@ -85,7 +85,7 @@ pub use hooks::{
     Notifier, Origin, OwnerFacts, Question, Reply, Session, SharedFacts,
 };
 pub use interval::{Interval, IntervalError};
-pub use jobs::{Job, JobState};
+pub use jobs::{Job, JobState, WaitingApproval};
 pub use log::{
     CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome,
 };
@@ -173,6 +173,11 @@ pub struct Rule {
     pub archived_at: Option<SystemTime>,
     /// Who archived it, if the application said.
     pub archived_by: Option<String>,
+    /// How many times a shared fact it names was renamed: a run that read
+    /// the definition before one fires nothing more.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub(crate) renames: i32,
 }
 
 impl Rule {
@@ -195,7 +200,8 @@ pub enum RuleStatus {
     Archived,
 }
 
-/// One version of a rule, as it was saved. Serialized for a front end, its
+/// One version of a rule, as it was saved, with the shared facts renamed
+/// in it since ([`Version::renamed`]). Serialized for a front end, its
 /// moment in RFC 3339.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -213,6 +219,31 @@ pub struct Version {
     #[serde(with = "moment")]
     #[cfg_attr(test, ts(type = "string"))]
     pub created_at: SystemTime,
+    /// The shared facts renamed in it since it was saved
+    /// ([`Engine::rename_shared_in`]), in order: what it says names them so.
+    pub renamed: Vec<Renamed>,
+}
+
+/// A shared fact renamed in a version of a rule
+/// ([`Engine::rename_shared_in`]): the version keeps its number, its jobs
+/// and all that is tied to it, and what it says names the fact anew.
+/// Serialized for a front end, its moment in RFC 3339.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct Renamed {
+    /// The subject the shared fact is of.
+    pub subject: String,
+    /// Its name before.
+    pub from: String,
+    /// Its name since.
+    pub to: String,
+    /// Who renamed it, if the application said.
+    pub by: Option<String>,
+    /// When.
+    #[serde(with = "moment")]
+    #[cfg_attr(test, ts(type = "string"))]
+    pub at: SystemTime,
 }
 
 /// An event, as an [event rule](Trigger::Event) takes it: whose it is, a

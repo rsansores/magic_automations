@@ -1078,6 +1078,15 @@ impl<'q, 'f> Writer<'q, 'f> {
                 let filter = filters.next().expect("a filter per aggregation");
                 self.aggregation(alias, subject, a, filter.as_ref(), context)
             }
+            Formula::Field(name) => {
+                // Read with the row, as an aggregation's anchors are, and
+                // named by the base.
+                let field = subject.field(name).expect("a checked field");
+                let value = self.field(alias, field).value;
+                let column = format!("\"c{}\"", self.anchors.len());
+                self.anchors.push(format!("{value} AS {column}"));
+                format!("\"b\".{column}")
+            }
             Formula::Number(n) => self.binds.bind(Bind::Double(*n)),
             Formula::Add(l, r) => operation(self, l, r, "+"),
             Formula::Subtract(l, r) => operation(self, l, r, "-"),

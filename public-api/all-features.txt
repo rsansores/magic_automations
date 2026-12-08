@@ -1002,10 +1002,13 @@ pub async fn magic_automations::engine::Engine::rules(&self, &str, magic_automat
 pub async fn magic_automations::engine::Engine::versions(&self, magic_automations::engine::RuleId) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Version>, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::approve(&self, magic_automations::engine::JobId, &str) -> core::result::Result<(), magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::approve_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::JobId, &str) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::jobs(&self, magic_automations::engine::RuleId, core::option::Option<magic_automations::engine::JobState>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Job>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::prune(&self, std::time::SystemTime) -> core::result::Result<u64, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::reject(&self, magic_automations::engine::JobId, &str) -> core::result::Result<(), magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::reject_in(&self, &mut sqlx_postgres::connection::PgConnection, magic_automations::engine::JobId, &str) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::retry(&self, magic_automations::engine::JobId) -> core::result::Result<(), magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::waiting_approvals(&self, &str, core::option::Option<magic_automations::engine::JobId>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::WaitingApproval>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::work(&self) -> core::result::Result<usize, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::backtest(&self, magic_automations::engine::RuleId, std::time::SystemTime, std::time::SystemTime) -> core::result::Result<magic_automations::engine::Backtest, magic_automations::engine::Error>
@@ -1674,6 +1677,36 @@ impl core::marker::Unpin for magic_automations::engine::QuietHours
 impl core::marker::UnsafeUnpin for magic_automations::engine::QuietHours
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::QuietHours
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::QuietHours
+#[non_exhaustive] pub struct magic_automations::engine::Renamed
+pub magic_automations::engine::Renamed::at: std::time::SystemTime
+pub magic_automations::engine::Renamed::by: core::option::Option<alloc::string::String>
+pub magic_automations::engine::Renamed::from: alloc::string::String
+pub magic_automations::engine::Renamed::subject: alloc::string::String
+pub magic_automations::engine::Renamed::to: alloc::string::String
+impl core::clone::Clone for magic_automations::engine::Renamed
+pub fn magic_automations::engine::Renamed::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Renamed
+impl core::cmp::PartialEq for magic_automations::engine::Renamed
+pub fn magic_automations::engine::Renamed::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Renamed
+pub fn magic_automations::engine::Renamed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Renamed
+impl serde_core::ser::Serialize for magic_automations::engine::Renamed
+pub fn magic_automations::engine::Renamed::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::Renamed
+pub fn magic_automations::engine::Renamed::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::Renamed
+pub fn magic_automations::engine::Renamed::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::Renamed::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::Renamed
+pub fn magic_automations::engine::Renamed::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::Renamed
+impl core::marker::Send for magic_automations::engine::Renamed
+impl core::marker::Sync for magic_automations::engine::Renamed
+impl core::marker::Unpin for magic_automations::engine::Renamed
+impl core::marker::UnsafeUnpin for magic_automations::engine::Renamed
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Renamed
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Renamed
 #[non_exhaustive] pub struct magic_automations::engine::Reply
 pub magic_automations::engine::Reply::cost: magic_automations::engine::Cost
 pub magic_automations::engine::Reply::text: alloc::string::String
@@ -1859,10 +1892,12 @@ pub magic_automations::engine::SharedFact::formula: magic_automations::Formula
 pub magic_automations::engine::SharedFact::name: alloc::string::String
 pub magic_automations::engine::SharedFact::rules: core::option::Option<u32>
 pub magic_automations::engine::SharedFact::subject: alloc::string::String
+pub magic_automations::engine::SharedFact::switched_off: core::option::Option<u32>
 impl magic_automations::engine::SharedFact
 pub fn magic_automations::engine::SharedFact::description(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::engine::SharedFact::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, magic_automations::Formula) -> Self
 pub fn magic_automations::engine::SharedFact::rules(self, u32) -> Self
+pub fn magic_automations::engine::SharedFact::switched_off(self, u32) -> Self
 impl core::clone::Clone for magic_automations::engine::SharedFact
 pub fn magic_automations::engine::SharedFact::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::SharedFact
@@ -1978,6 +2013,7 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Variabl
 pub magic_automations::engine::Version::created_at: std::time::SystemTime
 pub magic_automations::engine::Version::created_by: core::option::Option<alloc::string::String>
 pub magic_automations::engine::Version::definition: magic_automations::engine::Definition
+pub magic_automations::engine::Version::renamed: alloc::vec::Vec<magic_automations::engine::Renamed>
 pub magic_automations::engine::Version::rule: magic_automations::engine::RuleId
 pub magic_automations::engine::Version::version: i32
 impl core::clone::Clone for magic_automations::engine::Version
@@ -2037,6 +2073,37 @@ impl core::marker::Unpin for magic_automations::engine::Vocabulary
 impl core::marker::UnsafeUnpin for magic_automations::engine::Vocabulary
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Vocabulary
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Vocabulary
+#[non_exhaustive] pub struct magic_automations::engine::WaitingApproval
+pub magic_automations::engine::WaitingApproval::audience: alloc::string::String
+pub magic_automations::engine::WaitingApproval::expires_at: std::time::SystemTime
+pub magic_automations::engine::WaitingApproval::job: magic_automations::engine::JobId
+pub magic_automations::engine::WaitingApproval::key: alloc::vec::Vec<magic_automations::Value>
+pub magic_automations::engine::WaitingApproval::message: alloc::string::String
+pub magic_automations::engine::WaitingApproval::rule: magic_automations::engine::RuleId
+pub magic_automations::engine::WaitingApproval::rule_name: alloc::string::String
+pub magic_automations::engine::WaitingApproval::title: alloc::string::String
+pub magic_automations::engine::WaitingApproval::version: i32
+impl core::clone::Clone for magic_automations::engine::WaitingApproval
+pub fn magic_automations::engine::WaitingApproval::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::WaitingApproval
+pub fn magic_automations::engine::WaitingApproval::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::WaitingApproval
+pub fn magic_automations::engine::WaitingApproval::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::WaitingApproval
+impl serde_core::ser::Serialize for magic_automations::engine::WaitingApproval
+pub fn magic_automations::engine::WaitingApproval::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::WaitingApproval
+pub fn magic_automations::engine::WaitingApproval::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::WaitingApproval
+pub fn magic_automations::engine::WaitingApproval::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::WaitingApproval::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
+impl core::marker::Freeze for magic_automations::engine::WaitingApproval
+impl core::marker::Send for magic_automations::engine::WaitingApproval
+impl core::marker::Sync for magic_automations::engine::WaitingApproval
+impl core::marker::Unpin for magic_automations::engine::WaitingApproval
+impl core::marker::UnsafeUnpin for magic_automations::engine::WaitingApproval
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::WaitingApproval
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::WaitingApproval
 pub const magic_automations::engine::LONGEST_NAME: usize
 pub const magic_automations::engine::SCHEMA_VERSION: i32
 pub trait magic_automations::engine::ActionExecutor: core::marker::Send + core::marker::Sync
@@ -2161,6 +2228,12 @@ pub magic_automations::DefinitionError::Fact::path: alloc::string::String
 pub magic_automations::DefinitionError::FactTaken
 pub magic_automations::DefinitionError::FactTaken::name: alloc::string::String
 pub magic_automations::DefinitionError::FactTaken::subject: alloc::string::String
+pub magic_automations::DefinitionError::Field
+pub magic_automations::DefinitionError::Field::cause: alloc::boxed::Box<magic_automations::Cause>
+pub magic_automations::DefinitionError::Field::field: alloc::string::String
+pub magic_automations::DefinitionError::FieldNotANumber
+pub magic_automations::DefinitionError::FieldNotANumber::field: alloc::string::String
+pub magic_automations::DefinitionError::FieldNotANumber::ty: magic_automations::ValueType
 pub magic_automations::DefinitionError::FieldType
 pub magic_automations::DefinitionError::FieldType::field: alloc::string::String
 pub magic_automations::DefinitionError::FieldType::function: magic_automations::Function
@@ -2391,11 +2464,14 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::Finding
 pub magic_automations::Formula::Add(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
 pub magic_automations::Formula::Aggregate(magic_automations::Aggregation)
 pub magic_automations::Formula::Divide(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
+pub magic_automations::Formula::Field(alloc::string::String)
 pub magic_automations::Formula::Multiply(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
 pub magic_automations::Formula::Number(f64)
 pub magic_automations::Formula::Subtract(alloc::boxed::Box<magic_automations::Formula>, alloc::boxed::Box<magic_automations::Formula>)
 impl magic_automations::Formula
 pub fn magic_automations::Formula::aggregations(&self) -> alloc::vec::Vec<&magic_automations::Aggregation>
+pub fn magic_automations::Formula::field(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::Formula::fields(&self) -> alloc::vec::Vec<&str>
 impl core::clone::Clone for magic_automations::Formula
 pub fn magic_automations::Formula::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::Formula

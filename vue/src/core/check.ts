@@ -13,6 +13,7 @@ import { parseInterval, parseSchedule, parseTimeOfDay } from './durations.js'
 import {
   MOST_FACTS,
   MOST_TERMS,
+  columnOf,
   NAME,
   isFactName,
   isTime,
@@ -360,7 +361,9 @@ function factProblem(
   const texts = terms.flatMap(({ term }) =>
     'aggregate' in term
       ? [term.aggregate.list, term.aggregate.field, term.aggregate.filter, term.aggregate.time]
-      : [],
+      : 'field' in term
+        ? [term.field]
+        : [],
   )
   if (texts.some((t) => t != null && [...t].length > LONGEST_TEXT))
     return { at: '.formula', code: 'too_long', params: { most: LONGEST_TEXT } }
@@ -402,6 +405,10 @@ function factProblem(
   const walk = (formula: Formula, path: (0 | 1)[]): FactProblem | null => {
     const at = termPart(fact.formula, path)
     if ('number' in formula) return Number.isFinite(formula.number) ? null : { at, code: 'number' }
+    if ('field' in formula)
+      return columnOf(listing, subject, formula.field)
+        ? null
+        : { at, code: 'unknown_field', params: { field: formula.field } }
     if ('aggregate' in formula) {
       const wrong = aggregation(formula.aggregate)
       return wrong ? { ...wrong, at: `${at}${wrong.at}` } : null
@@ -411,7 +418,7 @@ function factProblem(
       const wrong = walk(side, here)
       if (wrong) return wrong
       const ty = valueTypeOf(listing, subject, side)
-      if ('aggregate' in side && ty !== 'int' && ty !== 'double')
+      if (('aggregate' in side || 'field' in side) && ty !== 'int' && ty !== 'double')
         return { at: termPart(fact.formula, here), code: 'not_a_number' }
     }
     return null

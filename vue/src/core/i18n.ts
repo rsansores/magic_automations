@@ -80,7 +80,7 @@ const en: MessageTable = {
   // Calculated facts of a rule's own.
   'calculated.title': 'Calculated facts',
   'calculated.hint':
-    'How many related rows there are, or the sum, average, least, greatest or latest of a field of theirs — named here, and used in the conditions like any other fact.',
+    'How many related rows there are, or the sum, average, least, greatest or latest of a field of theirs, and arithmetic with the row’s own fields — named here, and used in the conditions like any other fact.',
   'calculated.add': 'Add a calculated fact',
   'calculated.remove': 'Remove',
   'calculated.name': 'Name',
@@ -97,7 +97,9 @@ const en: MessageTable = {
   'calculated.keep': 'Keep only this side',
   'calculated.term': 'Term',
   'calculated.term.aggregate': 'Related rows',
+  'calculated.term.field': 'A field of its own',
   'calculated.term.number': 'A number',
+  'calculated.column': 'Field',
   'calculated.share': 'Use it in other rules',
   'calculated.shared': 'Used in other rules',
   'calculated.changes_all': {
@@ -117,6 +119,18 @@ const en: MessageTable = {
   'calculated.shared_warning_all': {
     one: 'This fact is used by {n} other rule, and the change applies to it too. Continue?',
     other: 'This fact is used by {n} other rules, and the change applies to all of them. Continue?',
+  },
+  // The same, when the host says how many of the {count} rules the change
+  // switches off (`SharedFact.switched_off`): {off}.
+  'calculated.shared_warning_off': {
+    one: 'This fact is used by this rule and {n} other, and the change applies to both; {off} of the {count} will be switched off until tested. Continue, or save it as a copy for this rule only?',
+    other:
+      'This fact is used by {count} rules, this one included, and the change applies to all of them; {off} of the {count} will be switched off until tested. Continue, or save it as a copy for this rule only?',
+  },
+  'calculated.shared_warning_all_off': {
+    one: 'This fact is used by this rule and {n} other, and the change applies to both; {off} of the {count} will be switched off until tested. Continue?',
+    other:
+      'This fact is used by {count} rules, this one included, and the change applies to all of them; {off} of the {count} will be switched off until tested. Continue?',
   },
   'calculated.change_all': 'Change it everywhere',
   'calculated.copy': 'Save a copy for this rule only',
@@ -335,6 +349,7 @@ const en: MessageTable = {
   'versions.first': 'The first version.',
   'versions.changed': 'Changed: {steps}',
   'versions.same': 'Nothing changed.',
+  'versions.renamed': 'Since renamed: {from} is {to}.',
 
   // The backtest.
   'backtest.title': 'Had it been active',
@@ -394,7 +409,7 @@ const en: MessageTable = {
   'log.finished.halted': 'Halted.',
   'log.finished.deactivated': 'The rule was deactivated while it ran.',
   'log.finished.archived': 'The rule was archived while it ran.',
-  'log.finished.superseded': 'A new version was saved while it ran.',
+  'log.finished.superseded': 'A new version was saved, or a shared fact renamed, while it ran.',
   'log.finished.stopped': 'The engine stopped while it ran.',
   'log.finished.lease_lost': 'Another sweep took the rule.',
   'log.finished.failed': 'It failed: {reason}',

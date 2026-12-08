@@ -23,8 +23,8 @@ use crate::engine::check::{
 use crate::engine::interval::LONGEST;
 use crate::engine::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, Interval,
-    Invalid, InvalidCode, QuietHours, Rule, RuleId, RuleStatus, Saving, Schedule, SharedFact,
-    TimeOfDay, Trigger, Variable, Version,
+    Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId, RuleStatus, Saving, Schedule,
+    SharedFact, TimeOfDay, Trigger, Variable, Version, WaitingApproval,
 };
 use crate::{Aggregation, Formula, Function, Window};
 use std::borrow::Cow;
@@ -1064,11 +1064,21 @@ fn operands(description: &str) -> RefOr<Schema> {
 
 fn formula() -> RefOr<Schema> {
     object(&format!(
-        "A calculated fact's formula: an aggregation, a number, or arithmetic between two \
-         formulas, as an object of exactly one of its properties. A formula is {MOST_TERMS} \
-         aggregations and numbers at most; a division by zero has no value."
+        "A calculated fact's formula: an aggregation, a field of the subject's row, a number, \
+         or arithmetic between two formulas, as an object of exactly one of its properties. A \
+         formula is {MOST_TERMS} aggregations, fields and numbers at most; a division by zero \
+         has no value."
     ))
     .property("aggregate", of::<Aggregation>("An aggregation's value."))
+    .property(
+        "field",
+        patterned(
+            NAME,
+            "A field of the subject's row, by its name: one of its own columns, a number where \
+             arithmetic takes it.",
+        )
+        .max_length(Some(LONGEST_TEXT)),
+    )
     .property(
         "number",
         ObjectBuilder::new()
@@ -1277,6 +1287,19 @@ fn shared_fact() -> RefOr<Schema> {
                  changed. Saving ignores it.",
             )),
     )
+    .property(
+        "switched_off",
+        ObjectBuilder::new()
+            .schema_type(nullable(Type::Integer))
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+            .minimum(Some(0))
+            .maximum(Some(u32::MAX))
+            .description(Some(
+                "How many of the rules `rules` counts, every rule of the owner that names it, \
+                 a change to it switches off, as the application decides, for an editor to say \
+                 before it is changed. Saving ignores it.",
+            )),
+    )
     .into()
 }
 
@@ -1394,10 +1417,11 @@ fn rule() -> RefOr<Schema> {
 component!(Version, "AutomationVersion", version, |s: &mut Schemas| {
     add_type::<RuleId>(s);
     add_type::<Definition>(s);
+    add_type::<Renamed>(s);
 });
 
 fn version() -> RefOr<Schema> {
-    object("One version of a rule, as it was saved.")
+    object("One version of a rule, as it was saved, with the shared facts renamed in it since.")
         .property("rule", of::<RuleId>("The rule."))
         .required("rule")
         .property("version", version_number("The version, from 1."))
@@ -1411,6 +1435,93 @@ fn version() -> RefOr<Schema> {
         .required("created_by")
         .property("created_at", moment(false, "When it was saved."))
         .required("created_at")
+        .property(
+            "renamed",
+            ArrayBuilder::new()
+                .items(Ref::from_schema_name(Renamed::name()))
+                .description(Some(
+                    "The shared facts renamed in it since it was saved, in order: what it says \
+                     names them so. Its number, and what runs of it, are as they were.",
+                )),
+        )
+        .required("renamed")
+        .into()
+}
+
+component!(Renamed, "AutomationRenamed", renamed, none);
+
+fn renamed() -> RefOr<Schema> {
+    object("A shared fact renamed in a version of a rule, which kept its number.")
+        .property("subject", said(1, "The subject the shared fact is of."))
+        .required("subject")
+        .property("from", said(1, "Its name before."))
+        .required("from")
+        .property("to", said(1, "Its name since."))
+        .required("to")
+        .property(
+            "by",
+            said_or_null(0, "Who renamed it, if the application said."),
+        )
+        .required("by")
+        .property("at", moment(false, "When."))
+        .required("at")
+        .into()
+}
+
+component!(
+    WaitingApproval,
+    "AutomationWaitingApproval",
+    waiting_approval,
+    |s: &mut Schemas| {
+        add_type::<RuleId>(s);
+    }
+);
+
+fn waiting_approval() -> RefOr<Schema> {
+    object("An approval that waits for an answer: its rule, its row and what its notice said.")
+        .property(
+            "job",
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+                .minimum(Some(1))
+                .maximum(Some(i64::MAX))
+                .description(Some("Its job: what is approved or rejected.")),
+        )
+        .required("job")
+        .property("rule", of::<RuleId>("The rule that asked it."))
+        .required("rule")
+        .property("rule_name", said(1, "The rule's name."))
+        .required("rule_name")
+        .property(
+            "version",
+            version_number("The version of the rule that asked it."),
+        )
+        .required("version")
+        .property(
+            "key",
+            ArrayBuilder::new()
+                .items(
+                    ObjectBuilder::new()
+                        .schema_type(SchemaType::Array(vec![
+                            Type::String,
+                            Type::Number,
+                            Type::Boolean,
+                        ]))
+                        .description(Some("A value of the key, as JSON.")),
+                )
+                .min_items(Some(1))
+                .description(Some("The row it is about, by its primary key.")),
+        )
+        .required("key")
+        .property("audience", said(0, "Who answers it, as its notice said."))
+        .required("audience")
+        .property("title", said(0, "Its notice's title."))
+        .required("title")
+        .property("message", said(0, "Its notice's message."))
+        .required("message")
+        .property("expires_at", moment(false, "When it expires, unanswered."))
+        .required("expires_at")
         .into()
 }
 

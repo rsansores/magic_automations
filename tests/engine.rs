@@ -1472,6 +1472,237 @@ async fn an_approval_runs_what_it_approves_once_approved(pool: PgPool) {
     assert!(outcomes.contains(&Outcome::Expired));
 }
 
+/// The approvals `rule` asked, by the name of the customer each is about.
+fn approvals_of(shop: &Shop) -> BTreeMap<String, engine::JobId> {
+    shop.notices
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|n| Some((n.title.clone(), n.approval?)))
+        .collect()
+}
+
+#[sqlx::test]
+async fn an_approval_answered_in_the_applications_transaction_rolls_back_with_it(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Block", block_after_approval()).await;
+    let keys = vec![
+        vec![Value::Int(1)],
+        vec![Value::Int(2)],
+        vec![Value::Int(3)],
+    ];
+    shop.engine.run(rule.id, keys, "r", None).await.unwrap();
+    shop.work().await;
+    let approvals = approvals_of(&shop);
+    let (ann, bob, cid) = (
+        approvals["Block Ann?"],
+        approvals["Block Bob?"],
+        approvals["Block Cid?"],
+    );
+    let answers = |shop: &Shop| {
+        let engine = shop.engine.clone();
+        async move {
+            engine
+                .rule_log(rule.id, None, 100)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        &e.entry,
+                        Entry::Action {
+                            outcome: Outcome::Approved { .. } | Outcome::Rejected { .. },
+                            ..
+                        }
+                    )
+                })
+                .count()
+        }
+    };
+
+    // Answered, then rolled back: nothing was answered, nothing runs.
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine.approve_in(&mut tx, ann, "carol").await.unwrap();
+    shop.engine.reject_in(&mut tx, bob, "carol").await.unwrap();
+    tx.rollback().await.unwrap();
+    shop.work().await;
+    assert!(shop.writes.0.lock().unwrap().is_empty());
+    assert_eq!(answers(&shop).await, 0);
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await.len(), 3);
+
+    // Answered with what the application records, committed together.
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine.approve_in(&mut tx, ann, "carol").await.unwrap();
+    shop.engine.reject_in(&mut tx, bob, "carol").await.unwrap();
+    // Answered already, in this transaction or another: refused.
+    assert!(matches!(
+        shop.engine.reject_in(&mut tx, ann, "dave").await,
+        Err(Error::Job(job, "answered")) if job == ann
+    ));
+    // A refusal leaves the transaction as it was.
+    sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        shop.engine.approve(bob, "dave").await,
+        Err(Error::Job(_, "answered"))
+    ));
+    shop.work().await;
+    assert_eq!(shop.writes.0.lock().unwrap().len(), 1);
+    assert_eq!(answers(&shop).await, 2);
+
+    // Its time over, Cid's is answered no more, even before the engine
+    // gives it up.
+    shop.clock.advance(Duration::from_secs(72 * 60 * 60));
+    let mut tx = shop.pool.begin().await.unwrap();
+    assert!(matches!(
+        shop.engine.approve_in(&mut tx, cid, "carol").await,
+        Err(Error::Job(job, "answered")) if job == cid
+    ));
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        shop.engine.reject(cid, "carol").await,
+        Err(Error::Job(_, "answered"))
+    ));
+    assert!(matches!(
+        shop.engine.approve(engine::JobId(999_999), "carol").await,
+        Err(Error::Job(_, "answered"))
+    ));
+    shop.work().await;
+    assert_eq!(shop.writes.0.lock().unwrap().len(), 1);
+    assert!(cancellations(&shop, rule.id).await.is_empty());
+}
+
+#[sqlx::test]
+async fn an_owners_waiting_approvals_are_those_neither_answered_expired_nor_cancelled(
+    pool: PgPool,
+) {
+    let shop = shop(pool).await;
+    let block = active(&shop, "Block", block_after_approval()).await;
+    let soon = Definition::new("customers", Trigger::Manual).action(Action::Approval {
+        audience: "{{name}}'s manager".into(),
+        title: "Call {{name}}?".into(),
+        message: "{{name}} owes for {{overdue_days}} days.".into(),
+        expires: Interval::hours(1),
+        then: vec![notify("call")],
+    });
+    let call = active(&shop, "Call", soon).await;
+    let gone = active(&shop, "Gone", block_after_approval()).await;
+    let theirs = shop
+        .engine
+        .create("globex", "Block", block_after_approval(), None)
+        .await
+        .unwrap();
+    shop.engine.activate(theirs.id).await.unwrap();
+    shop.owes("Bob", 4).await;
+    let all = || {
+        vec![
+            vec![Value::Int(1)],
+            vec![Value::Int(2)],
+            vec![Value::Int(3)],
+        ]
+    };
+    for rule in [block.id, call.id, gone.id, theirs.id] {
+        shop.engine.run(rule, all(), "r", None).await.unwrap();
+    }
+    shop.work().await;
+    let jobs = |rule: engine::RuleId| {
+        let engine = shop.engine.clone();
+        async move {
+            let mut ids: Vec<engine::JobId> = engine
+                .jobs(rule, Some(JobState::Waiting), 100)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|j| j.id)
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    let (blocks, calls) = (jobs(block.id).await, jobs(call.id).await);
+    assert_eq!((blocks.len(), calls.len()), (3, 3));
+
+    let waiting = shop
+        .engine
+        .waiting_approvals("acme", None, 100)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 9);
+    let bob = waiting
+        .iter()
+        .find(|w| w.rule == call.id && w.key == [Value::Int(2)])
+        .unwrap();
+    assert_eq!(bob.rule_name, "Call");
+    assert_eq!(bob.version, 1);
+    assert_eq!(bob.audience, "Bob's manager");
+    assert_eq!(bob.title, "Call Bob?");
+    assert_eq!(bob.message, "Bob owes for 4 days.");
+    assert_eq!(
+        bob.expires_at,
+        SystemTime::from(noon()) + Duration::from_secs(60 * 60)
+    );
+    let json = serde_json::to_value(bob).unwrap();
+    assert_eq!(json["key"], json!([2]));
+    assert_eq!(json["expires_at"], json!("2026-12-02T13:00:00Z"));
+    assert!(waiting.iter().all(|w| w.rule != theirs.id));
+    // In the order they were made, a page at a time.
+    let ids: Vec<engine::JobId> = waiting.iter().map(|w| w.job).collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(ids, sorted);
+    let first = shop
+        .engine
+        .waiting_approvals("acme", None, 4)
+        .await
+        .unwrap();
+    let rest = shop
+        .engine
+        .waiting_approvals("acme", Some(first[3].job), 100)
+        .await
+        .unwrap();
+    let paged: Vec<engine::JobId> = first.iter().chain(&rest).map(|w| w.job).collect();
+    assert_eq!(paged, ids);
+    assert_eq!(
+        shop.engine
+            .waiting_approvals("globex", None, 100)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Answered, cancelled with their rule, or expired: no longer waiting.
+    shop.engine.approve(blocks[0], "carol").await.unwrap();
+    shop.engine.reject(blocks[1], "carol").await.unwrap();
+    shop.engine.deactivate(gone.id).await.unwrap();
+    shop.clock.advance(Duration::from_secs(2 * 60 * 60));
+    let waiting: Vec<engine::JobId> = shop
+        .engine
+        .waiting_approvals("acme", None, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|w| w.job)
+        .collect();
+    assert_eq!(waiting, [blocks[2]]);
+    shop.work().await;
+    assert_eq!(
+        shop.engine
+            .waiting_approvals("acme", None, 100)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(shop
+        .engine
+        .waiting_approvals("nobody", None, 100)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[sqlx::test]
 async fn a_new_version_cancels_the_follow_ups_and_approvals_that_wait_and_deactivating_cancels_every_job(
     pool: PgPool,
@@ -1875,7 +2106,7 @@ async fn renaming_a_shared_fact_renames_it_in_archived_rules(pool: PgPool) {
     assert_eq!(renamed, [archived.id]);
     let now = shop.engine.rule(archived.id).await.unwrap();
     assert!(now.is_archived());
-    assert_eq!(now.version, 2);
+    assert_eq!(now.version, 1);
     assert_eq!(
         now.definition.condition.as_deref(),
         Some("spent_week > 0.0 && spent_14d > 0.0")
@@ -2928,6 +3159,230 @@ async fn ran_for_ann(
     (fired(&log) == 1, fact)
 }
 
+/// Renames `owner`'s shared fact `from` to `to` where the shop keeps them
+/// and in its rules, in one transaction, by Ann.
+async fn rename_shared(shop: &Shop, from: &str, to: &str) -> Vec<engine::RuleId> {
+    let before = shop.shared.of("acme");
+    let mut tx = shop.pool.begin().await.unwrap();
+    let renamed = shop
+        .engine
+        .rename_shared_in(&mut tx, "acme", &before, from, to, Some("ann"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let after = before
+        .into_iter()
+        .map(|mut f| {
+            if f.name == from {
+                f.name = to.to_owned();
+            }
+            f
+        })
+        .collect();
+    shop.shared.keep("acme", after);
+    renamed
+}
+
+#[sqlx::test]
+async fn a_shared_fact_renamed_changes_nothing_that_runs_of_the_rules_that_name_it(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    shop.shared.keep("acme", vec![spent_7d()]);
+    let definition = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(Action::FollowUp {
+            after: Interval::days(3),
+            recheck: Some("spent_7d >= 10.0".into()),
+            then: vec![notify("{{name}} still spent {{spent_7d}}")],
+        })
+        .action(Action::Approval {
+            audience: "managers".into(),
+            title: "Thank {{name}} for {{spent_7d | money}}?".into(),
+            message: "-".into(),
+            expires: Interval::days(7),
+            then: vec![notify("{{name}} thanked for {{spent_7d}}")],
+        });
+    let rule = active(&shop, "Thanks", definition).await;
+    let (fired, read) = ran_for_ann(&shop, rule.id, "before").await;
+    assert!(fired);
+    assert_eq!(read, json!(10.0));
+    shop.work().await;
+    assert_eq!(
+        kinds(&shop, rule.id, JobState::Pending).await,
+        ["follow_up"]
+    );
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await, ["approval"]);
+    let approval = approvals_of(&shop)["Thank Ann for 10.00?"];
+
+    assert_eq!(
+        rename_shared(&shop, "spent_7d", "spent_week").await,
+        [rule.id]
+    );
+
+    // The same version, its jobs waiting as they were, nothing cancelled.
+    let now = shop.engine.rule(rule.id).await.unwrap();
+    assert_eq!(now.version, 1);
+    assert_eq!(
+        now.definition.condition.as_deref(),
+        Some("spent_week > 5.0")
+    );
+    assert_eq!(
+        kinds(&shop, rule.id, JobState::Pending).await,
+        ["follow_up"]
+    );
+    assert_eq!(kinds(&shop, rule.id, JobState::Waiting).await, ["approval"]);
+    assert!(cancellations(&shop, rule.id).await.is_empty());
+    let versions = shop.engine.versions(rule.id).await.unwrap();
+    assert_eq!(versions.len(), 1);
+    let renamed = &versions[0].renamed;
+    assert_eq!(renamed.len(), 1);
+    assert_eq!(
+        (
+            renamed[0].subject.as_str(),
+            renamed[0].from.as_str(),
+            renamed[0].to.as_str(),
+            renamed[0].by.as_deref(),
+            renamed[0].at
+        ),
+        (
+            "customers",
+            "spent_7d",
+            "spent_week",
+            Some("ann"),
+            SystemTime::from(noon())
+        )
+    );
+    let follow_up = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Pending), 10)
+        .await
+        .unwrap()
+        .remove(0);
+    let Action::FollowUp { recheck, then, .. } = &follow_up.action else {
+        panic!("{follow_up:?}")
+    };
+    assert_eq!(recheck.as_deref(), Some("spent_week >= 10.0"));
+    assert_eq!(then[0], notify("{{name}} still spent {{spent_week}}"));
+
+    // It evaluates as it did, under the new name.
+    let (fired, read) = ran_for_ann(&shop, rule.id, "after").await;
+    assert!(fired);
+    let evaluated = shop
+        .engine
+        .rule_log(rule.id, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e.entry {
+            Entry::Evaluated { facts, .. } => Some(facts),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(evaluated.get("spent_week"), Some(&json!(10.0)));
+    assert_eq!(read, json!(null), "no fact is named spent_7d now");
+
+    // What the approval approves, filled as it was asked, and the
+    // follow-up, rechecked under the new name.
+    shop.engine.approve(approval, "carol").await.unwrap();
+    shop.clock.advance(Duration::from_secs(3 * 24 * 60 * 60));
+    shop.work().await;
+    let titles = shop.notices.titles();
+    assert!(
+        titles.contains(&"Ann thanked for 10.0".to_owned()),
+        "{titles:?}"
+    );
+    assert!(
+        titles.contains(&"Ann still spent 10.0".to_owned()),
+        "{titles:?}"
+    );
+    assert!(shop
+        .engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// A run that read a rule before a shared fact it names was renamed fires
+/// nothing more, as one that read a version since replaced.
+#[sqlx::test]
+async fn a_run_under_way_as_a_shared_fact_is_renamed_fires_nothing_more(pool: PgPool) {
+    let shop = shop(pool).await;
+    anns_orders(&shop).await;
+    shop.shared.keep("acme", vec![spent_7d()]);
+    let definition = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .ask(AiCondition::new("Thank {{name}}?", ["name"], 0.5))
+        .action(notify("{{name}} spent {{spent_7d}}"));
+    let rule = active(&shop, "Thanks", definition).await;
+    // As the AI is asked, a shared fact it names is renamed in it.
+    *shop.oracle.meanwhile.lock().unwrap() = Some((
+        shop.pool.clone(),
+        format!(
+            "UPDATE magic_automations.rules SET renames = renames + 1 WHERE id = {}",
+            rule.id
+        ),
+    ));
+    let run = shop
+        .engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "r", None)
+        .await
+        .unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (1, 0, RunOutcome::Superseded));
+    *shop.oracle.meanwhile.lock().unwrap() = None;
+    let run = shop
+        .engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "again", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(run).await.unwrap()),
+        (1, 1, RunOutcome::Completed)
+    );
+}
+
+/// A run that fires while a rename of a shared fact its rule names is
+/// open waits for it, and once it commits fires nothing of what it read.
+#[sqlx::test]
+async fn a_run_that_fires_as_a_rename_commits_fires_nothing(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    anns_orders(&shop).await;
+    shop.shared.keep("acme", vec![spent_7d()]);
+    let definition = Definition::new("customers", Trigger::Manual)
+        .condition("spent_7d > 5.0")
+        .action(notify("{{name}} spent {{spent_7d}}"));
+    let rule = active(&shop, "Thanks", definition).await;
+    let mut renaming = pool.begin().await.unwrap();
+    let renamed = shop
+        .engine
+        .rename_shared_in(
+            &mut renaming,
+            "acme",
+            &[spent_7d()],
+            "spent_7d",
+            "spent_week",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed, [rule.id]);
+    let engine = shop.engine.clone();
+    let running = tokio::spawn(async move {
+        engine
+            .run(rule.id, vec![vec![Value::Int(1)]], "r", None)
+            .await
+            .unwrap()
+    });
+    waiting(&pool).await;
+    assert!(!running.is_finished(), "the firing waits for the rename");
+    renaming.commit().await.unwrap();
+    let run = running.await.unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (1, 0, RunOutcome::Superseded));
+    assert!(shop.notices.titles().is_empty());
+}
+
 #[sqlx::test]
 async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) {
     let shop = shop(pool).await;
@@ -3125,9 +3580,12 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
     .await
     .unwrap();
     let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let clock = shop.clock.clone();
+    // Ann's orders are read at the shop's noon, whatever the day the test runs.
     let engine = Engine::builder(pool.clone(), facts)
         .shared_facts(Kept)
         .notifier(shop.notices.clone())
+        .clock(move || clock.now())
         .build();
     let stored = |owner: &'static str| {
         let pool = pool.clone();
@@ -3279,8 +3737,8 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         first.definition.condition.as_deref(),
         Some("spent_week > 5.0")
     );
-    assert_eq!(first.version, 2);
-    assert_eq!(engine.rule(other.id).await.unwrap().version, 3);
+    assert_eq!(first.version, 1);
+    assert_eq!(engine.rule(other.id).await.unwrap().version, 2);
     // To the name it has, it renames nothing.
     let shared = stored("acme").await;
     let mut tx = pool.begin().await.unwrap();
@@ -3290,7 +3748,7 @@ async fn a_rule_and_the_shared_facts_it_makes_are_saved_together_or_not_at_all(p
         .unwrap();
     assert!(same.is_empty());
     tx.commit().await.unwrap();
-    assert_eq!(engine.rule(id).await.unwrap().version, 2);
+    assert_eq!(engine.versions(id).await.unwrap()[0].renamed.len(), 1);
 
     // A save that comes while a rename is under way reads the shared facts
     // once the rename is done: an editor still naming the old name is
@@ -3450,20 +3908,27 @@ async fn a_database_of_version_1_is_upgraded_with_its_rules(pool: PgPool) {
         .unwrap();
     sqlx::raw_sql(
         "INSERT INTO magic_automations.rules (owner, name, version, active, created_at) \
-         VALUES ('acme', 'Overdue', 1, true, now())",
+         VALUES ('acme', 'Overdue', 1, true, now()); \
+         INSERT INTO magic_automations.versions (rule_id, version, definition, trigger, created_at) \
+         VALUES (1, 1, '{}', 'manual', now())",
     )
     .execute(&pool)
     .await
     .unwrap();
     engine::install(&pool).await.unwrap();
-    let (version, archived): (i32, Option<DateTime<Utc>>) = sqlx::query_as(
-        "SELECT (SELECT version FROM magic_automations.version), \
-                (SELECT archived_at FROM magic_automations.rules)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!((version, archived), (engine::SCHEMA_VERSION, None));
+    let (version, archived, renamed): (i32, Option<DateTime<Utc>>, serde_json::Value) =
+        sqlx::query_as(
+            "SELECT (SELECT version FROM magic_automations.version), \
+                    (SELECT archived_at FROM magic_automations.rules), \
+                    (SELECT renamed FROM magic_automations.versions)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (version, archived, renamed),
+        (engine::SCHEMA_VERSION, None, json!([]))
+    );
     let again = "INSERT INTO magic_automations.rules (owner, name, version, created_at) \
                  VALUES ('acme', 'Overdue', 1, now())";
     assert!(sqlx::raw_sql(again).execute(&pool).await.is_err());

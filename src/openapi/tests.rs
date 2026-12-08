@@ -20,6 +20,7 @@ fn document_with(operations: &OperationInputs) -> (Map<String, Value>, BTreeSet<
     add_type::<Rule>(&mut schemas);
     add_type::<Version>(&mut schemas);
     add_type::<Invalid>(&mut schemas);
+    add_type::<WaitingApproval>(&mut schemas);
     let mut api = OpenApi::default();
     api.components = Some(utoipa::openapi::Components::default());
     if let Some(components) = api.components.as_mut() {
@@ -333,7 +334,14 @@ fn a_host_document_holds_every_schema_a_rule_reaches() {
         .collect();
     let (schemas, _) = document_with(&operations());
     for name in schemas.keys() {
-        if !["AutomationRuleStatus", "AutomationVersion"].contains(&name.as_str()) {
+        if ![
+            "AutomationRuleStatus",
+            "AutomationVersion",
+            "AutomationRenamed",
+            "AutomationWaitingApproval",
+        ]
+        .contains(&name.as_str())
+        {
             assert!(held.contains(name.as_str()), "{name} is missing: {held:?}");
         }
     }
@@ -496,7 +504,7 @@ fn every_part() -> Value {
                 {"number": 4.5}
             ]}},
             {"name": "_mixed", "formula": {"add": [
-                {"subtract": [{"number": 1}, {"number": 2}]},
+                {"subtract": [{"field": "id"}, {"number": 2}]},
                 {"multiply": [
                     {"aggregate": {"function": "count", "list": "orders_by_customer",
                         "field": null, "filter": null, "window": null, "time": null}},
@@ -569,14 +577,14 @@ fn a_saving() -> Value {
             "subject": "customers", "name": name,
             "formula": {"aggregate": {"function": "last", "list": "orders_by_customer",
                 "field": "total", "time": "placed_at"}},
-            "description": "The latest order's total", "rules": 0
+            "description": "The latest order's total", "rules": 0, "switched_off": 0
         })
     };
     json!({
         "definition": every_part(),
         "create": [fact("latest")],
         "update": [fact("spent"), {"subject": "customers", "name": "n",
-            "formula": {"number": 1}, "description": null, "rules": null}]
+            "formula": {"number": 1}, "description": null, "rules": null, "switched_off": null}]
     })
 }
 
@@ -640,6 +648,7 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         created_at: at,
         archived_at: None,
         archived_by: None,
+        renames: 0,
     };
     let archived = Rule {
         archived_at: Some(at),
@@ -660,12 +669,41 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         definition,
         created_by: Some("ann".into()),
         created_at: at,
+        renamed: vec![Renamed {
+            subject: "customers".into(),
+            from: "spent".into(),
+            to: "spent_ever".into(),
+            by: None,
+            at,
+        }],
     };
     let json = serde_json::to_value(&version).unwrap();
     assert_eq!(
         validator.errors("AutomationVersion", &json),
         Vec::<String>::new()
     );
+    for key in [
+        vec![crate::Value::Int(1)],
+        vec![crate::Value::from("a"), true.into()],
+    ] {
+        let waiting = WaitingApproval {
+            job: crate::engine::JobId(41),
+            rule: RuleId(7),
+            rule_name: "Late payers".into(),
+            version: 2,
+            key,
+            audience: "managers".into(),
+            title: "Block Ann?".into(),
+            message: String::new(),
+            expires_at: at,
+        };
+        let json = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(
+            validator.errors("AutomationWaitingApproval", &json),
+            Vec::<String>::new(),
+            "{json}"
+        );
+    }
     for code in InvalidCode::ALL {
         let invalid = Invalid::new(code, "condition", "why");
         let json = serde_json::to_value(&invalid).unwrap();
@@ -681,7 +719,12 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
             Vec::<String>::new()
         );
     }
-    for name in ["AutomationRule", "AutomationVersion", "AutomationInvalid"] {
+    for name in [
+        "AutomationRule",
+        "AutomationVersion",
+        "AutomationInvalid",
+        "AutomationWaitingApproval",
+    ] {
         for property in schemas[name]["properties"].as_object().unwrap().keys() {
             assert!(
                 validator
@@ -897,7 +940,9 @@ fn the_bounds_published_are_the_engines() {
     assert!(schemas["AutomationFormula"]["description"]
         .as_str()
         .unwrap()
-        .contains(&format!("{MOST_TERMS} aggregations and numbers at most")));
+        .contains(&format!(
+            "{MOST_TERMS} aggregations, fields and numbers at most"
+        )));
     let threshold = &schemas["AutomationAiCondition"]["properties"]["threshold"];
     assert_eq!(
         (threshold["minimum"].as_f64(), threshold["maximum"].as_f64()),

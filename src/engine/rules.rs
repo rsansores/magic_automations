@@ -3,14 +3,17 @@
 
 use super::check::{self, LONGEST_NAME};
 use super::jobs::{self, Cancel};
+use super::template::Bindings;
+use super::uses::rename_jobs;
 use super::{
-    time, CancelCause, Definition, Engine, Error, Invalid, InvalidCode, OwnerFact, Rule, RuleId,
-    RuleStatus, SharedFact, Trigger, Version,
+    time, Action, CancelCause, Definition, Engine, Error, Invalid, InvalidCode, OwnerFact, Renamed,
+    Rule, RuleId, RuleStatus, SharedFact, Trigger, Version,
 };
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
 use sqlx::types::Json;
 use sqlx::PgConnection;
+use std::collections::BTreeMap;
 
 /// A rule's row and its current version's definition.
 type RuleRow = (
@@ -24,15 +27,18 @@ type RuleRow = (
     Json<Definition>,
     Option<DateTime<Utc>>,
     Option<String>,
+    i32,
 );
 
 const RULE: &str = "SELECT r.id, r.owner, r.name, r.version, r.active, r.halted, r.created_at, \
-     v.definition, r.archived_at, r.archived_by FROM magic_automations.rules r \
+     v.definition, r.archived_at, r.archived_by, r.renames \
+     FROM magic_automations.rules r \
      JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version";
 
 /// The rule a row says.
 fn rule_of(row: RuleRow) -> Rule {
-    let (id, owner, name, version, active, halted, created_at, definition, archived, by) = row;
+    let (id, owner, name, version, active, halted, created_at, definition, archived, by, renames) =
+        row;
     Rule {
         id: RuleId(id),
         owner,
@@ -44,6 +50,7 @@ fn rule_of(row: RuleRow) -> Rule {
         created_at: created_at.into(),
         archived_at: archived.map(Into::into),
         archived_by: by,
+        renames,
     }
 }
 
@@ -355,18 +362,26 @@ impl Engine {
         Ok(())
     }
 
-    /// Renames `owner`'s shared fact `from` to `to`, in every rule of the
-    /// owner that names it, each a new version
-    /// ([`Definition::rename_shared`]), in the transaction `conn` is in —
-    /// the application's, which renames the shared fact where it keeps it,
-    /// so that the fact and its rules are renamed together or not at all.
+    /// Renames `owner`'s shared fact `from` to `to` in every rule of the
+    /// owner that names it ([`Definition::rename_shared`]), in the
+    /// transaction `conn` is in — the application's, which renames the
+    /// shared fact where it keeps it, so that the fact and its rules are
+    /// renamed together or not at all. A rename changes nothing that runs:
+    /// each version of each rule is renamed where it is, and keeps its
+    /// number, its jobs — the follow-ups and approvals that wait, those
+    /// whose text names the fact renamed with it — and all the application
+    /// tied to it; each says so ([`Version::renamed`], `by` who renamed it,
+    /// as the application names them). A run that read a rule before the
+    /// rename fires nothing more, as one does when a version is saved
+    /// ([`RunOutcome::Superseded`](super::RunOutcome::Superseded)).
     /// `shared` are the owner's shared facts before the rename, read once
     /// the transaction holds the owner ([`Engine::lock_owner`]); while it
     /// does, no other save of the owner's comes between, so no rule is left
-    /// out of the rename or saved after it naming the old name. An
-    /// archived rule is renamed too, unchecked — what it names may be
-    /// archived with it — unless a fact of its own has the new name: then it
-    /// keeps the old one. Says the rules renamed. Nothing is committed here.
+    /// out of the rename or saved after it naming the old name. An archived
+    /// rule is renamed too, unchecked — what it names may be archived with
+    /// it — unless a fact of its own has the new name: then it keeps the old
+    /// one, as does any earlier version of a rule that had a fact of that
+    /// name of its own. Says the rules renamed. Nothing is committed here.
     ///
     /// ```no_run
     /// # use magic_automations::engine::{Engine, Error, SharedFact};
@@ -386,7 +401,7 @@ impl Engine {
     ///
     /// [`Error::Invalid`] when no shared fact is named `from`, or the fact
     /// renamed does not check ([`Engine::check_shared`]: `name`);
-    /// [`Error::Renaming`] when a rule that names it would not check
+    /// [`Error::Renaming`] when a live rule that names it would not check
     /// renamed: a fact of its own is named `to`, or something else of it
     /// no longer checks.
     pub async fn rename_shared_in(
@@ -417,46 +432,167 @@ impl Engine {
         if from == to {
             return Ok(Vec::new());
         }
+        let renaming = Renamed {
+            subject: fact.subject.clone(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            by: by.map(str::to_owned),
+            at: clamped(self.now()).into(),
+        };
+        // A fact of a version's own named `to`, which the rename would
+        // make what names the shared fact name.
+        let own = |definition: &Definition| {
+            (fact.subject == definition.subject)
+                .then(|| definition.facts.iter().position(|f| f.name == to))
+                .flatten()
+        };
         let rules = locked(&mut *conn, "r.owner = $1", owner).await?;
-        let mut renamed = Vec::new();
+        let mut versions: BTreeMap<i64, Vec<(i32, Definition)>> = BTreeMap::new();
+        // Only the versions whose text says the old name somewhere: the
+        // others name nothing of it.
+        let rows: Vec<(i64, i32, Json<Definition>)> = sqlx::query_as(
+            "SELECT v.rule_id, v.version, v.definition FROM magic_automations.versions v \
+             JOIN magic_automations.rules r ON r.id = v.rule_id \
+             WHERE r.owner = $1 AND strpos(v.definition::text, $2) > 0 \
+             ORDER BY v.rule_id, v.version",
+        )
+        .bind(owner)
+        .bind(from)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (rule, version, Json(definition)) in rows {
+            versions
+                .entry(rule)
+                .or_default()
+                .push((version, definition));
+        }
+        // Each version renamed: its rule, its number, what it said, and
+        // what it says.
+        let mut changed = Vec::new();
         for rule in rules {
-            let definition = &rule.definition;
-            if !definition
+            let current = &rule.definition;
+            let uses = current
                 .shared_uses(&facts, shared)
                 .iter()
-                .any(|n| n == from)
-            {
-                continue;
-            }
+                .any(|n| n == from);
             let blocked = |invalid| Error::Renaming {
                 rule: rule.id,
                 invalid,
             };
-            let own = (fact.subject == definition.subject)
-                .then(|| definition.facts.iter().position(|f| f.name == to))
-                .flatten();
-            // An archived rule whose own fact has the new name keeps the old
-            // one, and does not check once restored, rather than keeping
-            // a live rule's rename from happening.
-            if own.is_some() && rule.is_archived() {
-                continue;
+            match own(current) {
+                // An archived rule whose own fact has the new name keeps the
+                // old one, and does not check once restored, rather than
+                // keeping a live rule's rename from happening.
+                Some(_) if uses && rule.is_archived() => continue,
+                Some(i) if uses => {
+                    return Err(blocked(Invalid::new(
+                        InvalidCode::FactNameTaken,
+                        format!("facts[{i}].name"),
+                        format!("a fact of the rule's own is named `{to}`"),
+                    )))
+                }
+                _ => {}
             }
-            if let Some(i) = own {
-                return Err(blocked(Invalid::new(
-                    InvalidCode::FactNameTaken,
-                    format!("facts[{i}].name"),
-                    format!("a fact of the rule's own is named `{to}`"),
-                )));
+            if uses && !rule.is_archived() {
+                let next = current.rename_shared(&facts, shared, from, to);
+                let check = (after.as_slice(), owned.as_slice());
+                match self.checked(&mut *conn, check, &next, Some(current)).await {
+                    Err(Error::Invalid(invalid)) => return Err(blocked(invalid)),
+                    other => other?,
+                }
             }
-            let next = definition.rename_shared(&facts, shared, from, to);
-            let check = (!rule.is_archived()).then_some((after.as_slice(), owned.as_slice()));
-            match self.edit_with(&mut *conn, &rule, next, check, by).await {
-                Err(Error::Invalid(invalid)) => return Err(blocked(invalid)),
-                other => other?,
+            // Every version of it — but one with a fact of its own of the
+            // new name, which keeps the old one.
+            for (version, definition) in versions.remove(&rule.id.0).unwrap_or_default() {
+                if own(&definition).is_some() {
+                    continue;
+                }
+                let next = definition.rename_shared(&facts, shared, from, to);
+                if next != definition {
+                    changed.push((rule.id, version, definition, next));
+                }
             }
-            renamed.push(rule.id);
         }
+        for (rule, version, _, next) in &changed {
+            sqlx::query(
+                "UPDATE magic_automations.versions \
+                 SET definition = $3, renamed = renamed || jsonb_build_array($4::jsonb) \
+                 WHERE rule_id = $1 AND version = $2",
+            )
+            .bind(rule.0)
+            .bind(version)
+            .bind(Json(next))
+            .bind(Json(&renaming))
+            .execute(&mut *conn)
+            .await?;
+        }
+        self.rename_jobs(conn, &changed, (shared, &facts), (from, to))
+            .await?;
+        let mut renamed: Vec<RuleId> = changed.iter().map(|(rule, ..)| *rule).collect();
+        renamed.dedup();
+        // On the rule's row, which a firing holds: one that waited for
+        // this rename reads it once it commits.
+        let ids: Vec<i64> = renamed.iter().map(|r| r.0).collect();
+        sqlx::query("UPDATE magic_automations.rules SET renames = renames + 1 WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *conn)
+            .await?;
         Ok(renamed)
+    }
+
+    /// Renames the shared fact `from` to `to` in each job that has not run
+    /// of the versions `changed` renamed — each as its version said before —
+    /// in what it says and in what it was filled with. Those running too:
+    /// one that fails is retried by hand as it reads now.
+    async fn rename_jobs(
+        &self,
+        conn: &mut PgConnection,
+        changed: &[(RuleId, i32, Definition, Definition)],
+        (shared, facts): (&[SharedFact], &crate::Facts),
+        names: (&str, &str),
+    ) -> Result<(), Error> {
+        let (rules, numbers): (Vec<i64>, Vec<i32>) = changed
+            .iter()
+            .map(|(rule, version, ..)| (rule.0, *version))
+            .unzip();
+        /// A job's id, rule, version, action and what it was filled with.
+        type JobRow = (i64, i64, i32, Json<Action>, Json<Bindings>);
+        let jobs: Vec<JobRow> = sqlx::query_as(
+            "SELECT j.id, j.rule_id, j.version, j.action, j.variables \
+             FROM magic_automations.jobs j \
+             JOIN unnest($1::bigint[], $2::int[]) AS v (rule_id, version) \
+               ON j.rule_id = v.rule_id AND j.version = v.version \
+             WHERE j.state IN ('pending', 'running', 'waiting', 'dead') \
+             ORDER BY j.id",
+        )
+        .bind(&rules)
+        .bind(&numbers)
+        .fetch_all(&mut *conn)
+        .await?;
+        /// A job's id, action and what it was filled with.
+        type Job = (i64, Action, Bindings);
+        let mut of: BTreeMap<(i64, i32), Vec<Job>> = BTreeMap::new();
+        for (id, rule, version, Json(action), Json(bindings)) in jobs {
+            of.entry((rule, version))
+                .or_default()
+                .push((id, action, bindings));
+        }
+        // Each version's facts made once, for all of its jobs.
+        let renamed = changed.iter().flat_map(|(rule, version, definition, _)| {
+            let jobs = of.remove(&(rule.0, *version)).unwrap_or_default();
+            rename_jobs(definition, facts, shared, names, jobs)
+        });
+        for (id, action, bindings) in renamed.collect::<Vec<_>>() {
+            sqlx::query(
+                "UPDATE magic_automations.jobs SET action = $2, variables = $3 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(Json(&action))
+            .bind(Json(&bindings))
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(())
     }
 
     /// Starts the rule: its triggers run it, a sweep from its next tick.
@@ -796,10 +932,16 @@ impl Engine {
     ///
     /// [`Error::UnknownRule`].
     pub async fn versions(&self, rule: RuleId) -> Result<Vec<Version>, Error> {
-        type VersionRow = (i32, Json<Definition>, Option<String>, DateTime<Utc>);
+        type VersionRow = (
+            i32,
+            Json<Definition>,
+            Option<String>,
+            DateTime<Utc>,
+            Json<Vec<Renamed>>,
+        );
         let rows: Vec<VersionRow> = sqlx::query_as(
-            "SELECT version, definition, created_by, created_at FROM magic_automations.versions \
-             WHERE rule_id = $1 ORDER BY version",
+            "SELECT version, definition, created_by, created_at, renamed \
+             FROM magic_automations.versions WHERE rule_id = $1 ORDER BY version",
         )
         .bind(rule.0)
         .fetch_all(self.pool())
@@ -809,13 +951,16 @@ impl Engine {
         }
         Ok(rows
             .into_iter()
-            .map(|(version, definition, created_by, created_at)| Version {
-                rule,
-                version,
-                definition: definition.0,
-                created_by,
-                created_at: created_at.into(),
-            })
+            .map(
+                |(version, definition, created_by, created_at, renamed)| Version {
+                    rule,
+                    version,
+                    definition: definition.0,
+                    created_by,
+                    created_at: created_at.into(),
+                    renamed: renamed.0,
+                },
+            )
             .collect())
     }
 

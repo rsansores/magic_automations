@@ -27,7 +27,7 @@ pub(crate) const LONGEST_TEXT: usize = 10_000;
 /// The most calculated facts a rule has of its own.
 pub(crate) const MOST_FACTS: usize = 16;
 
-/// The most aggregations and numbers one calculated fact's formula has.
+/// The most aggregations, fields and numbers one calculated fact's formula has.
 pub(crate) const MOST_TERMS: usize = 16;
 
 /// The most items of any list a rule holds: event types, the facts an AI
@@ -128,7 +128,7 @@ pub enum InvalidCode {
     Operation,
     /// More calculated facts than the most.
     TooManyFacts,
-    /// A formula of more aggregations and numbers than the most.
+    /// A formula of more aggregations, fields and numbers than the most.
     TooManyTerms,
     /// A calculated fact's name is no name.
     FactName,
@@ -379,7 +379,7 @@ fn bounded(formula: &Formula) -> Result<(), Invalid> {
         return Err(Invalid::new(
             InvalidCode::TooManyTerms,
             "",
-            format!("a formula has {MOST_TERMS} aggregations and numbers at most"),
+            format!("a formula has {MOST_TERMS} aggregations, fields and numbers at most"),
         ));
     }
     let long = formula.aggregations().into_iter().any(|a| {
@@ -387,7 +387,10 @@ fn bounded(formula: &Formula) -> Result<(), Invalid> {
             .into_iter()
             .flatten()
             .any(|t| t.chars().count() > LONGEST_TEXT)
-    });
+    }) || formula
+        .fields()
+        .into_iter()
+        .any(|f| f.chars().count() > LONGEST_TEXT);
     if long {
         return Err(Invalid::new(
             InvalidCode::TooLong,
@@ -993,7 +996,9 @@ fn defined(part: &str, error: &DefinitionError) -> Invalid {
         DefinitionError::NotAList(_) => InvalidCode::NotAList,
         DefinitionError::MissingField { .. } => InvalidCode::MissingField,
         DefinitionError::UnexpectedField(_) => InvalidCode::CountField,
-        DefinitionError::Fact { .. } | DefinitionError::Input { .. } => InvalidCode::UnknownField,
+        DefinitionError::Fact { .. }
+        | DefinitionError::Input { .. }
+        | DefinitionError::Field { .. } => InvalidCode::UnknownField,
         DefinitionError::FieldType { .. } => InvalidCode::FieldType,
         DefinitionError::MissingTime(_) => InvalidCode::MissingTime,
         DefinitionError::Window(_) => InvalidCode::Window,
@@ -1001,7 +1006,9 @@ fn defined(part: &str, error: &DefinitionError) -> Invalid {
         DefinitionError::Filter { error, .. } => {
             return expression(part, error);
         }
-        DefinitionError::NotANumber { .. } => InvalidCode::NotANumber,
+        DefinitionError::NotANumber { .. } | DefinitionError::FieldNotANumber { .. } => {
+            InvalidCode::NotANumber
+        }
         DefinitionError::NotFinite(_) => InvalidCode::Number,
         DefinitionError::NotOwnList(_) => InvalidCode::NotOwnList,
         DefinitionError::NotAColumn { .. } => InvalidCode::NotAColumn,
@@ -1819,6 +1826,78 @@ mod tests {
             .map(|p| p.part().to_owned())
             .collect();
         assert_eq!(parts, ["facts[0].formula.aggregate.list", "condition"]);
+    }
+
+    #[test]
+    fn a_rules_own_fact_of_its_rows_columns_is_checked_naming_the_part() {
+        use crate::engine::CalculatedFact;
+        use crate::Formula;
+        let facts = facts();
+        let rule = |formula: Formula, condition: &str| {
+            Definition::new("orders", Trigger::Manual)
+                .fact(CalculatedFact::new("difference", formula))
+                .condition(condition)
+                .action(notify("{{difference}}"))
+        };
+        let total = || Formula::field("total");
+        let fine = rule(
+            total() - Formula::field("customer_id"),
+            "difference > 500.0",
+        );
+        let (reads, own) = check(&fine, &facts, &[], Mode::Run, None).unwrap();
+        assert_eq!(reads.paths, ["difference"]);
+        assert_eq!(
+            own.defined("orders", "difference"),
+            Some(crate::ValueType::Double)
+        );
+
+        let refused = |formula: Formula| {
+            let error = check(
+                &rule(formula, "difference > 0.0"),
+                &facts,
+                &[],
+                Mode::Run,
+                None,
+            )
+            .unwrap_err();
+            (
+                error.part().to_owned(),
+                error.code(),
+                error.reason().to_owned(),
+            )
+        };
+        assert_eq!(
+            refused(total() - Formula::field("totl")),
+            (
+                "facts[0].formula.subtract[1].field".to_owned(),
+                InvalidCode::UnknownField,
+                "the field `totl` of the row: `totl`: `orders` has no field or relation `totl`"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            refused(total() - Formula::field("status")),
+            (
+                "facts[0].formula.subtract[1].field".to_owned(),
+                InvalidCode::NotANumber,
+                "arithmetic takes numbers, and the field `status` is a string".to_owned()
+            )
+        );
+        assert_eq!(
+            refused(total() - Formula::field("customer.district_id")).0,
+            "facts[0].formula.subtract[1].field"
+        );
+        // A field alone is its type: a condition comparing it to a number
+        // is refused there.
+        let text = refused(Formula::field("status"));
+        assert_eq!(
+            (text.0.as_str(), text.1),
+            ("condition", InvalidCode::Condition)
+        );
+        assert_eq!(
+            refused(total() + Formula::field("x".repeat(LONGEST_TEXT + 1))).1,
+            InvalidCode::TooLong
+        );
     }
 
     fn spent() -> SharedFact {

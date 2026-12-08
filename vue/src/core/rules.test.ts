@@ -45,5 +45,10 @@ describe('a rule’s versions', () => {
       [1, null, null, false],
     ])
     expect(versionRows(versions, 2).find((v) => v.current)?.version).toBe(2)
+    expect(versionRows(versions).map((v) => v.renamed.map((r) => [r.from, r.to]))).toEqual([
+      [['spent_7d', 'spent_week']],
+      [],
+      [],
+    ])
   })
 })

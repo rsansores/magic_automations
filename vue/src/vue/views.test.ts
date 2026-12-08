@@ -159,6 +159,28 @@ describe('the rule editor', () => {
     expect(step).not.toContain('role="alert"')
   })
 
+  it('draws a term that is a field of the subject’s own row as a pick of its columns', async () => {
+    const definition = {
+      ...rules[2]!.definition,
+      facts: [
+        {
+          name: 'gap',
+          formula: { subtract: [{ field: 'id' }, { field: 'district_id' }] },
+        },
+      ],
+      condition: 'gap > 500.0',
+    }
+    const html = await render(RuleEditor, { definition, catalogue })
+    const step = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('class="ma-condition"'))
+    expect(step).toContain('<option value="field">A field of its own</option>')
+    expect(step).toMatch(/<select[^>]*value="field">/)
+    // Each side offers the numbers of the row: its own, not its relations'.
+    expect(step).toContain('<select value="district_id">')
+    expect(step).toContain('<option value="district_id">district_id</option>')
+    expect(step).not.toContain('<option value="name">name</option>')
+    expect(step).not.toContain('role="alert"')
+  })
+
   it('draws the shared facts a rule uses, and asks how to change one other rules use', async () => {
     const definition = {
       ...rules[2]!.definition,
@@ -183,8 +205,41 @@ describe('the rule editor', () => {
     )!
     editor.editShared('spent_30d')
     const asked = text(await render(CalculatedFacts, { editor }))
+    // The host says how many of the rules that use it the change switches off.
     expect(asked).toContain(
+      'This fact is used by this rule and 1 other, and the change applies to both; 1 of the 2 will be switched off until tested. Continue, or save it as a copy for this rule only?',
+    )
+    // Unsaid, the warning reads as it does without it.
+    const unsaid = {
+      ...withShared,
+      shared: withShared.shared!.map((s) => ({ ...s, switched_off: undefined })),
+    }
+    const plain = scope.run(() =>
+      useRuleEditor({ definition: { ...definition, subject: 'customers' }, catalogue: unsaid }),
+    )!
+    plain.editShared('spent_30d')
+    expect(text(await render(CalculatedFacts, { editor: plain }))).toContain(
       'This fact is used by 1 other rule, and the change applies to it too. Continue, or save it as a copy for this rule only?',
+    )
+    // A host's own words, whole, against the rules that use it.
+    const said = scope.run(() =>
+      useRuleEditor({
+        definition: { ...definition, subject: 'customers' },
+        catalogue: withShared,
+        locale: 'es',
+        messages: {
+          es: {
+            'calculated.shared_warning_off': {
+              other:
+                'Lo usan {count} reglas y el cambio aplica a todas; {off} se desactivan hasta probarlas.',
+            },
+          },
+        },
+      }),
+    )!
+    said.editShared('spent_30d')
+    expect(said.warning('spent_30d')).toBe(
+      'Lo usan 2 reglas y el cambio aplica a todas; 1 se desactivan hasta probarlas.',
     )
     expect(asked).toContain('Change it everywhere')
     expect(asked).toContain('Save a copy for this rule only')
@@ -322,5 +377,13 @@ describe('the views', () => {
     expect(words).toContain('Version 3 by bob')
     expect(words).toContain('Changed: Limits')
     expect(words).toContain('The first version.')
+    expect(words).toContain('Since renamed: spent_7d is spent_week.')
+    const named = text(
+      await render(RuleVersions, {
+        versions,
+        names: { fact: (subject: string, path: string) => `${subject}: ${path.replace('_', ' ')}` },
+      }),
+    )
+    expect(named).toContain('Since renamed: customers: spent 7d is customers: spent week.')
   })
 })

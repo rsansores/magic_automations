@@ -112,9 +112,9 @@ import { RuleEditor, RuleSentence, BacktestPanel, DescribeBox } from 'magic_auto
 | `RuleEditor`                                                                                               | the five steps; slots `describe`, `when`, `only-if`, `ask`, `do`, `limits`, `runs-as`, `aside`, each given the `editor`; emits `change` with the draft                                                                                                                                                                                                    |
 | `WhenStep`, `OnlyIfStep`, `AskStep`, `DoStep`, `LimitsStep`                                                | one step each, over a `useRuleEditor` state, for a host that lays the steps out itself                                                                                                                                                                                                                                                                    |
 | `ActionList`, `ActionItem`, `ConditionClauses`, `TextField`, `IntervalInput`, `NumberInput`, `ProblemList` | the pieces the steps are made of                                                                                                                                                                                                                                                                                                                          |
-| `CalculatedFacts`, `FormulaTerm`                                                                           | the rule's calculated facts, in "Only if" (its slot `facts`): each a name, whether other rules use it, and a formula of related rows — what is made of them, of which list and field, a filter of clauses, a window — numbers and arithmetic; and the shared facts the rule names, each changed for all or copied                                         |
+| `CalculatedFacts`, `FormulaTerm`                                                                           | the rule's calculated facts, in "Only if" (its slot `facts`): each a name, whether other rules use it, and a formula of related rows — what is made of them, of which list and field, a filter of clauses, a window — the row's own fields (`columnsOf`), numbers and arithmetic; and the shared facts the rule names, each changed for all or copied     |
 | `RuleSentence`                                                                                             | the sentence a rule reads as, its when set apart                                                                                                                                                                                                                                                                                                          |
-| `RuleVersions`                                                                                             | a rule's versions, the latest first, each with the steps it changed; emits `select`                                                                                                                                                                                                                                                                       |
+| `RuleVersions`                                                                                             | a rule's versions, the latest first, each with the steps it changed and the shared facts renamed in it since (by `names`); emits `select`                                                                                                                                                                                                                 |
 | `BacktestPanel`                                                                                            | how often the rule would have fired, for which rows, and what each action would have done; runs it through `run`, or shows `backtest`                                                                                                                                                                                                                     |
 | `RunLog`                                                                                                   | one run: what set it off, each row's facts, condition, AI answer and cost, guard, firing and jobs, and how it ended                                                                                                                                                                                                                                       |
 | `FactCatalogue`                                                                                            | each subject's facts, their kinds and types, and its relations; searched by `query`                                                                                                                                                                                                                                                                       |
@@ -161,14 +161,35 @@ counted by the host) asks first — the change applies to every one of them,
 or, for a fact of the rule's subject, a copy is kept for this rule alone,
 which its conditions then name (`calculated.shared_warning`: `{n}` other
 rules, `{count}` with this one); editing one no other rule uses asks
-nothing. A change is sent in `saving.update`, the name kept: a shared fact
-is renamed where the host keeps it (`Engine::rename_shared_in` rewrites
-each rule). The host's API never asks: the screen does.
+nothing. A host that switches rules off when a fact they name changes —
+until they are tested again, say — says how many per shared fact
+(`SharedFact.switched_off`, of the rules `SharedFact.rules` counts, the
+one being edited among them): the warning is then
+`calculated.shared_warning_off` (or `calculated.shared_warning_all_off`),
+a whole message of its own with `{off}` beside `{n}` and `{count}`. Unsaid,
+the warning reads as it did. A host words its own:
+
+```ts
+const messages = {
+  es: {
+    'calculated.shared_warning_off': {
+      other:
+        'Este hecho lo usan {count} reglas y el cambio aplica a todas; {off} se desactivan hasta probarlas. ¿Deseas continuar, o guardarlo como copia solo para esta regla?',
+    },
+  },
+}
+```
+
+A change is sent in `saving.update`, the name kept: a shared fact
+is renamed where the host keeps it (`Engine::rename_shared_in` renames it
+in each rule's versions, which keep their numbers; `RuleVersions` says
+what was renamed in each). The host's API never asks: the screen does.
 
 How the host keeps them:
 
 1. Answer its owner's shared facts in the catalogue, each with how many
-   rules name it (`Definition::shared_uses` over the owner's rules).
+   rules name it (`Definition::shared_uses` over the owner's rules), and,
+   if a change switches some off, how many (`switched_off`).
 2. On save, in one transaction: hold the owner (`Engine::lock_owner`),
    read its shared facts and the facts it declares
    (`Engine::owner_facts`), call `Engine::check_saving`, store

@@ -145,9 +145,11 @@ function sayAggregation(a: Aggregation, subject: string, say: Say): string {
 }
 
 /** A calculated fact's formula, said: what it aggregates, of which rows,
- * within what time, and the arithmetic between. */
+ * within what time, the fields of the row it names, and the arithmetic
+ * between. */
 export function sayFormula(formula: Formula, subject: string, say: Say): string {
   if ('aggregate' in formula) return sayAggregation(formula.aggregate, subject, say)
+  if ('field' in formula) return say.names.fact(subject, formula.field)
   if ('number' in formula) return count(formula.number, normalizeLocale(say.locale))
   const op = arithmeticOf(formula)!
   const [left, right] = sidesOf(formula)!.map((side) =>

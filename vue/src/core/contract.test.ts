@@ -5,6 +5,7 @@ import invalid from './contract/fixtures/invalid.js'
 import log from './contract/fixtures/log.js'
 import rules from './contract/fixtures/rules.js'
 import versions from './contract/fixtures/versions.js'
+import waitingApprovals from './contract/fixtures/waiting_approvals.js'
 import { parseMoment } from './time.js'
 import { stepOf } from './rule.js'
 
@@ -21,7 +22,7 @@ function moments(value: unknown, key = ''): [string, unknown][] {
 
 describe('what the crate serializes', () => {
   it('writes every moment as RFC 3339, which the package reads', () => {
-    const all = [aiLog, backtest, log, rules, versions]
+    const all = [aiLog, backtest, log, rules, versions, waitingApprovals]
     expect(moments(all).length).toBeGreaterThan(20)
     for (const [key, value] of moments(all))
       expect([key, parseMoment(String(value))]).not.toEqual([key, null])
@@ -32,6 +33,7 @@ describe('what the crate serializes', () => {
     expect(log[0]!.key).toBeNull()
     expect(aiLog[1]!.key).toEqual(['0b0f5a52-3c5e-4f6e-9d43-0d1b2c3d4e5f'])
     expect(backtest.firings[0]!.facts).toMatchObject({ vip: true, orders_30d: 0, name: 'Ann' })
+    expect(waitingApprovals.map((a) => a.key)).toEqual([[1], [2]])
   })
 
   it('names the part of a rule it refuses as a step names it', () => {

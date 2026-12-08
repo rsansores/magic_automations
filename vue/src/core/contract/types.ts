@@ -160,7 +160,16 @@ description?: string | null,
  * them ([`Definition::shared_uses`]): what an editor says before it is
  * changed. The engine reads nothing of it.
  */
-rules?: number | null, };
+rules?: number | null, 
+/**
+ * How many of the rules [`SharedFact::rules`] counts — every rule of
+ * the owner that names it, the one being edited among them — a change
+ * to it switches off, as the application decides (one that holds its
+ * rules to a test before they run again, say): what an editor says
+ * beside the count before it is changed. The engine reads nothing of
+ * it, and switches nothing off.
+ */
+switched_off?: number | null, };
 
 /**
  * What an editor saves: a rule, and the shared facts it creates or
@@ -185,9 +194,9 @@ create?: Array<SharedFact>,
 update?: Array<SharedFact>, };
 
 /**
- * A calculated fact's formula, stored as data: aggregations, numbers, and
- * arithmetic between them — no other language. Built with `+`, `-`, `*`
- * and `/`; a division by zero has no value (null).
+ * A calculated fact's formula, stored as data: aggregations, the row's own
+ * fields, numbers, and arithmetic between them — no other language. Built
+ * with `+`, `-`, `*` and `/`; a division by zero has no value (null).
  *
  * ```
  * use magic_automations::{Aggregation, Formula, Window};
@@ -196,10 +205,12 @@ update?: Array<SharedFact>, };
  * let (month, weekday) = (spent(Window::Days(30)), spent(Window::SameWeekday(4)));
  * // This month's spend against the average of the same weekday in the last four weeks.
  * let ratio = Formula::from(month) / (Formula::from(weekday) / 4.0);
- * # let _ = ratio;
+ * // What a customer may still spend: two columns of its own row.
+ * let left = Formula::field("credit_limit") - Formula::field("balance");
+ * # let _ = (ratio, left);
  * ```
  */
-export type Formula = { "aggregate": Aggregation } | { "number": number } | { "add": [Formula, Formula] } | { "subtract": [Formula, Formula] } | { "multiply": [Formula, Formula] } | { "divide": [Formula, Formula] };
+export type Formula = { "aggregate": Aggregation } | { "field": string } | { "number": number } | { "add": [Formula, Formula] } | { "subtract": [Formula, Formula] } | { "multiply": [Formula, Formula] } | { "divide": [Formula, Formula] };
 
 /**
  * An aggregation over a related list, stored as data: a `Function` of
@@ -563,7 +574,8 @@ archived_by: string | null, };
 export type RuleStatus = "live" | "archived";
 
 /**
- * One version of a rule, as it was saved. Serialized for a front end, its
+ * One version of a rule, as it was saved, with the shared facts renamed
+ * in it since (`Version::renamed`). Serialized for a front end, its
  * moment in RFC 3339.
  */
 export type Version = { 
@@ -586,7 +598,40 @@ created_by: string | null,
 /**
  * When.
  */
-created_at: string, };
+created_at: string, 
+/**
+ * The shared facts renamed in it since it was saved
+ * ([`Engine::rename_shared_in`]), in order: what it says names them so.
+ */
+renamed: Array<Renamed>, };
+
+/**
+ * A shared fact renamed in a version of a rule
+ * (`Engine::rename_shared_in`): the version keeps its number, its jobs
+ * and all that is tied to it, and what it says names the fact anew.
+ * Serialized for a front end, its moment in RFC 3339.
+ */
+export type Renamed = { 
+/**
+ * The subject the shared fact is of.
+ */
+subject: string, 
+/**
+ * Its name before.
+ */
+from: string, 
+/**
+ * Its name since.
+ */
+to: string, 
+/**
+ * Who renamed it, if the application said.
+ */
+by: string | null, 
+/**
+ * When.
+ */
+at: string, };
 
 /**
  * Why a rule cannot be saved: the part of it, a code a front end words
@@ -613,6 +658,50 @@ export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "t
  * `InvalidCode::UnknownFormat`.
  */
 export type Format = "number" | "money" | "percent" | "date" | "datetime";
+
+/**
+ * An approval that waits for an answer (`Engine::waiting_approvals`):
+ * what an application lists for whoever answers it. Serialized for a
+ * front end, its moment in RFC 3339 and the row's key as the JSON of its
+ * values.
+ */
+export type WaitingApproval = { 
+/**
+ * Its job: what [`Engine::approve_in`] and [`Engine::reject_in`] answer.
+ */
+job: JobId, 
+/**
+ * The rule that asked it.
+ */
+rule: RuleId, 
+/**
+ * The rule's name.
+ */
+rule_name: string, 
+/**
+ * The version of the rule that asked it.
+ */
+version: number, 
+/**
+ * The row it is about, by its primary key.
+ */
+key: Array<unknown>, 
+/**
+ * Who answers it, as its notice said.
+ */
+audience: string, 
+/**
+ * Its notice's title.
+ */
+title: string, 
+/**
+ * Its notice's message.
+ */
+message: string, 
+/**
+ * When it expires, unanswered.
+ */
+expires_at: string, };
 
 /**
  * One entry of the log. Serialized for a front end, its moment in RFC

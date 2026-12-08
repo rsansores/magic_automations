@@ -84,6 +84,8 @@ export interface VersionRow {
   /** Whether it is the rule's current version. */
   current: boolean
   definition: Version['definition']
+  /** The shared facts renamed in it since it was saved, in order. */
+  renamed: Version['renamed']
 }
 
 /** The versions, the latest first, each with what it changed. */
@@ -99,6 +101,7 @@ export function versionRows(versions: Version[], current?: number): VersionRow[]
       changed: before ? changedSteps(before.definition, v.definition) : null,
       current: v.version === latest,
       definition: v.definition,
+      renamed: v.renamed,
     }
   })
 }

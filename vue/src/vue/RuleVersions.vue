@@ -1,16 +1,28 @@
 <script setup lang="ts">
-// A rule's versions, the latest first: who saved each, and the steps it
-// changed. Picking one says `select`, for the host to show or restore it.
+// A rule's versions, the latest first: who saved each, the steps it
+// changed, and the shared facts renamed in it since. Picking one says
+// `select`, for the host to show or restore it.
 import { computed } from 'vue'
 import type { Version } from '../core/contract/types.js'
 import { moment } from '../core/format.js'
 import type { Messages } from '../core/i18n.js'
+import type { Names } from '../core/names.js'
 import { versionRows, type VersionRow } from '../core/rules.js'
 import { useSpeech } from './i18n.js'
 
-const props = defineProps<{ versions: Version[]; current?: number; locale?: string; messages?: Messages }>()
+const props = defineProps<{
+  versions: Version[]
+  current?: number
+  locale?: string
+  messages?: Messages
+  names?: Partial<Names>
+}>()
 const emit = defineEmits<{ select: [version: VersionRow] }>()
-const { t, locale: lang } = useSpeech({ locale: () => props.locale, messages: () => props.messages })
+const {
+  t,
+  locale: lang,
+  names,
+} = useSpeech({ locale: () => props.locale, messages: () => props.messages, names: () => props.names })
 const rows = computed(() => versionRows(props.versions, props.current))
 const changed = (row: VersionRow) =>
   row.changed === null
@@ -31,6 +43,9 @@ const changed = (row: VersionRow) =>
       <span v-if="row.by">{{ t('versions.by', { by: row.by }) }}</span>
       <time v-if="row.at != null">{{ moment(row.at, lang) }}</time>
       <span>{{ changed(row) }}</span>
+      <span v-for="(r, i) in row.renamed" :key="i" class="ma-renamed">
+        {{ t('versions.renamed', { from: names.fact(r.subject, r.from), to: names.fact(r.subject, r.to) }) }}
+      </span>
     </li>
   </ol>
 </template>
