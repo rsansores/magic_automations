@@ -82,6 +82,18 @@ pub struct Origin {
     /// The same however often this is asked: a write or a message that
     /// takes one should be given it.
     pub idempotency_key: String,
+    /// The reference of a message the action sends, its job's
+    /// ([`JobId::reference`](super::JobId::reference)): what a notifier or
+    /// a write that sends one of its own sets as its
+    /// [`Message::reference`](magic_channels::Message::reference), so that
+    /// the statuses its provider posts are recorded against the job
+    /// ([`Engine::record_delivery`](super::Engine::record_delivery)).
+    /// It names one message: a notifier that tells several people sends
+    /// each a message of its own reference — or one of them this one —
+    /// for the statuses of messages that share it are taken as one
+    /// message's, the furthest kept. `None` for the AI condition's
+    /// question, which is no job's.
+    pub reference: Option<String>,
 }
 
 /// How a rule reads its facts: what the transaction it reads in is set up

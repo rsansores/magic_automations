@@ -985,6 +985,61 @@ as it is deactivated leaves nothing to run after it, nor a retry. The log
 says why each was cancelled as a `CancelCause` (`new_version`,
 `deactivated`, `archived`), for a front end to word in its language.
 
+### Delivery statuses
+
+Each message an action sends through `Channels` — email, WhatsApp, chat —
+carries its job's reference as its `magic_channels` `Message::reference`:
+`automations:job:` and the job's id (`JobId::reference`), the same however
+often the job runs, one job's alone, and short enough for any provider.
+A `Notifier` or an `ActionExecutor` that sends a message of its own is
+given it too, as `Origin::reference`, to set on it.
+
+A provider hands the reference back in each status it posts of the
+message. The application's webhook reads them (`magic_channels`'
+`DeliveryWebhook`) and hands each to `Engine::record_delivery(owner,
+update)`: the job's `Job::delivery` becomes its status, and the run log
+says so — an `Entry::Delivery` of the job's run, with the provider's id
+of the message and why it failed. A status never goes back: sent, failed,
+delivered, read, in that order, each replacing only those before it, so a
+read posted before the delivery keeps the message read, and a status
+posted twice is logged once — and an email bounced after its server took
+it stays delivered. A reference names one message: a notifier that tells
+several people gives one of them the job's reference, or each its own,
+for the statuses of messages that share one are taken as one message's.
+The provider's moment, where it gives one, is the entry's `at`; a
+retried job sends a new message, and forgets its last one's status — a
+status of the last message that arrives after the retry is taken as the
+new one's, its `message_id` telling them apart in the log.
+`record_delivery` says whether it recorded
+the status: not one of another owner's job, of a job `Engine::prune`
+deleted, nor one whose reference `JobId::from_reference` does not read —
+a message of the application's own. `Engine::job(owner, job)` reads the
+job a reference names: its run, rule, version, row, step and status.
+
+```rust,no_run
+use magic_automations::engine::Engine;
+use magic_channels::{DeliveryWebhook, WebhookRequest};
+
+/// The statuses `owner`'s provider posted in `request`.
+async fn statuses(
+    engine: &Engine,
+    webhook: &dyn DeliveryWebhook,
+    owner: &str,
+    request: &WebhookRequest<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for update in webhook.parse_status(request)? {
+        if !engine.record_delivery(owner, &update).await? {
+            // A message of the application's own, or a status no further
+            // than the one the job has.
+        }
+    }
+    Ok(())
+}
+```
+
+The provider's id of a message is known only from its statuses: a
+`magic_channels` 0.3 send answers nothing but whether it was taken.
+
 ### Formats
 
 A fact in a text is written as it reads — `{{balance}}` is `48320.5` — or,

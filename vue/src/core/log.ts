@@ -4,7 +4,7 @@
 // ended. The entries are the crate's (`Engine::log`, `Engine::rule_log`),
 // in the order of their ids.
 
-import type { Cause, Cost, Entry, Guard, LogEntry, Outcome, RunOutcome } from './contract/types.js'
+import type { Cause, Cost, Delivery, Entry, Guard, LogEntry, Outcome, RunOutcome } from './contract/types.js'
 import { keyId } from './backtest.js'
 import { parseMoment } from './time.js'
 
@@ -20,7 +20,25 @@ export interface JobView {
   outcome: Outcome | null
   /** When a message of it waits for the quiet hours to end. */
   quietUntil: string | null
+  /** How far the message it sent has got, as its provider told: the
+   * furthest status logged, which never goes back. */
+  delivery: DeliveryView | null
 }
+
+/** How far a job's message has got. */
+export interface DeliveryView {
+  status: Delivery
+  /** The provider's id of the message. */
+  messageId: string
+  /** When it got there, as the provider says, where it does. */
+  at: string | null
+  /** Why it failed, in the provider's words. */
+  reason: string | null
+}
+
+/** The statuses in the order a message goes through them: the crate's
+ * order, which a job's status never goes back in. */
+const deliveryOrder: Delivery[] = ['sent', 'failed', 'delivered', 'read']
 
 /** What the AI said of a row. */
 export interface AiView {
@@ -76,6 +94,10 @@ export interface RunView {
   cost: Cost
   /** Entries that are about no row and are no start or end. */
   other: LogEntry[]
+  /** Whether the entries hold only what was logged after its start — what
+   * became of its jobs, a page of a rule's log later than the run: it is
+   * not known to be running. */
+  partial: boolean
 }
 
 function row(key: unknown[]): RowView {
@@ -107,7 +129,7 @@ function add(cost: Cost, more: Cost): Cost {
 function job(row: RowView, id: number): JobView {
   let found = row.jobs.find((j) => j.job === id)
   if (!found) {
-    found = { job: id, step: '', action: '', outcomes: [], outcome: null, quietUntil: null }
+    found = { job: id, step: '', action: '', outcomes: [], outcome: null, quietUntil: null, delivery: null }
     row.jobs.push(found)
   }
   return found
@@ -164,12 +186,23 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
     case 'quiet':
       job(r, e.job).quietUntil = e.until
       break
+    case 'delivery': {
+      const j = job(r, e.job)
+      j.step ||= e.step
+      const now = j.delivery ? deliveryOrder.indexOf(j.delivery.status) : -1
+      if (deliveryOrder.indexOf(e.status) > now)
+        j.delivery = { status: e.status, messageId: e.message_id, at: e.at ?? null, reason: e.reason ?? null }
+      break
+    }
     case 'action': {
       const j = job(r, e.job)
       j.step = e.step
       j.action = e.action
       j.outcomes.push(e.outcome)
       j.outcome = e.outcome
+      // Retried by hand (attempt 0): it sends a new message, whose status
+      // starts afresh, as the crate's does.
+      if (e.outcome.outcome === 'retrying' && e.outcome.attempt === 0) j.delivery = null
       if (e.outcome.outcome === 'done' && e.outcome.cost) run.cost = add(run.cost, e.outcome.cost)
       break
     }
@@ -198,6 +231,7 @@ export function runsOf(entries: LogEntry[]): RunView[] {
           rows: [],
           cost: { input_tokens: 0, output_tokens: 0, amount: 0 },
           other: [],
+          partial: false,
         },
         rows: new Map(),
       }
@@ -220,6 +254,7 @@ export function runsOf(entries: LogEntry[]): RunView[] {
       entry,
     )
   }
+  for (const { view } of runs.values()) view.partial = view.started == null && view.outcome == null
   const order = new Map<number, number>()
   entries.forEach((e, i) => order.has(e.run) || order.set(e.run, i))
   return [...runs.values()].map((r) => r.view).sort((a, b) => order.get(a.run)! - order.get(b.run)!)
@@ -234,6 +269,8 @@ export function runOf(entries: LogEntry[]): RunView | null {
 export type JobState = 'done' | 'waiting' | 'failed' | 'cancelled' | 'pending'
 
 export function jobStateOf(job: JobView): JobState {
+  // Its message did not get through, however its action ended.
+  if (job.delivery?.status === 'failed') return 'failed'
   const outcome = job.outcome?.outcome
   switch (outcome) {
     case 'done':

@@ -251,6 +251,15 @@ pub(crate) mod rfc3339 {
         }
     }
 
+    /// The same, read: `null` is none.
+    pub(crate) fn read_optional<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<SystemTime>, D::Error> {
+        #[derive(Deserialize)]
+        struct Moment(#[serde(deserialize_with = "deserialize")] SystemTime);
+        Ok(Option::<Moment>::deserialize(d)?.map(|m| m.0))
+    }
+
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
         let text = String::deserialize(d)?;
         match text.as_str() {

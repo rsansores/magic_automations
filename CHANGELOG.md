@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.14.0 — unreleased
+
+What became of the messages the engine sent: each carries its job's
+reference, and a status its provider posts of it is recorded against the
+job and said in the run log, never going back.
+
+- **Every message an action sends carries its job's reference**, as its
+  `magic_channels` `Message::reference`: email, WhatsApp and chat, through
+  `Channels`. **`JobId::reference`** writes it — `automations:job:` and the
+  job's id (`automations:job:42`), at most 35 characters — the same however
+  often the job runs, and **`JobId::from_reference`** reads the job back,
+  `None` for any other text. Not the job's idempotency key, which may be
+  longer than a provider keeps (Zoho keeps 100 characters, and refuses a
+  longer reference) and does not read back unambiguously: the job's id
+  names it, one to one.
+- **`Origin::reference`**: the reference of the job a notifier, a write or
+  a document is asked for, for a `Notifier` or an `ActionExecutor` that
+  sends a message of its own to set on it; `None` for the AI condition's
+  question, which is no job's.
+- **`Engine::record_delivery(owner, update)`**, of a `magic_channels`
+  `DeliveryUpdate`: the status of the message of the owner's job its
+  reference names becomes the job's (**`Job::delivery`**, a
+  **`Delivery`**: `sent`, `failed`, `delivered`, `read`), and the run log
+  says so, **`Entry::Delivery`** (`job`, `step`, `status`, `message_id`,
+  `at` — the provider's moment, where it gives one; the entry's own is
+  when it was told — and `reason`) in the job's run. A status never goes back: each replaces only
+  those before it in that order, so a read posted before the delivery
+  keeps the message read, a status posted twice is logged once, and a
+  failure posted after the delivery is not believed. Whether it was
+  recorded: not for a reference that is no job's (a message of the
+  application's own), a job of another owner's or one `Engine::prune`
+  deleted, nor a status no further than the job's. A reference names one
+  message: statuses of several messages given one job's reference are
+  taken as one message's.
+- `Engine::retry` forgets the job's delivery: what a retried job sends is
+  a new message.
+- **`Engine::job(owner, job)`**: one job of an owner's — its run, rule,
+  version, row, step and status — `None` for another owner's or a pruned
+  one.
+- The provider's id of a message is logged with its statuses
+  (`Entry::Delivery::message_id`), not when it is sent: a `magic_channels`
+  0.3 send answers nothing but whether the provider took it.
+- **Breaking: the schema's version 4** (`sql/postgres/4.sql`):
+  `magic_automations.jobs` gains `delivery`, a `text` null until a status
+  is recorded — no table is rewritten. `engine::install` brings a database
+  there; an application with migrations of its own runs
+  `engine::migration(4)`. A build of 0.14 refuses a database at version 3.
+- **`magic_automations_vue`**: the type `Delivery`, and `Entry` has
+  `{ kind: 'delivery' }`. `runsOf` gives each job the furthest status its
+  log tells (**`JobView.delivery`**, a **`DeliveryView`**: `status`,
+  `messageId`, `at`, `reason`), whatever order the entries come in —
+  afresh after the job is retried by hand (`retrying` of attempt `0`) — and
+  `jobStateOf` says `failed` of a job whose message did not get through.
+  `RunLog` says it beside the job (`log.delivery.sent`, `.delivered`,
+  `.read`, `.failed`, and `log.delivery.failed.reason` with `{reason}`),
+  and `useRunLog` has **`sayDelivery`**. **`RunView.partial`**: a run of
+  which the entries hold only what was logged after its start — a status
+  posted days later, on the first page of a rule's log — which `RunLog`
+  says is further back (`log.partial`) rather than still running.
+  Upgrading: a host that switches over `Entry.kind` or builds a `JobView`
+  or a `RunView` by hand has one case, or one field, more.
+
 ## 0.13.0 — 2026-12-08
 
 A shared fact renamed without a new version of the rules that name it,

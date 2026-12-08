@@ -404,6 +404,11 @@ const en: MessageTable = {
   'log.outcome.expired': 'Nobody answered in time.',
   'log.outcome.still_holds': 'It still holds.',
   'log.outcome.no_longer_holds': 'It no longer holds.',
+  'log.delivery.sent': 'The provider sent it.',
+  'log.delivery.failed': 'Not delivered.',
+  'log.delivery.failed.reason': 'Not delivered: {reason}',
+  'log.delivery.delivered': 'Delivered.',
+  'log.delivery.read': 'Read.',
   'log.finished.completed': 'Finished.',
   'log.finished.limit_reached': 'It fired its most for one run; the rest wait for the next.',
   'log.finished.halted': 'Halted.',
@@ -414,6 +419,7 @@ const en: MessageTable = {
   'log.finished.lease_lost': 'Another sweep took the rule.',
   'log.finished.failed': 'It failed: {reason}',
   'log.running': 'Still running.',
+  'log.partial': 'Logged since the run began; the run is further back.',
   'log.none': 'Nothing logged.',
 
   // The facts.

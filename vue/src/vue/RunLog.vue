@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // One run, as its log tells it: what set it off, then each row — the facts
 // read, whether the condition held, what the AI answered and what it cost,
-// the guard that held it back, what fired and what became of each job —
-// and how the run ended.
+// the guard that held it back, what fired and what became of each job and
+// of the message it sent — and how the run ended.
 import type { LogEntry } from '../core/contract/types.js'
 import type { Messages } from '../core/i18n.js'
 import { jobStateOf, type RowView } from '../core/log.js'
@@ -20,7 +20,11 @@ defineExpose({ log })
 </script>
 
 <template>
-  <article v-if="run" class="ma-run" :data-outcome="run.outcome?.outcome ?? 'running'">
+  <article
+    v-if="run"
+    class="ma-run"
+    :data-outcome="run.partial ? 'partial' : (run.outcome?.outcome ?? 'running')"
+  >
     <header>
       <h3>{{ t('log.title', { run: run.run }) }}</h3>
       <p v-if="run.cause">{{ log.sayCause(run.cause) }}</p>
@@ -59,6 +63,9 @@ defineExpose({ log })
             <span class="ma-job-action">{{ job.action ? t(`action.${job.action}`) : job.job }}</span>
             <span v-if="job.quietUntil">{{ t('log.quiet', { until: log.when(job.quietUntil) }) }}</span>
             <span v-for="(outcome, i) in job.outcomes" :key="i">{{ log.sayOutcome(outcome) }}</span>
+            <span v-if="job.delivery" class="ma-job-delivery" :data-delivery="job.delivery.status">{{
+              log.sayDelivery(job.delivery)
+            }}</span>
           </li>
         </ol>
       </li>
@@ -66,7 +73,7 @@ defineExpose({ log })
     <ul v-if="run.other.length > 0" class="ma-run-other">
       <li v-for="entry in run.other" :key="entry.id">{{ log.sayEntry(entry.entry) }}</li>
     </ul>
-    <footer>{{ log.sayFinished(run.outcome) }}</footer>
+    <footer>{{ run.partial ? t('log.partial') : log.sayFinished(run.outcome) }}</footer>
   </article>
   <p v-else class="ma-empty">{{ t('log.none') }}</p>
 </template>

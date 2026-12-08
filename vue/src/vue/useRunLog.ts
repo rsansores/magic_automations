@@ -5,7 +5,7 @@
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import type { Cause, Entry, Guard, LogEntry, Outcome, RunOutcome } from '../core/contract/types.js'
 import { amount, moment } from '../core/format.js'
-import { runOf, type AiView } from '../core/log.js'
+import { runOf, type AiView, type DeliveryView } from '../core/log.js'
 import { parseMoment } from '../core/time.js'
 import { useSpeech, type Speech } from './i18n.js'
 
@@ -63,6 +63,10 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
         return t(`log.outcome.${outcome.outcome}`)
     }
   }
+  const sayDelivery = (delivery: DeliveryView): string =>
+    delivery.status === 'failed' && delivery.reason
+      ? t('log.delivery.failed.reason', { reason: delivery.reason })
+      : t(`log.delivery.${delivery.status}`)
   const sayFinished = (outcome: RunOutcome | null): string =>
     outcome == null
       ? t('log.running')
@@ -78,6 +82,13 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
         return t('log.ask_failed', { reason: entry.reason })
       case 'action':
         return sayOutcome(entry.outcome)
+      case 'delivery':
+        return sayDelivery({
+          status: entry.status,
+          messageId: entry.message_id,
+          at: entry.at ?? null,
+          reason: entry.reason ?? null,
+        })
       default:
         return t(`log.${entry.kind}`)
     }
@@ -89,7 +100,20 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
       : null,
   )
 
-  return { run, cost, when, sayCause, sayGuard, sayAi, sayOutcome, sayFinished, sayEntry, t, locale }
+  return {
+    run,
+    cost,
+    when,
+    sayCause,
+    sayGuard,
+    sayAi,
+    sayOutcome,
+    sayDelivery,
+    sayFinished,
+    sayEntry,
+    t,
+    locale,
+  }
 }
 
 export type RunLog = ReturnType<typeof useRunLog>

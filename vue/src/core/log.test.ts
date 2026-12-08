@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import aiLog from './contract/fixtures/ai_log.js'
 import log from './contract/fixtures/log.js'
+import type { Delivery, LogEntry } from './contract/types.js'
 import { jobStateOf, runOf, runsOf } from './log.js'
 
 describe('a run’s log', () => {
@@ -23,9 +24,62 @@ describe('a run’s log', () => {
     expect(ann!.jobs.map((j) => [j.job, j.step, j.action, j.outcomes.length, jobStateOf(j)])).toEqual([
       [7, 'actions[0]', 'document', 1, 'done'],
       [8, 'actions[1]', 'follow_up', 1, 'done'],
-      [9, 'actions[0].then[0]', 'send', 1, 'waiting'],
+      [9, 'actions[0].then[0]', 'send', 2, 'done'],
+      [10, 'actions[0].then[1]', 'send', 1, 'failed'],
     ])
     expect(ann!.jobs[2]!.quietUntil).toBe('2026-12-02T08:00:00Z')
+  })
+
+  it('tells how far each message got, the furthest status its provider told', () => {
+    const [ann] = runOf(log)!.rows
+    expect(ann!.jobs.map((j) => j.delivery)).toEqual([
+      null,
+      null,
+      { status: 'read', messageId: 'wamid.9', at: '2026-12-01T18:00:00Z', reason: null },
+      { status: 'failed', messageId: 'wamid.10', at: null, reason: '131026: the number is not on WhatsApp' },
+    ])
+  })
+
+  it('never takes a message’s status back, whatever order its entries come in', () => {
+    const delivery = (id: number, status: Delivery): LogEntry => ({
+      id,
+      at: '2026-12-01T10:00:00Z',
+      run: 41,
+      rule: 1,
+      version: 3,
+      key: [1],
+      entry: { kind: 'delivery', job: 9, step: 'actions[0]', status, message_id: 'wamid.9' },
+    })
+    const said = (...statuses: Delivery[]) =>
+      runOf(statuses.map((s, i) => delivery(i + 1, s)))!.rows[0]!.jobs[0]!.delivery?.status
+    expect(said('read', 'delivered')).toBe('read')
+    expect(said('delivered', 'sent')).toBe('delivered')
+    expect(said('sent', 'failed')).toBe('failed')
+    expect(said('failed', 'delivered')).toBe('delivered')
+    expect(said('delivered', 'failed')).toBe('delivered')
+    // Retried by hand, the job sends a new message: its status starts afresh;
+    // a retry of its own is no new message.
+    const retried = (attempt: number): LogEntry => ({
+      ...delivery(2, 'sent'),
+      entry: {
+        kind: 'action',
+        job: 9,
+        step: 'actions[0]',
+        action: 'send',
+        outcome: { outcome: 'retrying', attempt, at: '2026-12-01T10:00:00Z', reason: 'retried by hand' },
+      },
+    })
+    const afresh = runOf([delivery(1, 'failed'), retried(0), { ...delivery(3, 'sent') }])!.rows[0]!.jobs[0]!
+    expect([afresh.delivery?.status, jobStateOf(afresh)]).toEqual(['sent', 'waiting'])
+    const again = runOf([delivery(1, 'failed'), retried(1), { ...delivery(3, 'sent') }])!.rows[0]!.jobs[0]!
+    expect(again.delivery?.status).toBe('failed')
+    // A job known only by its status still says where it is in the rule,
+    // and its run, whose start is further back, is not said to be running.
+    const late = runOf([delivery(1, 'sent')])!
+    expect(late.rows[0]!.jobs[0]!.step).toBe('actions[0]')
+    expect(late.partial).toBe(true)
+    expect(runOf(log)!.partial).toBe(false)
+    expect(runOf(log.filter((e) => e.entry.kind !== 'finished'))!.partial).toBe(false)
   })
 
   it('tells the AI’s answer, what it cost, and every other outcome', () => {

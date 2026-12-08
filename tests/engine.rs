@@ -8,14 +8,14 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as Days, TimeZone, Utc};
 use magic_automations::engine::{
     self, Action, ActionExecutor, Ai, AiCondition, CalculatedFact, CancelCause, Cause, Channel,
-    Channels, Content, Cost, Decision, Definition, Document, DocumentRequest, Documents,
+    Channels, Content, Cost, Decision, Definition, Delivery, Document, DocumentRequest, Documents,
     DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure,
     Format, Formatter, Formatting, Guard, Guards, History, Interval, InvalidCode, JobState,
     MissingKind, Named, Neutral, Notice, Notifier, Outcome, Question, QuietHours, Reply,
     RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{Aggregation, Catalog, Facts, RlsBypass, Subject, Value, Window};
-use magic_channels::{Chat, Mailer, Message, SendError, WhatsApp};
+use magic_channels::{Chat, DeliveryStatus, DeliveryUpdate, Mailer, Message, SendError, WhatsApp};
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeMap;
@@ -1394,6 +1394,230 @@ async fn a_follow_up_runs_only_if_its_condition_still_holds(pool: PgPool) {
         .collect();
     assert!(outcomes.contains(&Outcome::StillHolds));
     assert!(outcomes.contains(&Outcome::NoLongerHolds));
+}
+
+/// A status its provider posted of a message, about the message whose
+/// reference is `reference`.
+fn status(reference: Option<String>, message: &str, status: DeliveryStatus) -> DeliveryUpdate {
+    let mut update = DeliveryUpdate::new(message, status);
+    update.reference = reference;
+    update
+}
+
+/// What the log says of the messages of `rule`'s jobs, in order: the job,
+/// its step, the status and why it failed.
+async fn deliveries(
+    shop: &Shop,
+    rule: engine::RuleId,
+) -> Vec<(engine::JobId, String, Delivery, String, Option<String>)> {
+    let mut log = shop.engine.rule_log(rule, None, 100).await.unwrap();
+    log.reverse();
+    log.into_iter()
+        .filter_map(|e| match e.entry {
+            Entry::Delivery {
+                job,
+                step,
+                status,
+                message_id,
+                reason,
+                ..
+            } => Some((job, step, status, message_id, reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[sqlx::test]
+async fn each_message_carries_its_jobs_reference_and_its_status_never_goes_back(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Paid",
+        paid()
+            .action(whatsapp("Thank you, {{name}}"))
+            .action(email("Thank you, {{name}}")),
+    )
+    .await;
+    shop.engine
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
+        .await
+        .unwrap();
+    shop.work().await;
+    let jobs = shop.engine.jobs(rule.id, None, 10).await.unwrap();
+    let job = |step: &str| jobs.iter().find(|j| j.step == step).unwrap().clone();
+    let (notice, whatsapp, mail) = (job("0"), job("1"), job("2"));
+    assert_eq!(whatsapp.delivery, None);
+
+    // Each message, and the notice the application sends, carries its job's.
+    let sent = shop.outbox.sent("whatsapp");
+    assert_eq!(sent[0].reference, Some(whatsapp.id.reference()));
+    assert_eq!(
+        shop.outbox.sent("email")[0].reference,
+        Some(mail.id.reference())
+    );
+    let told = shop.notices.0.lock().unwrap()[0].origin.reference.clone();
+    assert_eq!(told, Some(notice.id.reference()));
+    assert_eq!(
+        engine::JobId::from_reference(sent[0].reference.as_deref().unwrap()),
+        Some(whatsapp.id)
+    );
+
+    // Read before delivered stays read; a status told again is logged once.
+    let on_whatsapp = |s| status(Some(whatsapp.id.reference()), "wamid.1", s);
+    let mut read = on_whatsapp(DeliveryStatus::Read);
+    let read_at = SystemTime::from(noon()) - Duration::from_secs(30);
+    read.at = Some(read_at);
+    assert!(shop.engine.record_delivery("acme", &read).await.unwrap());
+    for later in [
+        DeliveryStatus::Delivered,
+        DeliveryStatus::Sent,
+        DeliveryStatus::Failed,
+        DeliveryStatus::Read,
+    ] {
+        assert!(!shop
+            .engine
+            .record_delivery("acme", &on_whatsapp(later))
+            .await
+            .unwrap());
+    }
+    let found = shop.engine.job("acme", whatsapp.id).await.unwrap().unwrap();
+    assert_eq!(found.delivery, Some(Delivery::Read));
+    assert_eq!(
+        (found.run, found.rule, found.step.as_str()),
+        (whatsapp.run, rule.id, "1")
+    );
+
+    // Another owner's status of the job is no status of it, nor is its job
+    // that owner's to read.
+    let mut failed = status(Some(mail.id.reference()), "m-1", DeliveryStatus::Failed);
+    failed.reason = Some("550: no such mailbox".into());
+    assert!(!shop
+        .engine
+        .record_delivery("globex", &failed)
+        .await
+        .unwrap());
+    assert_eq!(shop.engine.job("globex", mail.id).await.unwrap(), None);
+    // A failure, then the delivery that came after all.
+    assert!(shop.engine.record_delivery("acme", &failed).await.unwrap());
+    let delivered = status(Some(mail.id.reference()), "m-1", DeliveryStatus::Delivered);
+    assert!(shop
+        .engine
+        .record_delivery("acme", &delivered)
+        .await
+        .unwrap());
+
+    // A reference that is no job's, or none, is the application's own.
+    for reference in [
+        None,
+        Some("order-42".to_owned()),
+        Some(engine::JobId(999).reference()),
+    ] {
+        let update = status(reference, "x", DeliveryStatus::Delivered);
+        assert!(!shop.engine.record_delivery("acme", &update).await.unwrap());
+    }
+
+    assert_eq!(
+        deliveries(&shop, rule.id).await,
+        [
+            (
+                whatsapp.id,
+                "1".into(),
+                Delivery::Read,
+                "wamid.1".into(),
+                None
+            ),
+            (
+                mail.id,
+                "2".into(),
+                Delivery::Failed,
+                "m-1".into(),
+                Some("550: no such mailbox".into())
+            ),
+            (mail.id, "2".into(), Delivery::Delivered, "m-1".into(), None),
+        ]
+    );
+    let log = shop.engine.log(whatsapp.run).await.unwrap();
+    let entry = log
+        .iter()
+        .find(|e| matches!(e.entry, Entry::Delivery { .. }))
+        .unwrap();
+    assert_eq!(
+        (entry.rule, entry.version, entry.key.clone()),
+        (rule.id, whatsapp.version, Some(vec![Value::Int(1)]))
+    );
+    // Logged as it is told, at the moment the provider says it was read.
+    assert_eq!(entry.at, shop.clock.now());
+    assert!(matches!(entry.entry, Entry::Delivery { at: Some(at), .. } if at == read_at));
+
+    // Once its job is pruned, a status of it is recorded nowhere.
+    shop.clock.advance(Duration::from_secs(60));
+    shop.engine.prune(shop.clock.now()).await.unwrap();
+    assert_eq!(shop.engine.job("acme", whatsapp.id).await.unwrap(), None);
+    assert!(!shop
+        .engine
+        .record_delivery("acme", &on_whatsapp(DeliveryStatus::Read))
+        .await
+        .unwrap());
+}
+
+#[sqlx::test]
+async fn a_job_retried_by_hand_sends_a_new_message_whose_status_starts_afresh(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Paid", paid().action(whatsapp("Thank you"))).await;
+    shop.outbox.fail("whatsapp", Some(SendError::Timeout));
+    shop.engine
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
+        .await
+        .unwrap();
+    shop.work().await;
+    let dead = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap();
+    let job = dead[0].id;
+    // The provider took it after all, and could not deliver it.
+    let mut failed = status(Some(job.reference()), "wamid.1", DeliveryStatus::Failed);
+    failed.reason = Some("131026".into());
+    assert!(shop.engine.record_delivery("acme", &failed).await.unwrap());
+
+    shop.outbox.fail("whatsapp", None);
+    shop.engine.retry(job).await.unwrap();
+    assert_eq!(
+        shop.engine
+            .job("acme", job)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery,
+        None
+    );
+    shop.work().await;
+    assert_eq!(
+        shop.outbox.sent("whatsapp")[0].reference,
+        Some(job.reference())
+    );
+    let sent = status(Some(job.reference()), "wamid.2", DeliveryStatus::Sent);
+    assert!(shop.engine.record_delivery("acme", &sent).await.unwrap());
+    assert_eq!(
+        shop.engine
+            .job("acme", job)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery,
+        Some(Delivery::Sent)
+    );
 }
 
 #[sqlx::test]

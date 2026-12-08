@@ -206,5 +206,96 @@ export default [
         "outcome": "still_holds"
       }
     }
+  },
+  {
+    "id": 12,
+    "at": "2026-12-01T09:12:00Z",
+    "run": 41,
+    "rule": 1,
+    "version": 3,
+    "key": [
+      1
+    ],
+    "entry": {
+      "kind": "action",
+      "job": 9,
+      "step": "actions[0].then[0]",
+      "action": "send",
+      "outcome": {
+        "outcome": "done"
+      }
+    }
+  },
+  {
+    "id": 13,
+    "at": "2026-12-01T09:13:00Z",
+    "run": 41,
+    "rule": 1,
+    "version": 3,
+    "key": [
+      1
+    ],
+    "entry": {
+      "kind": "delivery",
+      "job": 9,
+      "step": "actions[0].then[0]",
+      "status": "delivered",
+      "message_id": "wamid.9"
+    }
+  },
+  {
+    "id": 14,
+    "at": "2026-12-01T09:14:00Z",
+    "run": 41,
+    "rule": 1,
+    "version": 3,
+    "key": [
+      1
+    ],
+    "entry": {
+      "kind": "delivery",
+      "job": 9,
+      "step": "actions[0].then[0]",
+      "status": "read",
+      "message_id": "wamid.9",
+      "at": "2026-12-01T18:00:00Z"
+    }
+  },
+  {
+    "id": 15,
+    "at": "2026-12-01T09:15:00Z",
+    "run": 41,
+    "rule": 1,
+    "version": 3,
+    "key": [
+      1
+    ],
+    "entry": {
+      "kind": "action",
+      "job": 10,
+      "step": "actions[0].then[1]",
+      "action": "send",
+      "outcome": {
+        "outcome": "done"
+      }
+    }
+  },
+  {
+    "id": 16,
+    "at": "2026-12-01T09:16:00Z",
+    "run": 41,
+    "rule": 1,
+    "version": 3,
+    "key": [
+      1
+    ],
+    "entry": {
+      "kind": "delivery",
+      "job": 10,
+      "step": "actions[0].then[1]",
+      "status": "failed",
+      "message_id": "wamid.10",
+      "reason": "131026: the number is not on WhatsApp"
+    }
   }
 ] satisfies Array<LogEntry>
