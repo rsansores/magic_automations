@@ -121,6 +121,16 @@ describe('the catalogue', () => {
     expect(told).toContain('customer.district.name')
     // A calculated fact is no column, whatever its name.
     expect(told).toContain('customer.orders_30d')
+    // A key in words — a status a lookup lists — says something, and is no id.
+    const coded = {
+      ...orders,
+      relations: [
+        ...orders.relations,
+        { name: 'status_ref', target: 'statuses', columns: ['status'], many: false, description: null },
+      ],
+    }
+    expect(namesARow(coded, 'status')).toBe(false)
+    expect(namesARow(coded, 'customer_id')).toBe(true)
   })
 
   it('searches the facts by their names and paths, case and accents aside', () => {

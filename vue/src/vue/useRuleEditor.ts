@@ -703,6 +703,28 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The least confidence, as typed: no number is none, which a check
    * names. */
   const setThreshold = (raw: string) => updateAsk({ threshold: raw.trim() === '' ? Number.NaN : Number(raw) })
+  /** What a slider of the least confidence spans, in hundredths: the
+   * thresholds, and as far as the threshold when the rule kept one
+   * outside them, so that it shows where it is. */
+  const thresholdScale = computed(() => {
+    const { least, most } = thresholds.value
+    const at = work.value.ask?.threshold ?? least
+    const kept = at >= 0 && at <= 1 ? at : least
+    return {
+      min: Math.min(Math.floor(least * 100 + 1e-9) / 100, kept),
+      max: Math.max(Math.ceil(most * 100 - 1e-9) / 100, kept),
+    }
+  })
+  /** The least confidence a slider moved to: the nearest of the
+   * thresholds. */
+  const slideThreshold = (raw: string) =>
+    updateAsk({ threshold: withinThresholds(Number(raw), thresholds.value) })
+  /** What a yes extracts, one more field: the text typed, by spaces or
+   * commas. */
+  const addAskField = (text: string) => setAskFields([...(work.value.ask?.fields ?? []), text].join(' '))
+  /** What a yes extracts, but the field at `index`. */
+  const removeAskField = (index: number) =>
+    updateAsk({ fields: (work.value.ask?.fields ?? []).filter((_, i) => i !== index) })
   /** One fact told the AI, or not. */
   const toggleAskFact = (path: string, on: boolean) => {
     const told = (work.value.ask?.facts ?? []).filter((f) => f !== path)
@@ -1069,7 +1091,11 @@ export function useRuleEditor(options: RuleEditorOptions) {
     updateAsk,
     setAskFields,
     thresholds,
+    thresholdScale,
     setThreshold,
+    slideThreshold,
+    addAskField,
+    removeAskField,
     toggleAskFact,
     // do this
     action,

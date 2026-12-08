@@ -119,7 +119,8 @@ export interface Sharing {
    * rule's. None is the rule's alone. */
   facts?: readonly ({ shared: boolean; changes?: string; subject?: string } | undefined)[]
   /** The rule as it was saved: a fact of its own it had keeps a name a
-   * shared fact has taken since. */
+   * shared fact has taken since, and its AI condition the threshold it
+   * had, which the application's thresholds may have left out since. */
   previous?: Definition
 }
 
@@ -244,7 +245,10 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   if (ask) {
     text('ask.question', ask.question)
     const { least, most } = thresholdsOf(listing)
-    if (!(ask.threshold >= least && ask.threshold <= most)) add('ask.threshold', 'threshold', { least, most })
+    const keeps =
+      ask.threshold >= 0 && ask.threshold <= 1 && ask.threshold === sharing.previous?.ask?.threshold
+    if (!keeps && !(ask.threshold >= least && ask.threshold <= most))
+      add('ask.threshold', 'threshold', { least, most })
     listed('ask.facts', ask.facts)
     listed('ask.fields', ask.fields)
     ask.facts.forEach((path, i) => {

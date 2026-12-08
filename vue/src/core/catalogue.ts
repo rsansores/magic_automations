@@ -199,24 +199,28 @@ export function factAt(listing: Listing, subject: string, path: string): FactOpt
   return fact && at ? option(fact, at.name, via) : undefined
 }
 
-/** Whether the fact `name` of `subject` names a row rather than says
- * something of one: a column of its key, or of a relation's to one row (a
- * foreign key, `customer_id`). An id means nothing to a person reading a
- * row, nor to the AI. */
+/** Whether the fact `name` of `subject` is an id: a number or a uuid that
+ * names a row rather than says something of one — a column of its key, or
+ * of a relation's to one row (a foreign key, `customer_id`). An id means
+ * nothing to a person reading a row, nor to the AI; a key in words — a
+ * code, a status a lookup lists — does, and is no id. */
 export function namesARow(subject: ListedSubject, name: string): boolean {
+  const type = subject.facts.find((f) => f.name === name && f.kind === 'field')?.field_type
   return (
-    (subject.key?.includes(name) ?? false) ||
-    subject.relations.some((r) => !r.many && r.columns.includes(name))
+    (type === 'integer' || type === 'uuid') &&
+    ((subject.key?.includes(name) ?? false) ||
+      subject.relations.some((r) => !r.many && r.columns.includes(name)))
   )
 }
 
 /** The facts the AI can be told of a row of `subject`: those a condition
- * can name (`factsOf`), but the ids — a key's columns and a foreign
- * key's, of the subject or of a row a path reaches (`namesARow`). */
+ * can name (`factsOf`), but the ids — the numbers and uuids of a key's
+ * columns and a foreign key's, of the subject or of a row a path reaches
+ * (`namesARow`). */
 export function factsToTell(listing: Listing, subject: string, options: FactsOptions = {}): FactOption[] {
   return factsOf(listing, subject, options).filter((fact) => {
     const owner = subjectOf(listing, fact.owner)
-    return !(owner && fact.kind === 'field' && namesARow(owner, fact.name))
+    return !(owner && namesARow(owner, fact.name))
   })
 }
 

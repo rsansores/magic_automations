@@ -176,6 +176,7 @@ const en: MessageTable = {
   'ask.question': 'Question',
   'ask.facts': 'Facts it is told',
   'ask.fields': 'What a yes extracts',
+  'ask.fields.add': 'Add a field',
   'ask.threshold': 'Least confidence',
   'tell.none': 'None yet.',
   'tell.add': 'Add a fact',

@@ -119,6 +119,13 @@ describe('a draft', () => {
     expect(at(0.5)).toEqual([])
     expect(at(0.99)).toEqual([])
     expect(problemsOf(asking(0.3), { facts: listing }).filter((p) => p.part === 'ask.threshold')).toEqual([])
+    // Kept from the version saved before the thresholds narrowed, it is taken.
+    const kept = (threshold: number) =>
+      problemsOf(asking(threshold), narrowed, { previous: asking(0.3) }).filter(
+        (p) => p.part === 'ask.threshold',
+      )
+    expect(kept(0.3)).toEqual([])
+    expect(kept(0.4)).toHaveLength(1)
   })
 
   it('refuses an event rule about rows a key of several columns names', () => {

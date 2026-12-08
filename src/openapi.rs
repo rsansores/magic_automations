@@ -1583,8 +1583,15 @@ fn invalid_code() -> RefOr<Schema> {
 /// engine checks it ([`Builder::thresholds`](crate::engine::Builder::thresholds)),
 /// in place of from 0 to 1. A document without the schema is left as it is.
 ///
+/// The schema is one, of what is sent and of what is answered. A rule
+/// saved before the range was narrowed holds the threshold it was saved
+/// with, which may be outside it: it is answered with it, and saved again
+/// keeping it. An application that builds its engine with its range from
+/// its first rule has none.
+///
 /// ```
 /// use magic_automations::openapi::AiThresholds;
+/// use magic_automations::Thresholds;
 /// use utoipa::{Modify, OpenApi};
 ///
 /// #[derive(OpenApi)]
@@ -1592,8 +1599,8 @@ fn invalid_code() -> RefOr<Schema> {
 /// struct Api;
 ///
 /// let mut api = Api::openapi();
-/// // The range the engine is built with: `engine.thresholds()`.
-/// AiThresholds::new(0.5..=0.99).modify(&mut api);
+/// // The engine's: `engine.thresholds()`.
+/// AiThresholds::new(Thresholds::within(0.5..=0.99)).modify(&mut api);
 /// let json = serde_json::to_value(&api).unwrap();
 /// let threshold = &json["components"]["schemas"]["AutomationAiCondition"]["properties"]["threshold"];
 /// assert_eq!((threshold["minimum"].as_f64(), threshold["maximum"].as_f64()), (Some(0.5), Some(0.99)));
@@ -1602,15 +1609,10 @@ fn invalid_code() -> RefOr<Schema> {
 pub struct AiThresholds(Thresholds);
 
 impl AiThresholds {
-    /// The confidences of `range`, both ends included: the engine's
+    /// `thresholds`, the engine's
     /// ([`Engine::thresholds`](crate::engine::Engine::thresholds)).
-    ///
-    /// # Panics
-    ///
-    /// When `range` is empty, or not within 0 and 1, as
-    /// [`Builder::thresholds`](crate::engine::Builder::thresholds) does.
-    pub fn new(range: std::ops::RangeInclusive<f64>) -> Self {
-        AiThresholds(Thresholds::within(range))
+    pub fn new(thresholds: Thresholds) -> Self {
+        AiThresholds(thresholds)
     }
 }
 

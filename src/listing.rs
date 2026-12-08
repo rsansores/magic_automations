@@ -42,12 +42,14 @@ impl Thresholds {
         most: 1.0,
     };
 
-    /// The confidences of `range`, both ends included.
+    /// The confidences of `range`, both ends included: what an
+    /// application that lists facts itself ([`Facts::listing`]) sets as
+    /// the engine's.
     ///
     /// # Panics
     ///
     /// When `range` is empty, or not within 0 and 1.
-    pub(crate) fn within(range: std::ops::RangeInclusive<f64>) -> Self {
+    pub fn within(range: std::ops::RangeInclusive<f64>) -> Self {
         let (least, most) = range.into_inner();
         assert!(
             0.0 <= least && least <= most && most <= 1.0,
@@ -65,12 +67,6 @@ impl Thresholds {
 impl Default for Thresholds {
     fn default() -> Self {
         Thresholds::ANY
-    }
-}
-
-impl From<Thresholds> for std::ops::RangeInclusive<f64> {
-    fn from(thresholds: Thresholds) -> Self {
-        thresholds.least..=thresholds.most
     }
 }
 

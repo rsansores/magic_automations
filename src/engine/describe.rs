@@ -403,8 +403,7 @@ impl Engine {
             ))
         })?;
         let facts = self.facts_for(&self.owned_now(owner).await?);
-        let mut listing = check::with_shared(None, &facts, &vocabulary.shared).listing();
-        listing.thresholds = self.0.settings.thresholds;
+        let listing = self.listing_of(&check::with_shared(None, &facts, &vocabulary.shared));
         let request = DraftRequest {
             owner: owner.to_owned(),
             instruction: instruction(&listing, vocabulary),

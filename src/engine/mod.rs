@@ -497,8 +497,15 @@ impl Engine {
     /// saved ([`Builder::thresholds`]): from 0 to 1 by default. What an
     /// application gives `openapi::AiThresholds` (feature `utoipa`) for
     /// the schema it publishes.
-    pub fn thresholds(&self) -> RangeInclusive<f64> {
-        self.0.settings.thresholds.into()
+    pub fn thresholds(&self) -> Thresholds {
+        self.0.settings.thresholds
+    }
+
+    /// `facts` as an editor lists them, with the engine's thresholds.
+    pub(crate) fn listing_of(&self, facts: &Facts) -> Listing {
+        let mut listing = facts.listing();
+        listing.thresholds = self.0.settings.thresholds;
+        listing
     }
 
     /// The facts rules are checked and read against.
@@ -729,9 +736,7 @@ impl Engine {
         let shared = self.shared_of(&mut conn, owner).await?;
         let mut facts = self.facts_for(&owned);
         check::give_way(&mut facts, &shared, None);
-        let mut listing = facts.listing();
-        listing.thresholds = self.0.settings.thresholds;
-        Ok(listing)
+        Ok(self.listing_of(&facts))
     }
 
     fn now(&self) -> SystemTime {
@@ -959,8 +964,9 @@ impl Builder {
     /// The confidences an AI condition's threshold may be, both ends
     /// included: from 0 to 1 by default. A rule saved with another is
     /// refused at `ask.threshold` ([`InvalidCode::Threshold`]); one saved
-    /// before the range was narrowed still runs, and is refused when it is
-    /// edited. [`Engine::listing`] carries them to an editor, and
+    /// before the range was narrowed still runs, and is saved again —
+    /// edited, or its shared facts renamed — as long as it keeps that
+    /// threshold. [`Engine::listing`] carries them to an editor, and
     /// [`Engine::describe`] tells the AI.
     ///
     /// ```no_run

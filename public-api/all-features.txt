@@ -1064,7 +1064,7 @@ pub async fn magic_automations::engine::Engine::listing(&self, &str) -> core::re
 pub async fn magic_automations::engine::Engine::owner_facts(&self, &mut sqlx_postgres::connection::PgConnection, &str) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::OwnerFact>, magic_automations::engine::Error>
 pub fn magic_automations::engine::Engine::set_facts(&self, magic_automations::Facts)
 pub async fn magic_automations::engine::Engine::start(&self) -> core::result::Result<magic_automations::engine::Running, magic_automations::engine::Error>
-pub fn magic_automations::engine::Engine::thresholds(&self) -> core::ops::range::RangeInclusive<f64>
+pub fn magic_automations::engine::Engine::thresholds(&self) -> magic_automations::Thresholds
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::describe(&self, &str, &str, &magic_automations::engine::Vocabulary) -> core::result::Result<magic_automations::engine::Drafted, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
@@ -2189,7 +2189,7 @@ pub fn magic_automations::engine::migration(i32) -> core::option::Option<alloc::
 pub mod magic_automations::openapi
 pub struct magic_automations::openapi::AiThresholds(_)
 impl magic_automations::openapi::AiThresholds
-pub fn magic_automations::openapi::AiThresholds::new(core::ops::range::RangeInclusive<f64>) -> Self
+pub fn magic_automations::openapi::AiThresholds::new(magic_automations::Thresholds) -> Self
 impl core::clone::Clone for magic_automations::openapi::AiThresholds
 pub fn magic_automations::openapi::AiThresholds::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::openapi::AiThresholds
@@ -3340,12 +3340,11 @@ pub magic_automations::Thresholds::most: f64
 impl magic_automations::Thresholds
 pub const magic_automations::Thresholds::ANY: magic_automations::Thresholds
 pub fn magic_automations::Thresholds::contains(&self, f64) -> bool
+pub fn magic_automations::Thresholds::within(core::ops::range::RangeInclusive<f64>) -> Self
 impl core::clone::Clone for magic_automations::Thresholds
 pub fn magic_automations::Thresholds::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::Thresholds
 pub fn magic_automations::Thresholds::eq(&self, &Self) -> bool
-impl core::convert::From<magic_automations::Thresholds> for core::ops::range::RangeInclusive<f64>
-pub fn core::ops::range::RangeInclusive<f64>::from(magic_automations::Thresholds) -> Self
 impl core::default::Default for magic_automations::Thresholds
 pub fn magic_automations::Thresholds::default() -> Self
 impl core::fmt::Debug for magic_automations::Thresholds

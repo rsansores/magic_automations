@@ -947,7 +947,8 @@ least confidence does not fire. That threshold is a confidence from 0 to 1,
 or from what the application allows: `Engine::builder(..).thresholds(0.5..=0.99)`
 refuses a rule saved with any other at `ask.threshold`
 (`InvalidCode::Threshold`), while one saved before the range was narrowed
-still runs, and is refused when it is edited. The AI is told the
+still runs, and is saved again — edited, or a shared fact it names
+renamed — as long as it keeps that threshold. The AI is told the
 facts the condition lists and no other: a `{{fact}}` its question quotes
 must be one of them, or the rule is refused (`ask.question`), and the
 question is filled with those alone. An `Ask` action is held to its own
@@ -1284,15 +1285,19 @@ wherever a value may come from a fact, and is no looser than those bounds.
 A schema is a type's, the same in every document, so the threshold of
 `AutomationAiCondition` says 0 to 1 whatever the engine allows. An
 application that narrows it lays its range over the document with
-`openapi::AiThresholds::new(engine.thresholds())` (or the range it builds
-the engine with), and its document bounds and describes the threshold as
-the engine checks it.
+`openapi::AiThresholds::new(engine.thresholds())` (or
+`Thresholds::within` of the range it builds the engine with), and its
+document bounds and describes the threshold as the engine checks it. A
+rule saved before the range was narrowed keeps the threshold it had, which
+may be outside it: an application that narrows its range from its first
+rule answers none.
 
 ```rust
 # #[cfg(feature = "utoipa")]
 # mod example {
 use magic_automations::engine::{Invalid, Rule, Saving};
 use magic_automations::openapi::{AiThresholds, OperationInputs};
+use magic_automations::Thresholds;
 use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
 use utoipa::{Modify, OpenApi};
 
@@ -1322,8 +1327,8 @@ fn document() -> utoipa::openapi::OpenApi {
         .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)));
     let mut api = Api::openapi();
     OperationInputs::new().operation("hold_order", hold).modify(&mut api);
-    // The range the engine is built with: `Engine::thresholds`.
-    AiThresholds::new(0.5..=0.99).modify(&mut api);
+    // The engine's: `Engine::thresholds`.
+    AiThresholds::new(Thresholds::within(0.5..=0.99)).modify(&mut api);
     api
 }
 # }

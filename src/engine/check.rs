@@ -287,7 +287,8 @@ pub(crate) enum Mode<'a> {
     /// not have the name of a shared fact or of an owner's fact, unless
     /// that version had the fact already — the other came after it; and
     /// its AI condition's threshold is one of the thresholds given, the
-    /// application's ([`Builder::thresholds`](super::Builder::thresholds)).
+    /// application's ([`Builder::thresholds`](super::Builder::thresholds)),
+    /// unless that version had that threshold already.
     Save(Option<&'a Definition>, Thresholds),
     /// To run: a fact of its own is read in place of a shared fact or an
     /// owner's fact of its subject that has its name; a threshold from 0
@@ -297,9 +298,20 @@ pub(crate) enum Mode<'a> {
 }
 
 impl Mode<'_> {
-    /// The thresholds an AI condition may have.
-    fn thresholds(self) -> Thresholds {
+    /// The thresholds an AI condition of `threshold` may have: the
+    /// application's when it is saved, but any from 0 to 1 when the
+    /// version it is saved after had that threshold already — the range
+    /// was narrowed after it — as a fact of its own keeps a name another
+    /// fact took after it.
+    fn thresholds(self, threshold: f64) -> Thresholds {
         match self {
+            Mode::Save(previous, _)
+                if previous
+                    .and_then(|p| p.ask.as_ref())
+                    .is_some_and(|ask| ask.threshold == threshold) =>
+            {
+                Thresholds::ANY
+            }
             Mode::Save(_, thresholds) => thresholds,
             Mode::Run => Thresholds::ANY,
         }
@@ -775,7 +787,7 @@ fn examine<'a>(
     let mut scope = Scope::default();
     if let Some(ask) = &definition.ask {
         checker.report(text("ask.question", &ask.question));
-        let thresholds = mode.thresholds();
+        let thresholds = mode.thresholds(ask.threshold);
         if !thresholds.contains(ask.threshold) {
             checker.report(Err(Invalid::new(
                 InvalidCode::Threshold,
@@ -1509,8 +1521,26 @@ mod tests {
                 }
             }
         }
-        // Saved before the range was narrowed, it still runs.
+        // Saved before the range was narrowed, it still runs, and is saved
+        // again as long as it keeps that threshold.
         assert!(check(&asking(0.3), &catalogue, &[], Mode::Run, None).is_ok());
+        let before = asking(0.3);
+        assert!(check(
+            &asking(0.3),
+            &catalogue,
+            &[],
+            Mode::Save(Some(&before), narrowed),
+            None
+        )
+        .is_ok());
+        assert!(check(
+            &asking(0.4),
+            &catalogue,
+            &[],
+            Mode::Save(Some(&before), narrowed),
+            None
+        )
+        .is_err());
         assert!(check(&asking(1.5), &catalogue, &[], Mode::Run, None).is_err());
     }
 

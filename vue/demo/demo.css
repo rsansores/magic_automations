@@ -694,6 +694,16 @@ input[type='checkbox'] {
   color: var(--ai);
   font-size: 13px;
 }
+.ma-chip[data-invalid] {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.ma-ask-fields {
+  width: min(520px, 100%);
+}
+.ma-ask-fields > input {
+  width: 100%;
+}
 .ma-chip-remove {
   border: 0;
   background: transparent;

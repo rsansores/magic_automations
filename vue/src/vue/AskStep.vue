@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Step 3, ask the AI: a yes-or-no question, asked only of the rows the
 // conditions hold of, the facts it is told — chips, and a search that adds
-// one — what a yes extracts, and the least confidence that fires, a slider
-// over the thresholds the application allows.
+// one — what a yes extracts, chips too, and the least confidence that
+// fires, a slider over the thresholds the application allows.
 import { computed, useId } from 'vue'
 import { confidence } from '../core/format.js'
 import FactPicker from './FactPicker.vue'
@@ -17,6 +17,12 @@ const factName = (path: string) => e.names.value.fact(e.draft.value.subject, pat
 const threshold = useId()
 /** The threshold as the slider says it: two decimals. */
 const shown = computed(() => confidence(ask.value?.threshold ?? 0, e.locale.value))
+/** Adds what was typed as a field a yes extracts, and empties the box. */
+function addField(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.value.trim() !== '') e.addAskField(input.value)
+  input.value = ''
+}
 /** The parts drawn beside their field; the rest of the step's are listed. */
 const SHOWN = ['ask.question', 'ask.facts', 'ask.threshold']
 </script>
@@ -49,25 +55,45 @@ const SHOWN = ['ask.question', 'ask.facts', 'ask.threshold']
         @add="e.toggleAskFact($event, true)"
         @remove="e.toggleAskFact($event, false)"
       />
-      <label class="ma-field">
-        <span class="ma-label">{{ e.t('ask.fields') }}</span>
+      <fieldset class="ma-field ma-ask-fields">
+        <legend class="ma-label">{{ e.t('ask.fields') }}</legend>
+        <ul v-if="ask.fields.length > 0" class="ma-chips">
+          <li
+            v-for="(name, index) in ask.fields"
+            :key="`${index}-${name}`"
+            class="ma-chip"
+            :data-invalid="e.problemAt(`ask.fields[${index}]`) ? '' : undefined"
+          >
+            <span class="ma-chip-label">{{ name }}</span>
+            <button
+              type="button"
+              class="ma-chip-remove"
+              :aria-label="e.t('tell.remove', { name })"
+              @click="e.removeAskField(index)"
+            >
+              {{ e.t('tell.remove.mark') }}
+            </button>
+          </li>
+        </ul>
         <input
           type="text"
-          :value="ask.fields.join(', ')"
-          @change="e.setAskFields(($event.target as HTMLInputElement).value)"
+          :aria-label="e.t('ask.fields.add')"
+          :placeholder="e.t('ask.fields.add')"
+          @keydown.enter.prevent="addField"
+          @change="addField"
         />
-      </label>
+      </fieldset>
       <div class="ma-field ma-threshold" :data-invalid="e.problemAt('ask.threshold') ? '' : undefined">
         <label class="ma-label" :for="threshold">{{ e.t('ask.threshold') }}</label>
         <input
           :id="threshold"
           type="range"
-          :min="e.thresholds.value.least"
-          :max="e.thresholds.value.most"
+          :min="e.thresholdScale.value.min"
+          :max="e.thresholdScale.value.max"
           step="0.01"
           :value="ask.threshold"
           :aria-valuetext="shown"
-          @input="e.setThreshold(($event.target as HTMLInputElement).value)"
+          @input="e.slideThreshold(($event.target as HTMLInputElement).value)"
         />
         <output class="ma-threshold-value" :for="threshold">{{ shown }}</output>
         <span v-if="e.problemAt('ask.threshold')" class="ma-problem" role="alert">

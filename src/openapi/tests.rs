@@ -965,7 +965,7 @@ fn the_bounds_published_are_the_engines() {
 /// publishes, and what is outside them it refuses, as the engine does.
 #[test]
 fn the_thresholds_published_are_the_applications() {
-    let narrowed = document_with(&AiThresholds::new(0.5..=0.99));
+    let narrowed = document_with(&AiThresholds::new(Thresholds::within(0.5..=0.99)));
     assert_eq!(every_breach(&narrowed), every_breach(&document()));
     let (schemas, _) = narrowed;
     let threshold = &schemas["AutomationAiCondition"]["properties"]["threshold"];
@@ -991,12 +991,6 @@ fn the_thresholds_published_are_the_applications() {
         );
     }
     let mut api = OpenApi::default();
-    AiThresholds::new(0.5..=0.99).modify(&mut api);
+    AiThresholds::new(Thresholds::within(0.5..=0.99)).modify(&mut api);
     assert!(api == OpenApi::default());
-}
-
-#[test]
-#[should_panic(expected = "within 0 and 1")]
-fn a_threshold_range_outside_0_and_1_is_none() {
-    let _ = AiThresholds::new(0.5..=1.5);
 }

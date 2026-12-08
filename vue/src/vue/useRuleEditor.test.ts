@@ -156,12 +156,45 @@ describe('useRuleEditor', () => {
     expect(told).not.toContain('id')
     expect(told).not.toContain('customer_id')
     expect(e.facts.value.map((f) => f.path)).toContain('customer_id')
+    // The slider spans the thresholds, and a slide is the nearest of them.
+    expect(e.thresholdScale.value).toEqual({ min: 0.5, max: 0.99 })
+    e.slideThreshold('0.2')
+    expect(e.draft.value.ask?.threshold).toBe(0.5)
+    // What a yes extracts: one field at a time, taken out by its place.
+    e.addAskField('date')
+    e.addAskField('amount, why')
+    expect(e.draft.value.ask?.fields).toEqual(['date', 'amount', 'why'])
+    e.removeAskField(1)
+    expect(e.draft.value.ask?.fields).toEqual(['date', 'why'])
     scope.stop()
     // 80 % is not allowed: the nearest is.
     const above = narrowed(0.85, 0.99)
     above.e.startAsk()
     expect(above.e.draft.value.ask?.threshold).toBe(0.85)
     above.scope.stop()
+  })
+
+  it('keeps a threshold the rule was saved with before the thresholds narrowed, and shows it', () => {
+    const saved: Definition = {
+      ...emptyDefinition('orders'),
+      ask: { question: 'Late?', facts: [], fields: [], threshold: 0.3 },
+      actions: [{ do: 'notify', audience: 'sales', title: 't', body: 'b' }],
+    }
+    const scope = effectScope()
+    const e = scope.run(() =>
+      useRuleEditor({
+        definition: ref(saved),
+        catalogue: { ...catalogue, facts: { ...listing, thresholds: { least: 0.333, most: 0.99 } } },
+        locale: 'en',
+      }),
+    )!
+    expect(e.problemAt('ask.threshold')).toBeNull()
+    expect(e.thresholdScale.value).toEqual({ min: 0.3, max: 0.99 })
+    e.slideThreshold('0.31')
+    expect(e.draft.value.ask?.threshold).toBe(0.333)
+    e.setThreshold('0.32')
+    expect(e.problemAt('ask.threshold')).toBe('A confidence is from 0.333 to 0.99.')
+    scope.stop()
   })
 
   it('adds, moves and removes actions anywhere in the tree', () => {

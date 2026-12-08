@@ -98,11 +98,16 @@ describe('the rule editor', () => {
     expect(html).not.toContain('value="status | money"')
   })
 
-  it('draws the facts the AI is told as chips, a search that adds one, and the threshold as a slider', async () => {
+  it('draws the facts the AI is told and what a yes extracts as chips, and the threshold as a slider', async () => {
     const asking: Definition = {
       ...rules[0]!.definition,
       subject: 'orders',
-      ask: { question: 'Late {{total}}?', facts: ['total', 'customer.name'], fields: [], threshold: 0.85 },
+      ask: {
+        question: 'Late {{total}}?',
+        facts: ['total', 'customer.name'],
+        fields: ['date'],
+        threshold: 0.85,
+      },
     }
     const html = await render(RuleEditor, {
       definition: asking,
@@ -111,7 +116,8 @@ describe('the rule editor', () => {
     })
     const step = html.slice(html.indexOf('data-step="ask"'), html.indexOf('data-step="do"'))
     const chips = [...step.matchAll(/class="ma-chip-label">([^<]*)</g)].map((m) => m[1])
-    expect(chips).toEqual(['total', 'Customer'])
+    // The facts told, then what a yes extracts.
+    expect(chips).toEqual(['total', 'Customer', 'date'])
     expect(step).toContain('aria-label="Take out Customer"')
     expect(step).toContain('role="combobox"')
     expect(step).not.toContain('type="checkbox"')
