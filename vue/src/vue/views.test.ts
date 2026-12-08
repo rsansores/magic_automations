@@ -368,6 +368,10 @@ describe('the views', () => {
     expect(delivered).toContain('Entregado')
     expect(delivered).not.toContain('Leído')
     expect(text(await render(RunLog, { entries: [] }))).toContain('Nothing logged.')
+    const late = text(await render(RunLog, { entries: log.filter((e) => e.entry.kind === 'delivery') }))
+    expect(late).toContain('Read.')
+    expect(late).toContain('the run is further back')
+    expect(late).not.toContain('Still running.')
   })
 
   it('list the facts, their kinds and types, and the relations', async () => {

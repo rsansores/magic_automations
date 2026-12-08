@@ -24,13 +24,18 @@ job and said in the run log, never going back.
   reference names becomes the job's (**`Job::delivery`**, a
   **`Delivery`**: `sent`, `failed`, `delivered`, `read`), and the run log
   says so, **`Entry::Delivery`** (`job`, `step`, `status`, `message_id`,
-  `reason`) in the job's run. A status never goes back: each replaces only
+  `at` — the provider's moment, where it gives one; the entry's own is
+  when it was told — and `reason`) in the job's run. A status never goes back: each replaces only
   those before it in that order, so a read posted before the delivery
   keeps the message read, a status posted twice is logged once, and a
   failure posted after the delivery is not believed. Whether it was
   recorded: not for a reference that is no job's (a message of the
   application's own), a job of another owner's or one `Engine::prune`
-  deleted, nor a status no further than the job's.
+  deleted, nor a status no further than the job's. A reference names one
+  message: statuses of several messages given one job's reference are
+  taken as one message's.
+- `Engine::retry` forgets the job's delivery: what a retried job sends is
+  a new message.
 - **`Engine::job(owner, job)`**: one job of an owner's — its run, rule,
   version, row, step and status — `None` for another owner's or a pruned
   one.
@@ -45,13 +50,16 @@ job and said in the run log, never going back.
 - **`magic_automations_vue`**: the type `Delivery`, and `Entry` has
   `{ kind: 'delivery' }`. `runsOf` gives each job the furthest status its
   log tells (**`JobView.delivery`**, a **`DeliveryView`**: `status`,
-  `messageId`, `reason`), whatever order the entries come in, and
+  `messageId`, `at`, `reason`), whatever order the entries come in, and
   `jobStateOf` says `failed` of a job whose message did not get through.
   `RunLog` says it beside the job (`log.delivery.sent`, `.delivered`,
   `.read`, `.failed`, and `log.delivery.failed.reason` with `{reason}`),
-  and `useRunLog` has **`sayDelivery`**. Upgrading: a host that switches
-  over `Entry.kind` or builds a `JobView` by hand has one case, or one
-  field, more.
+  and `useRunLog` has **`sayDelivery`**. **`RunView.partial`**: a run of
+  which the entries hold only what was logged after its start — a status
+  posted days later, on the first page of a rule's log — which `RunLog`
+  says is further back (`log.partial`) rather than still running.
+  Upgrading: a host that switches over `Entry.kind` or builds a `JobView`
+  or a `RunView` by hand has one case, or one field, more.
 
 ## 0.13.0 — 2026-12-08
 

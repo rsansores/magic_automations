@@ -257,7 +257,8 @@ export default [
       "job": 9,
       "step": "actions[0].then[0]",
       "status": "read",
-      "message_id": "wamid.9"
+      "message_id": "wamid.9",
+      "at": "2026-12-01T18:00:00Z"
     }
   },
   {

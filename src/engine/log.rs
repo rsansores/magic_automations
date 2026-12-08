@@ -185,11 +185,22 @@ pub enum Entry {
         status: Delivery,
         /// The provider's id of the message.
         message_id: String,
+        /// When it got there, as the provider says, where it does: the
+        /// entry's own moment is when the status was told.
+        #[serde(
+            default,
+            serialize_with = "moment::optional",
+            deserialize_with = "moment::read_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(test, ts(type = "string | null", optional))]
+        at: Option<SystemTime>,
         /// Why it failed, in the provider's words, when it did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// The run is over: the last entry of every run.
+    /// The run is over: the last entry of its own, though what became of
+    /// its jobs, and of their messages, is logged after it.
     Finished {
         /// How many rows its condition was evaluated for.
         evaluated: u64,

@@ -86,6 +86,7 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
         return sayDelivery({
           status: entry.status,
           messageId: entry.message_id,
+          at: entry.at ?? null,
           reason: entry.reason ?? null,
         })
       default:

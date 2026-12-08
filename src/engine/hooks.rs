@@ -88,7 +88,11 @@ pub struct Origin {
     /// [`Message::reference`](magic_channels::Message::reference), so that
     /// the statuses its provider posts are recorded against the job
     /// ([`Engine::record_delivery`](super::Engine::record_delivery)).
-    /// `None` for the AI condition's question, which is no job's.
+    /// It names one message: a notifier that tells several people sends
+    /// each a message of its own reference — or one of them this one —
+    /// for the statuses of messages that share it are taken as one
+    /// message's, the furthest kept. `None` for the AI condition's
+    /// question, which is no job's.
     pub reference: Option<String>,
 }
 

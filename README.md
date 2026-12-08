@@ -1002,7 +1002,13 @@ says so — an `Entry::Delivery` of the job's run, with the provider's id
 of the message and why it failed. A status never goes back: sent, failed,
 delivered, read, in that order, each replacing only those before it, so a
 read posted before the delivery keeps the message read, and a status
-posted twice is logged once. `record_delivery` says whether it recorded
+posted twice is logged once — and an email bounced after its server took
+it stays delivered. A reference names one message: a notifier that tells
+several people gives one of them the job's reference, or each its own,
+for the statuses of messages that share one are taken as one message's.
+The provider's moment, where it gives one, is the entry's `at`; a
+retried job sends a new message, and forgets its last one's status.
+`record_delivery` says whether it recorded
 the status: not one of another owner's job, of a job `Engine::prune`
 deleted, nor one whose reference `JobId::from_reference` does not read —
 a message of the application's own. `Engine::job(owner, job)` reads the

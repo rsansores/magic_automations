@@ -69,7 +69,7 @@ defineExpose({ log })
     <ul v-if="run.other.length > 0" class="ma-run-other">
       <li v-for="entry in run.other" :key="entry.id">{{ log.sayEntry(entry.entry) }}</li>
     </ul>
-    <footer>{{ log.sayFinished(run.outcome) }}</footer>
+    <footer>{{ run.partial ? t('log.partial') : log.sayFinished(run.outcome) }}</footer>
   </article>
   <p v-else class="ma-empty">{{ t('log.none') }}</p>
 </template>

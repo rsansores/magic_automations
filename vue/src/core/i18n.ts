@@ -419,6 +419,7 @@ const en: MessageTable = {
   'log.finished.lease_lost': 'Another sweep took the rule.',
   'log.finished.failed': 'It failed: {reason}',
   'log.running': 'Still running.',
+  'log.partial': 'Logged since the run began; the run is further back.',
   'log.none': 'Nothing logged.',
 
   // The facts.

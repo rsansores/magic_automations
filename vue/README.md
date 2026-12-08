@@ -295,6 +295,9 @@ reason through `log.delivery.failed.reason` (`Not delivered: {reason}`);
 came before the delivery is still read
 (`{ es: { 'log.delivery.delivered': 'Entregado', 'log.delivery.read': 'Leído' } }`).
 A message that did not get through marks its job `failed` (`jobStateOf`).
+A run whose page holds only what was logged after its start — a status
+posted days later — is `partial`, said by `log.partial` rather than as
+still running.
 
 The server's refusal of a save (`invalid`) is said by its code: a host
 that gives `refusal.<code>` — `refusal.time_zone`, `refusal.condition`,

@@ -849,6 +849,11 @@ status: Delivery,
  */
 message_id: string, 
 /**
+ * When it got there, as the provider says, where it does: the
+ * entry's own moment is when the status was told.
+ */
+at?: string | null, 
+/**
  * Why it failed, in the provider's words, when it did.
  */
 reason?: string | null, } | { "kind": "finished", 

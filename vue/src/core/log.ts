@@ -30,6 +30,8 @@ export interface DeliveryView {
   status: Delivery
   /** The provider's id of the message. */
   messageId: string
+  /** When it got there, as the provider says, where it does. */
+  at: string | null
   /** Why it failed, in the provider's words. */
   reason: string | null
 }
@@ -92,6 +94,10 @@ export interface RunView {
   cost: Cost
   /** Entries that are about no row and are no start or end. */
   other: LogEntry[]
+  /** Whether the entries hold only what was logged after its start — what
+   * became of its jobs, a page of a rule's log later than the run: it is
+   * not known to be running. */
+  partial: boolean
 }
 
 function row(key: unknown[]): RowView {
@@ -185,7 +191,7 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
       j.step ||= e.step
       const now = j.delivery ? deliveryOrder.indexOf(j.delivery.status) : -1
       if (deliveryOrder.indexOf(e.status) > now)
-        j.delivery = { status: e.status, messageId: e.message_id, reason: e.reason ?? null }
+        j.delivery = { status: e.status, messageId: e.message_id, at: e.at ?? null, reason: e.reason ?? null }
       break
     }
     case 'action': {
@@ -222,6 +228,7 @@ export function runsOf(entries: LogEntry[]): RunView[] {
           rows: [],
           cost: { input_tokens: 0, output_tokens: 0, amount: 0 },
           other: [],
+          partial: false,
         },
         rows: new Map(),
       }
@@ -244,6 +251,7 @@ export function runsOf(entries: LogEntry[]): RunView[] {
       entry,
     )
   }
+  for (const { view } of runs.values()) view.partial = view.started == null && view.outcome == null
   const order = new Map<number, number>()
   entries.forEach((e, i) => order.has(e.run) || order.set(e.run, i))
   return [...runs.values()].map((r) => r.view).sort((a, b) => order.get(a.run)! - order.get(b.run)!)

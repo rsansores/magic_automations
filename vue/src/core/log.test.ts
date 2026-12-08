@@ -35,8 +35,8 @@ describe('a run’s log', () => {
     expect(ann!.jobs.map((j) => j.delivery)).toEqual([
       null,
       null,
-      { status: 'read', messageId: 'wamid.9', reason: null },
-      { status: 'failed', messageId: 'wamid.10', reason: '131026: the number is not on WhatsApp' },
+      { status: 'read', messageId: 'wamid.9', at: '2026-12-01T18:00:00Z', reason: null },
+      { status: 'failed', messageId: 'wamid.10', at: null, reason: '131026: the number is not on WhatsApp' },
     ])
   })
 
@@ -57,8 +57,13 @@ describe('a run’s log', () => {
     expect(said('sent', 'failed')).toBe('failed')
     expect(said('failed', 'delivered')).toBe('delivered')
     expect(said('delivered', 'failed')).toBe('delivered')
-    // A job known only by its status still says where it is in the rule.
-    expect(runOf([delivery(1, 'sent')])!.rows[0]!.jobs[0]!.step).toBe('actions[0]')
+    // A job known only by its status still says where it is in the rule,
+    // and its run, whose start is further back, is not said to be running.
+    const late = runOf([delivery(1, 'sent')])!
+    expect(late.rows[0]!.jobs[0]!.step).toBe('actions[0]')
+    expect(late.partial).toBe(true)
+    expect(runOf(log)!.partial).toBe(false)
+    expect(runOf(log.filter((e) => e.entry.kind !== 'finished'))!.partial).toBe(false)
   })
 
   it('tells the AI’s answer, what it cost, and every other outcome', () => {

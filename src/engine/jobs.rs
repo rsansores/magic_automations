@@ -1134,7 +1134,9 @@ impl Engine {
         Ok(waiting)
     }
 
-    /// Runs a dead job again, now: by hand, once its cause is fixed.
+    /// Runs a dead job again, now: by hand, once its cause is fixed. What
+    /// it sends is a new message, so how far the last one got
+    /// ([`Job::delivery`]) is forgotten.
     ///
     /// # Errors
     ///
@@ -1167,7 +1169,7 @@ impl Engine {
         };
         let row: Named = sqlx::query_as(
             "UPDATE magic_automations.jobs SET state = 'pending', run_at = $2, error = NULL, \
-                 finished_at = NULL, attempts = 0 \
+                 finished_at = NULL, attempts = 0, delivery = NULL \
              WHERE id = $1 \
              RETURNING id, rule_id, version, run, subject, step, kind",
         )

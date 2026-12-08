@@ -240,6 +240,7 @@ pub magic_automations::engine::Entry::Asked::threshold: f64
 pub magic_automations::engine::Entry::AskedBefore
 pub magic_automations::engine::Entry::AskedBefore::holds: bool
 pub magic_automations::engine::Entry::Delivery
+pub magic_automations::engine::Entry::Delivery::at: core::option::Option<std::time::SystemTime>
 pub magic_automations::engine::Entry::Delivery::job: magic_automations::engine::JobId
 pub magic_automations::engine::Entry::Delivery::message_id: alloc::string::String
 pub magic_automations::engine::Entry::Delivery::reason: core::option::Option<alloc::string::String>

@@ -1420,6 +1420,7 @@ async fn deliveries(
                 status,
                 message_id,
                 reason,
+                ..
             } => Some((job, step, status, message_id, reason)),
             _ => None,
         })
@@ -1468,11 +1469,10 @@ async fn each_message_carries_its_jobs_reference_and_its_status_never_goes_back(
 
     // Read before delivered stays read; a status told again is logged once.
     let on_whatsapp = |s| status(Some(whatsapp.id.reference()), "wamid.1", s);
-    assert!(shop
-        .engine
-        .record_delivery("acme", &on_whatsapp(DeliveryStatus::Read))
-        .await
-        .unwrap());
+    let mut read = on_whatsapp(DeliveryStatus::Read);
+    let read_at = SystemTime::from(noon()) - Duration::from_secs(30);
+    read.at = Some(read_at);
+    assert!(shop.engine.record_delivery("acme", &read).await.unwrap());
     for later in [
         DeliveryStatus::Delivered,
         DeliveryStatus::Sent,
@@ -1550,6 +1550,9 @@ async fn each_message_carries_its_jobs_reference_and_its_status_never_goes_back(
         (entry.rule, entry.version, entry.key.clone()),
         (rule.id, whatsapp.version, Some(vec![Value::Int(1)]))
     );
+    // Logged as it is told, at the moment the provider says it was read.
+    assert_eq!(entry.at, shop.clock.now());
+    assert!(matches!(entry.entry, Entry::Delivery { at: Some(at), .. } if at == read_at));
 
     // Once its job is pruned, a status of it is recorded nowhere.
     shop.clock.advance(Duration::from_secs(60));
@@ -1560,6 +1563,61 @@ async fn each_message_carries_its_jobs_reference_and_its_status_never_goes_back(
         .record_delivery("acme", &on_whatsapp(DeliveryStatus::Read))
         .await
         .unwrap());
+}
+
+#[sqlx::test]
+async fn a_job_retried_by_hand_sends_a_new_message_whose_status_starts_afresh(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Paid", paid().action(whatsapp("Thank you"))).await;
+    shop.outbox.fail("whatsapp", Some(SendError::Timeout));
+    shop.engine
+        .handle(&Event::new(
+            "acme",
+            "a",
+            "customer.paid.v1",
+            json!({"id": 1}),
+        ))
+        .await
+        .unwrap();
+    shop.work().await;
+    let dead = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap();
+    let job = dead[0].id;
+    // The provider took it after all, and could not deliver it.
+    let mut failed = status(Some(job.reference()), "wamid.1", DeliveryStatus::Failed);
+    failed.reason = Some("131026".into());
+    assert!(shop.engine.record_delivery("acme", &failed).await.unwrap());
+
+    shop.outbox.fail("whatsapp", None);
+    shop.engine.retry(job).await.unwrap();
+    assert_eq!(
+        shop.engine
+            .job("acme", job)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery,
+        None
+    );
+    shop.work().await;
+    assert_eq!(
+        shop.outbox.sent("whatsapp")[0].reference,
+        Some(job.reference())
+    );
+    let sent = status(Some(job.reference()), "wamid.2", DeliveryStatus::Sent);
+    assert!(shop.engine.record_delivery("acme", &sent).await.unwrap());
+    assert_eq!(
+        shop.engine
+            .job("acme", job)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery,
+        Some(Delivery::Sent)
+    );
 }
 
 #[sqlx::test]

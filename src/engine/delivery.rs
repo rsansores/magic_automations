@@ -141,6 +141,12 @@ impl Engine {
     /// arriving after a later one — so a provider that posts a status twice
     /// or out of order is logged once, in order.
     ///
+    /// A reference names one message: statuses of several messages given
+    /// one job's reference are taken as one message's, the furthest kept,
+    /// so a failure of one is hidden by another's delivery. An email's
+    /// bounce after its server took it (`delivered`) is not recorded
+    /// either: delivered is after failed.
+    ///
     /// An application's webhook reads its provider's statuses
     /// ([`magic_channels::DeliveryWebhook`]) and hands each to this; those
     /// whose reference [`JobId::from_reference`] does not read are of
@@ -189,6 +195,7 @@ impl Engine {
             step,
             status,
             message_id: update.message_id.clone(),
+            at: update.at,
             reason: update.reason.clone(),
         };
         log::write(&mut tx, now, place, &entry).await?;
