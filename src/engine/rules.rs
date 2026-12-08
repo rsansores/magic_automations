@@ -13,6 +13,7 @@ use crate::value::clamped;
 use chrono::{DateTime, Utc};
 use sqlx::types::Json;
 use sqlx::PgConnection;
+use std::collections::BTreeMap;
 
 /// A rule's row and its current version's definition.
 type RuleRow = (
@@ -446,7 +447,24 @@ impl Engine {
                 .flatten()
         };
         let rules = locked(&mut *conn, "r.owner = $1", owner).await?;
-        let mut renamed = Vec::new();
+        let mut versions: BTreeMap<i64, Vec<(i32, Definition)>> = BTreeMap::new();
+        let rows: Vec<(i64, i32, Json<Definition>)> = sqlx::query_as(
+            "SELECT v.rule_id, v.version, v.definition FROM magic_automations.versions v \
+             JOIN magic_automations.rules r ON r.id = v.rule_id \
+             WHERE r.owner = $1 ORDER BY v.rule_id, v.version",
+        )
+        .bind(owner)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (rule, version, Json(definition)) in rows {
+            versions
+                .entry(rule)
+                .or_default()
+                .push((version, definition));
+        }
+        // Each version renamed: its rule, its number, what it said, and
+        // what it says.
+        let mut changed = Vec::new();
         for rule in rules {
             let current = &rule.definition;
             let uses = current
@@ -479,86 +497,89 @@ impl Engine {
                     other => other?,
                 }
             }
-            let changed = self
-                .rename_versions(conn, &rule, (shared, &facts), &renaming, &own)
-                .await?;
-            if changed {
-                renamed.push(rule.id);
+            // Every version of it — but one with a fact of its own of the
+            // new name, which keeps the old one.
+            for (version, definition) in versions.remove(&rule.id.0).unwrap_or_default() {
+                if own(&definition).is_some() {
+                    continue;
+                }
+                let next = definition.rename_shared(&facts, shared, from, to);
+                if next != definition {
+                    changed.push((rule.id, version, definition, next));
+                }
             }
         }
+        for (rule, version, _, next) in &changed {
+            sqlx::query(
+                "UPDATE magic_automations.versions \
+                 SET definition = $3, renamed = renamed || jsonb_build_array($4::jsonb) \
+                 WHERE rule_id = $1 AND version = $2",
+            )
+            .bind(rule.0)
+            .bind(version)
+            .bind(Json(next))
+            .bind(Json(&renaming))
+            .execute(&mut *conn)
+            .await?;
+        }
+        self.rename_jobs(conn, &changed, (shared, &facts), (from, to))
+            .await?;
+        let mut renamed: Vec<RuleId> = changed.iter().map(|(rule, ..)| *rule).collect();
+        renamed.dedup();
         Ok(renamed)
     }
 
-    /// Renames the shared fact `renaming` says in every version of `rule`
-    /// that names it, and in each of its jobs that has not run — but in a
-    /// version that has a fact of its own `own` finds — each version
-    /// saying so. Whether anything was renamed.
-    async fn rename_versions(
+    /// Renames the shared fact `from` to `to` in each job that has not run
+    /// of the versions `changed` renamed — each as its version said before —
+    /// in what it says and in what it was filled with. Those running too:
+    /// one that fails is retried by hand as it reads now.
+    async fn rename_jobs(
         &self,
         conn: &mut PgConnection,
-        rule: &Rule,
+        changed: &[(RuleId, i32, Definition, Definition)],
         (shared, facts): (&[SharedFact], &crate::Facts),
-        renaming: &Renamed,
-        own: &impl Fn(&Definition) -> Option<usize>,
-    ) -> Result<bool, Error> {
-        let names = (renaming.from.as_str(), renaming.to.as_str());
-        let versions: Vec<(i32, Json<Definition>)> = sqlx::query_as(
-            "SELECT version, definition FROM magic_automations.versions \
-             WHERE rule_id = $1 ORDER BY version FOR UPDATE",
+        names: (&str, &str),
+    ) -> Result<(), Error> {
+        let (rules, numbers): (Vec<i64>, Vec<i32>) = changed
+            .iter()
+            .map(|(rule, version, ..)| (rule.0, *version))
+            .unzip();
+        /// A job's id, rule, version, action and what it was filled with.
+        type JobRow = (i64, i64, i32, Json<Action>, Json<Bindings>);
+        let jobs: Vec<JobRow> = sqlx::query_as(
+            "SELECT j.id, j.rule_id, j.version, j.action, j.variables \
+             FROM magic_automations.jobs j \
+             JOIN unnest($1::bigint[], $2::int[]) AS v (rule_id, version) \
+               ON j.rule_id = v.rule_id AND j.version = v.version \
+             WHERE j.state IN ('pending', 'running', 'waiting', 'dead') \
+             ORDER BY j.id",
         )
-        .bind(rule.id.0)
+        .bind(&rules)
+        .bind(&numbers)
         .fetch_all(&mut *conn)
         .await?;
-        let mut changed = false;
-        for (version, Json(definition)) in versions {
-            if own(&definition).is_some() {
+        for (id, rule, version, Json(action), Json(bindings)) in jobs {
+            let Some((_, _, definition, _)) = changed
+                .iter()
+                .find(|(r, v, ..)| r.0 == rule && *v == version)
+            else {
                 continue;
-            }
-            let next = definition.rename_shared(facts, shared, names.0, names.1);
-            if next != definition {
-                sqlx::query(
-                    "UPDATE magic_automations.versions \
-                     SET definition = $3, renamed = renamed || jsonb_build_array($4::jsonb) \
-                     WHERE rule_id = $1 AND version = $2",
-                )
-                .bind(rule.id.0)
-                .bind(version)
-                .bind(Json(&next))
-                .bind(Json(renaming))
-                .execute(&mut *conn)
-                .await?;
-                changed = true;
-            }
-            // Those running too: one that fails is retried by hand as it
-            // reads now.
-            let jobs: Vec<(i64, Json<Action>, Json<Bindings>)> = sqlx::query_as(
-                "SELECT id, action, variables FROM magic_automations.jobs \
-                 WHERE rule_id = $1 AND version = $2 \
-                   AND state IN ('pending', 'running', 'waiting', 'dead') \
-                 ORDER BY id",
+            };
+            let Some((action, bindings)) =
+                rename_job(definition, facts, shared, names, &action, &bindings)
+            else {
+                continue;
+            };
+            sqlx::query(
+                "UPDATE magic_automations.jobs SET action = $2, variables = $3 WHERE id = $1",
             )
-            .bind(rule.id.0)
-            .bind(version)
-            .fetch_all(&mut *conn)
+            .bind(id)
+            .bind(Json(&action))
+            .bind(Json(&bindings))
+            .execute(&mut *conn)
             .await?;
-            for (id, Json(action), Json(bindings)) in jobs {
-                let Some((action, bindings)) =
-                    rename_job(&definition, facts, shared, names, &action, &bindings)
-                else {
-                    continue;
-                };
-                sqlx::query(
-                    "UPDATE magic_automations.jobs SET action = $2, variables = $3 WHERE id = $1",
-                )
-                .bind(id)
-                .bind(Json(&action))
-                .bind(Json(&bindings))
-                .execute(&mut *conn)
-                .await?;
-                changed = true;
-            }
         }
-        Ok(changed)
+        Ok(())
     }
 
     /// Starts the rule: its triggers run it, a sweep from its next tick.
