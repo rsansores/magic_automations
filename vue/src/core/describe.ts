@@ -2,6 +2,7 @@
 // keeps it: the gaps it left are marked until the person fills them.
 
 import type { Definition, DraftDefinition, Missing } from './contract/types.js'
+import { refusalMessage } from './check.js'
 import type { Translate } from './i18n.js'
 import { sameDefinition } from './rule.js'
 
@@ -19,13 +20,14 @@ export function draftedRule(
 }
 
 /** What a draft lacks, said: what the AI named that the application does
- * not have by its kind and name, else the AI's question or the crate's
- * reason. */
+ * not have by its kind and name; else why, by its code as the host words a
+ * refusal (`refusal.<code>`), else the crate's reason or the AI's question. */
 export function gapMessage(t: Translate, gap: Missing): string {
   if (gap.kind === 'refused' && gap.unlisted != null) {
     return t(`describe.unlisted.${gap.unlisted.kind}`, { name: gap.unlisted.name })
   }
-  return t(`describe.${gap.kind}`, { detail: gap.detail })
+  const detail = gap.code != null ? refusalMessage(t, gap.code, gap.detail, gap.part) : gap.detail
+  return t(`describe.${gap.kind}`, { detail })
 }
 
 /** The value at `part` of a rule — `actions[1].audience`, `content.name`

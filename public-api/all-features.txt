@@ -726,6 +726,11 @@ impl core::marker::Copy for magic_automations::engine::UnlistedKind
 impl core::marker::StructuralPartialEq for magic_automations::engine::UnlistedKind
 impl serde_core::ser::Serialize for magic_automations::engine::UnlistedKind
 pub fn magic_automations::engine::UnlistedKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::UnlistedKind::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
 impl core::marker::Freeze for magic_automations::engine::UnlistedKind
 impl core::marker::Send for magic_automations::engine::UnlistedKind
 impl core::marker::Sync for magic_automations::engine::UnlistedKind
@@ -1391,6 +1396,7 @@ impl magic_automations::engine::Invalid
 pub fn magic_automations::engine::Invalid::code(&self) -> magic_automations::engine::InvalidCode
 pub fn magic_automations::engine::Invalid::part(&self) -> &str
 pub fn magic_automations::engine::Invalid::reason(&self) -> &str
+pub fn magic_automations::engine::Invalid::unlisted(&self) -> core::option::Option<&magic_automations::engine::Unlisted>
 impl core::clone::Clone for magic_automations::engine::Invalid
 pub fn magic_automations::engine::Invalid::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::engine::Invalid
@@ -2105,6 +2111,11 @@ pub fn magic_automations::engine::Unlisted::fmt(&self, &mut core::fmt::Formatter
 impl core::marker::StructuralPartialEq for magic_automations::engine::Unlisted
 impl serde_core::ser::Serialize for magic_automations::engine::Unlisted
 pub fn magic_automations::engine::Unlisted::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::Unlisted::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
 impl core::marker::Freeze for magic_automations::engine::Unlisted
 impl core::marker::Send for magic_automations::engine::Unlisted
 impl core::marker::Sync for magic_automations::engine::Unlisted

@@ -1,7 +1,6 @@
 //! A rule checked before it is saved, so that a saved rule is one that
 //! runs: its subject, trigger, conditions, guards, and every `{{…}}`.
 
-use super::describe::{Unlisted, UnlistedKind};
 use super::template::{self, is_context, Format};
 use super::{
     Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, OwnerFact, Saving,
@@ -41,19 +40,18 @@ pub(crate) const MOST_TERMS: usize = 16;
 pub(crate) const MOST_LISTED: usize = 64;
 
 /// Why a rule cannot be saved: the part of it, a code a front end words
-/// in its language, and what is wrong there, in English. Serialized for a
-/// front end as `{"part": …, "code": …, "reason": …}`, which an editor
-/// shows beside the part.
+/// in its language, what is wrong there, in English, and what it names
+/// that the application does not have, when that is what is wrong.
+/// Serialized for a front end as `{"part": …, "code": …, "reason": …}`,
+/// with `"unlisted": {"kind": …, "name": …}` when it names one, which an
+/// editor shows beside the part.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Invalid {
     part: String,
     code: InvalidCode,
     reason: String,
-    /// What it names that is not there, when it is a name: a draft says it
-    /// ([`Missing::unlisted`](super::Missing::unlisted)).
-    #[serde(skip)]
-    #[cfg_attr(test, ts(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     unlisted: Option<Unlisted>,
 }
 
@@ -247,6 +245,74 @@ impl InvalidCode {
     ];
 }
 
+/// Something a rule names that the application does not have — a fact, a
+/// subject, or what a drafted rule names of the vocabulary: what kind of
+/// thing, and the name as it was written.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct Unlisted {
+    /// What kind of thing.
+    pub kind: UnlistedKind,
+    /// Its name, as it was written: a subject, an event type, a fact's
+    /// path, an audience, an operation, a document, a template, a
+    /// template's variable, a channel.
+    pub name: String,
+}
+
+impl UnlistedKind {
+    /// Every kind.
+    #[cfg(any(test, feature = "utoipa"))]
+    pub(crate) const ALL: [UnlistedKind; 9] = [
+        UnlistedKind::Subject,
+        UnlistedKind::Event,
+        UnlistedKind::Fact,
+        UnlistedKind::Audience,
+        UnlistedKind::Operation,
+        UnlistedKind::Document,
+        UnlistedKind::Template,
+        UnlistedKind::Variable,
+        UnlistedKind::Channel,
+    ];
+}
+
+impl Unlisted {
+    pub(crate) fn new(kind: UnlistedKind, name: impl Into<String>) -> Self {
+        Unlisted {
+            kind,
+            name: name.into(),
+        }
+    }
+}
+
+/// The kinds of thing a rule may name that the application does not have:
+/// a subject or a fact, of any rule; the rest, of a drafted one, by the
+/// vocabulary ([`Vocabulary`](super::Vocabulary)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum UnlistedKind {
+    /// No subject of the catalogue.
+    Subject,
+    /// No event the vocabulary lists of the rule's subject.
+    Event,
+    /// No fact of the subject, nor a path through its relations to one.
+    Fact,
+    /// No audience the vocabulary lists.
+    Audience,
+    /// No operation — a write — the vocabulary lists on the subject.
+    Operation,
+    /// No document the vocabulary lists.
+    Document,
+    /// No template the vocabulary lists of the message's channel.
+    Template,
+    /// No variable of the template.
+    Variable,
+    /// No channel the owner has set.
+    Channel,
+}
+
 impl Invalid {
     pub(crate) fn new(
         code: InvalidCode,
@@ -267,8 +333,10 @@ impl Invalid {
         self
     }
 
-    /// What it names that is not there, if it is a name.
-    pub(crate) fn unlisted(&self) -> Option<&Unlisted> {
+    /// What it names that the application does not have, when that is
+    /// what is wrong: a fact or a subject, and of a drafted rule what the
+    /// vocabulary does not list.
+    pub fn unlisted(&self) -> Option<&Unlisted> {
         self.unlisted.as_ref()
     }
 
@@ -1043,8 +1111,7 @@ pub(crate) fn expression(part: &str, error: &ExpressionError) -> Invalid {
 fn unknown_path(error: &ExpressionError) -> Option<&str> {
     match error.cause() {
         Cause::Path(
-            PathError::Empty { path }
-            | PathError::Missing { path, .. }
+            PathError::Missing { path, .. }
             | PathError::NotARelation { path, .. }
             | PathError::NotAField { path, .. },
         ) => Some(path),
@@ -1748,6 +1815,58 @@ mod tests {
             })
             .collect();
         assert_eq!(listed, declared);
+    }
+
+    #[test]
+    fn every_unlisted_kind_is_listed_once() {
+        use ts_rs::TS;
+        let decl = UnlistedKind::decl(&ts_rs::Config::new());
+        let declared: Vec<&str> = decl.split('"').skip(1).step_by(2).collect();
+        let listed: Vec<serde_json::Value> = UnlistedKind::ALL
+            .iter()
+            .map(|k| serde_json::to_value(k).unwrap())
+            .collect();
+        assert_eq!(listed, declared);
+    }
+
+    #[test]
+    fn a_save_refused_for_what_is_not_there_names_it() {
+        let unlisted = |definition: &Definition| {
+            check(definition, &Facts::new(sample()), &[], Mode::Run, None)
+                .unwrap_err()
+                .unlisted()
+                .cloned()
+        };
+        let valid = rule().action(notify("hi"));
+        assert_eq!(
+            unlisted(&valid.clone().condition("colour == 'red'")),
+            Some(Unlisted::new(UnlistedKind::Fact, "colour"))
+        );
+        assert_eq!(
+            unlisted(&Definition::new("planets", Trigger::Manual).action(notify("hi"))),
+            Some(Unlisted::new(UnlistedKind::Subject, "planets"))
+        );
+        let refused = check(
+            &valid.clone().condition("colour == 'red'"),
+            &Facts::new(sample()),
+            &[],
+            Mode::Run,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap()["unlisted"],
+            serde_json::json!({"kind": "fact", "name": "colour"})
+        );
+        // An empty path, or one through a list, names nothing absent.
+        assert_eq!(
+            unlisted(&valid.clone().condition("customer..name == 'x'")),
+            None
+        );
+        assert_eq!(
+            unlisted(&valid.condition("customer.orders_by_customer.total > 1.0")),
+            None
+        );
     }
 
     #[test]

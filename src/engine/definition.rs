@@ -58,7 +58,8 @@ pub struct Definition {
     pub time_zone: String,
 }
 
-fn utc() -> String {
+/// The time zone of a rule that names none.
+pub(super) fn utc() -> String {
     "UTC".to_owned()
 }
 
@@ -896,6 +897,17 @@ pub enum Channel {
     WhatsApp,
     /// [`magic_channels::Chat`].
     Chat,
+}
+
+impl Channel {
+    /// Its name, as its JSON says it: `email`, `whatsapp`, `chat`.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Channel::Email => "email",
+            Channel::WhatsApp => "whatsapp",
+            Channel::Chat => "chat",
+        }
+    }
 }
 
 /// What a message says.

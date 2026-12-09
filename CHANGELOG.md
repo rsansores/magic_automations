@@ -15,13 +15,20 @@ time zone its description does not state.
   **`Vocabulary::templates(..)`** and **`Vocabulary::documents(..)`** list
   exactly those (none, empty); `template` and `document` add one to the list.
 - **`Missing::code`** (`Option<InvalidCode>`): why, as the check's code —
-  of every part refused, and of a gap the checks found (`empty`,
-  `no_action`); none of a question the AI asked. **`Missing::unlisted`**
+  of a part refused, and of a gap the checks found (`empty`,
+  `no_action`); none of a question the AI asked, nor of a draft left out
+  whole because it could not be made to check. **`Missing::unlisted`**
   (`Option<Unlisted>`): what a refused part named that the application
   does not have — **`Unlisted`** (`kind`, `name`), its **`UnlistedKind`**
   `subject`, `event`, `fact`, `audience`, `operation`, `document`,
   `template`, `variable` or `channel` — for a front end to word in its
-  language rather than read `detail`, which stays the English reason. A
+  language rather than read `detail`, which stays the English reason.
+- **`Invalid::unlisted`**: a rule refused for a fact or a subject that is
+  not there names it too, in `Engine::create`, `edit` and `check`, and in
+  its JSON (`"unlisted": {"kind": "fact", "name": "colour"}`, absent
+  otherwise); `AutomationInvalid` has it (`AutomationUnlisted`,
+  `AutomationUnlistedKind`). A malformed path (`customer..name`), or one
+  through a list, names nothing: what it names is there. A
   channel refused now says which: "the owner has not set the channel
   `whatsapp`".
 - **`Drafted::definition` is a `DraftDefinition`**: a rule's parts, whose
@@ -46,7 +53,9 @@ time zone its description does not state.
     there is said by its kind and name (**`gapMessage`**: new messages
     `describe.unlisted.subject`, `.event`, `.fact`, `.audience`,
     `.operation`, `.document`, `.template`, `.variable`, `.channel`, each
-    with `{name}`).
+    with `{name}`); any other gap with a `code` by the host's
+    `refusal.<code>`, as a save refused is, else its English detail.
+  - `Invalid` has `unlisted`.
   - A catalogue's `templates` or `documents` listed, even empty, are picked
     from a list (none to pick when empty); absent, a name is typed
     (`useRuleEditor`'s **`templatesListed`**, **`documentsListed`**).
@@ -57,6 +66,12 @@ Upgrading:
   documents" with an empty list**: an empty list used to be any name, and
   is none now. One that means any leaves the key out (`None`). A Rust
   caller reading `vocabulary.templates` or `.documents` reads an `Option`.
+- **Breaking for a host that lists templates of some channels only**: the
+  list is every template the application has, so a channel none of them is
+  of has none — before, it took any name. A template of every channel has
+  no `channel`; a host whose messages of a channel take any name leaves
+  `templates` unsaid. The Vue editor follows: a channel with none listed
+  offers an empty list, not a text field.
 - **Breaking for a caller of `Engine::describe`**: `Drafted::definition` is
   a `DraftDefinition`, not a `Definition`; `guards` and `time_zone` are
   `Option`s — `None` is "the description states none", where the

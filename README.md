@@ -1248,7 +1248,8 @@ What a front end reads is serialized as JSON: `Rule`, `Version`,
 "reason"}`: the part as a path into the rule's JSON, what is wrong there as
 an `InvalidCode` — `unknown_fact`, `too_long`, `no_action`… — that stays
 the same whatever the English `reason` says, for a front end to word in its
-language), each moment in RFC 3339 and each row's key as
+language, and `"unlisted": {"kind", "name"}` when it names a fact or a
+subject that is not there), each moment in RFC 3339 and each row's key as
 the JSON of its values; a `Definition` is read and written as it is
 stored, and `Definition::from_json` reads what an editor sends: a key no
 rule has, or anything else that does not read, is an `Invalid` at its part.

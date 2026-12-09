@@ -637,11 +637,13 @@ at: string, };
 
 /**
  * Why a rule cannot be saved: the part of it, a code a front end words
- * in its language, and what is wrong there, in English. Serialized for a
- * front end as `{"part": …, "code": …, "reason": …}`, which an editor
- * shows beside the part.
+ * in its language, what is wrong there, in English, and what it names
+ * that the application does not have, when that is what is wrong.
+ * Serialized for a front end as `{"part": …, "code": …, "reason": …}`,
+ * with `"unlisted": {"kind": …, "name": …}` when it names one, which an
+ * editor shows beside the part.
  */
-export type Invalid = { part: string, code: InvalidCode, reason: string, };
+export type Invalid = { part: string, code: InvalidCode, reason: string, unlisted?: Unlisted | null, };
 
 /**
  * What is wrong with a part of a rule, as a code that stays the same
@@ -1092,8 +1094,9 @@ kind: MissingKind,
 detail: string, 
 /**
  * Why, as the code of what the checks found there, to word in any
- * language: of every part refused, and of a part the checks found
- * empty (`empty`, `no_action`); none of a question the AI asked.
+ * language: of a part refused, and of a part the checks found empty
+ * (`empty`, `no_action`); none of a question the AI asked, nor of a
+ * draft left out whole because it could not be made to check.
  */
 code?: InvalidCode | null, 
 /**
@@ -1109,8 +1112,9 @@ unlisted?: Unlisted | null, };
 export type MissingKind = "unresolved" | "refused";
 
 /**
- * Something a draft named that the application does not have: what kind
- * of thing, and the name as the AI wrote it.
+ * Something a rule names that the application does not have — a fact, a
+ * subject, or what a drafted rule names of the vocabulary: what kind of
+ * thing, and the name as it was written.
  */
 export type Unlisted = { 
 /**
@@ -1118,14 +1122,16 @@ export type Unlisted = {
  */
 kind: UnlistedKind, 
 /**
- * Its name, as the AI wrote it: a subject, an event type, a fact's
+ * Its name, as it was written: a subject, an event type, a fact's
  * path, an audience, an operation, a document, a template, a
  * template's variable, a channel.
  */
 name: string, };
 
 /**
- * The kinds of thing a draft may name that the application does not have.
+ * The kinds of thing a rule may name that the application does not have:
+ * a subject or a fact, of any rule; the rest, of a drafted one, by the
+ * vocabulary (`Vocabulary`).
  */
 export type UnlistedKind = "subject" | "event" | "fact" | "audience" | "operation" | "document" | "template" | "variable" | "channel";
 

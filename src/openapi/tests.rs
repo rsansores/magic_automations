@@ -714,6 +714,14 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
             Vec::<String>::new()
         );
     }
+    for kind in UnlistedKind::ALL {
+        let invalid = Invalid::new(InvalidCode::NotListed, "condition", "why").naming(kind, "x");
+        let json = serde_json::to_value(&invalid).unwrap();
+        assert_eq!(
+            validator.errors("AutomationInvalid", &json),
+            Vec::<String>::new()
+        );
+    }
     for status in [RuleStatus::Live, RuleStatus::Archived] {
         let json = serde_json::to_value(status).unwrap();
         assert_eq!(
@@ -725,6 +733,7 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         "AutomationRule",
         "AutomationVersion",
         "AutomationInvalid",
+        "AutomationUnlisted",
         "AutomationWaitingApproval",
     ] {
         for property in schemas[name]["properties"].as_object().unwrap().keys() {

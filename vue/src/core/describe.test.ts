@@ -56,5 +56,16 @@ describe('a draft', () => {
     })
     const template = { ...refused!, unlisted: { kind: 'template', name: 'promo' } } as Missing
     expect(gapMessage(spanish, template)).toBe('No existe la plantilla promo.')
+    // Else by its code, as the host words a refusal, else the crate's reason.
+    const zone = {
+      part: 'time_zone',
+      kind: 'refused',
+      detail: '`+99:00` is no time zone',
+      code: 'time_zone',
+    } as Missing
+    expect(gapMessage(t, zone)).toBe('Taken out: `+99:00` is no time zone')
+    const worded = translator('es', { es: { 'refusal.time_zone': 'Zona horaria desconocida: {reason}' } })
+    expect(gapMessage(worded, zone)).toBe('Taken out: Zona horaria desconocida: `+99:00` is no time zone')
+    expect(gapMessage(worded, asked!)).toBe('To say: Who should be told?')
   })
 })

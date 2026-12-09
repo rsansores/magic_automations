@@ -71,7 +71,7 @@ mod uses;
 mod contract_tests;
 
 pub use backtest::{Backtest, Firing};
-pub use check::{Invalid, InvalidCode, LONGEST_NAME};
+pub use check::{Invalid, InvalidCode, Unlisted, UnlistedKind, LONGEST_NAME};
 pub use definition::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, OwnerFact,
     QuietHours, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay, TimeOfDayError, Trigger,
@@ -80,7 +80,7 @@ pub use definition::{
 pub use delivery::Delivery;
 pub use describe::{
     DraftDefinition, Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation,
-    Unlisted, UnlistedKind, Vocabulary,
+    Vocabulary,
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,

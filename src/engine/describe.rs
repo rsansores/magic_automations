@@ -6,10 +6,11 @@
 
 use super::check::Mode;
 use super::check::{self, DEEPEST, LONGEST_TEXT, MOST_ACTIONS, MOST_FACTS, MOST_TERMS};
-use super::definition::unreadable;
+use super::definition::{unreadable, utc};
 use super::{
     uses, Action, AiCondition, CalculatedFact, Channel, Content, Cost, Definition, DraftRequest,
-    Engine, Error, Failure, Guards, Invalid, InvalidCode, SharedFact, Trigger,
+    Engine, Error, Failure, Guards, Invalid, InvalidCode, SharedFact, Trigger, Unlisted,
+    UnlistedKind,
 };
 use crate::{Facts, Listing, Thresholds};
 use serde::{Deserialize, Serialize};
@@ -415,7 +416,7 @@ impl DraftDefinition {
             ask: self.ask,
             guards: self.guards.unwrap_or_default(),
             actions: self.actions,
-            time_zone: self.time_zone.unwrap_or_else(|| "UTC".to_owned()),
+            time_zone: self.time_zone.unwrap_or_else(utc),
         }
     }
 }
@@ -436,8 +437,9 @@ pub struct Missing {
     /// in English.
     pub detail: String,
     /// Why, as the code of what the checks found there, to word in any
-    /// language: of every part refused, and of a part the checks found
-    /// empty (`empty`, `no_action`); none of a question the AI asked.
+    /// language: of a part refused, and of a part the checks found empty
+    /// (`empty`, `no_action`); none of a question the AI asked, nor of a
+    /// draft left out whole because it could not be made to check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<InvalidCode>,
     /// What the AI named that the application does not have, when that is
@@ -458,55 +460,6 @@ pub enum MissingKind {
     /// What the AI wrote there is not something the rule can hold, and was
     /// taken out.
     Refused,
-}
-
-/// Something a draft named that the application does not have: what kind
-/// of thing, and the name as the AI wrote it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[non_exhaustive]
-pub struct Unlisted {
-    /// What kind of thing.
-    pub kind: UnlistedKind,
-    /// Its name, as the AI wrote it: a subject, an event type, a fact's
-    /// path, an audience, an operation, a document, a template, a
-    /// template's variable, a channel.
-    pub name: String,
-}
-
-impl Unlisted {
-    pub(crate) fn new(kind: UnlistedKind, name: impl Into<String>) -> Self {
-        Unlisted {
-            kind,
-            name: name.into(),
-        }
-    }
-}
-
-/// The kinds of thing a draft may name that the application does not have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum UnlistedKind {
-    /// No subject of the catalogue.
-    Subject,
-    /// No event the vocabulary lists of the rule's subject.
-    Event,
-    /// No fact of the subject, nor a path through its relations to one.
-    Fact,
-    /// No audience the vocabulary lists.
-    Audience,
-    /// No operation — a write — the vocabulary lists on the subject.
-    Operation,
-    /// No document the vocabulary lists.
-    Document,
-    /// No template the vocabulary lists of the message's channel.
-    Template,
-    /// No variable of the template.
-    Variable,
-    /// No channel the owner has set.
-    Channel,
 }
 
 impl Engine {
@@ -960,7 +913,6 @@ pub(crate) fn settle(
     // One repair at a time, the problems found again after each: what is
     // taken out leaves at most an empty part, which is a gap.
     let mut clean = false;
-    let mut last = InvalidCode::Malformed;
     for _ in 0..4 * MOST_ACTIONS {
         let (_, mut problems) = check::problems(
             &definition,
@@ -996,13 +948,18 @@ pub(crate) fn settle(
         if !covered(&missing, &at) {
             refuse(&mut missing, &at, problem);
         }
-        last = problem.code();
         definition = repaired;
     }
     if !clean {
         let subject = definition.subject.clone();
-        let why = "the draft could not be made to check, and was left out";
-        refuse(&mut missing, "actions", &Invalid::new(last, "actions", why));
+        // No code says it: what was taken out last is not why.
+        missing.push(Missing {
+            part: "actions".to_owned(),
+            kind: MissingKind::Refused,
+            detail: "the draft could not be made to check, and was left out".to_owned(),
+            code: None,
+            unlisted: None,
+        });
         missing.retain(|m| m.part == "actions");
         return (
             DraftDefinition::of(Definition::new(subject, Trigger::Manual)).unstated(),
@@ -1535,7 +1492,7 @@ fn take_out(
         "guards" => repaired.guards = Guards::default(),
         "condition" => repaired.condition = None,
         "facts" => repaired.facts.clear(),
-        "time_zone" => repaired.time_zone = "UTC".to_owned(),
+        "time_zone" => repaired.time_zone = utc(),
         _ => repaired.actions.clear(),
     }
     (top.to_owned(), repaired)
@@ -1564,7 +1521,7 @@ fn edit(rule: &mut Value, at: &[Segment], thresholds: Thresholds) -> Option<Stri
         Segment::Field(name) => {
             let object = holder(parent, name)?;
             let changed = match (name.as_str(), object.get_mut(name.as_str())?) {
-                ("time_zone", zone) => replace(zone, json!("UTC")),
+                ("time_zone", zone) => replace(zone, json!(utc())),
                 ("threshold", threshold) => replace(
                     threshold,
                     json!(0.8_f64.clamp(thresholds.least, thresholds.most)),
@@ -1744,14 +1701,11 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<Invalid> {
                         .as_ref()
                         .is_some_and(|set| !set.contains(channel))
                     {
-                        let name = serde_json::to_value(channel)
-                            .ok()
-                            .and_then(|c| c.as_str().map(str::to_owned))
-                            .unwrap_or_default();
+                        let name = channel.name();
                         refuse(
                             "channel",
                             UnlistedKind::Channel,
-                            &name,
+                            name,
                             format!("the owner has not set the channel `{name}`"),
                         );
                     }
@@ -2816,5 +2770,12 @@ mod tests {
                 .into_definition(),
             Definition::new("orders", Trigger::Manual)
         );
+    }
+
+    #[test]
+    fn a_channel_is_named_as_its_json_names_it() {
+        for channel in [Channel::Email, Channel::WhatsApp, Channel::Chat] {
+            assert_eq!(serde_json::to_value(channel).unwrap(), channel.name());
+        }
     }
 }

@@ -40,7 +40,7 @@ import {
   type FactOption,
   type InputField,
 } from '../core/catalogue.js'
-import { problemsOf, type Problem } from '../core/check.js'
+import { problemsOf, refusalMessage, type Problem } from '../core/check.js'
 import type {
   Action,
   AggregateFunction,
@@ -981,11 +981,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The server's refusal, said: the message `refusal.<code>` of the
    * host's (`reason` and `part` what it says), else the crate's reason, in
    * English. */
-  const refusal = ({ code, part, reason }: Invalid): string => {
-    const key = `refusal.${code}`
-    const message = t(key, { reason, part })
-    return message === key ? reason : message
-  }
+  const refusal = ({ code, part, reason }: Invalid): string => refusalMessage(t, code, reason, part)
   /** Every problem, said: the server's refusal first, then what the AI's
    * draft left missing. */
   const said = computed<Said[]>(() => [

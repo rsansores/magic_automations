@@ -29,6 +29,7 @@ import {
 } from './formula.js'
 import { FORMATS, formatTakes, formattedIn, holdsThen, placeholdersAt, thenOf } from './rule.js'
 import { withSharedFacts } from './shared.js'
+import type { Translate } from './i18n.js'
 
 /** The codes the package finds that say more than the crate's, each with
  * the crate's code it refines: a clause that lacks a value of its fact's
@@ -429,4 +430,13 @@ function factProblem(
     return null
   }
   return walk(fact.formula, [])
+}
+
+/** A refusal of the crate's, said: the host's message `refusal.<code>`
+ * (`reason` and `part` what the crate says), else the crate's reason, in
+ * English. */
+export function refusalMessage(t: Translate, code: InvalidCode, reason: string, part: string): string {
+  const key = `refusal.${code}`
+  const message = t(key, { reason, part })
+  return message === key ? reason : message
 }

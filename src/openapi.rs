@@ -25,7 +25,8 @@ use crate::engine::interval::LONGEST;
 use crate::engine::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, DraftDefinition, EventKey,
     Guards, Interval, Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId, RuleStatus, Saving,
-    Schedule, SharedFact, TimeOfDay, Trigger, Variable, Version, WaitingApproval,
+    Schedule, SharedFact, TimeOfDay, Trigger, Unlisted, UnlistedKind, Variable, Version,
+    WaitingApproval,
 };
 use crate::{Aggregation, Formula, Function, Thresholds, Window};
 use std::borrow::Cow;
@@ -462,6 +463,10 @@ fn draft_schemas(schemas: &mut Schemas) {
     let mut rule = Schemas::new();
     Definition::schemas(&mut rule);
     for (name, schema) in rule {
+        // The draft's own is its type's, described as a draft.
+        if name == Definition::name() {
+            continue;
+        }
         let (name, schema) = if DRAFTED.contains(&name.as_str()) {
             (draft_name(&name), drafted(schema))
         } else {
@@ -1664,6 +1669,7 @@ fn waiting_approval() -> RefOr<Schema> {
 
 component!(Invalid, "AutomationInvalid", invalid, |s: &mut Schemas| {
     add_type::<InvalidCode>(s);
+    add_type::<Unlisted>(s);
 });
 
 fn invalid() -> RefOr<Schema> {
@@ -1687,7 +1693,62 @@ fn invalid() -> RefOr<Schema> {
     .required("code")
     .property("reason", said(1, "What is wrong, in English."))
     .required("reason")
+    .property(
+        "unlisted",
+        of::<Unlisted>(
+            "What it names that the application does not have, when that is what is wrong. \
+             Absent otherwise.",
+        ),
+    )
     .into()
+}
+
+component!(
+    Unlisted,
+    "AutomationUnlisted",
+    unlisted,
+    |s: &mut Schemas| {
+        add_type::<UnlistedKind>(s);
+    }
+);
+
+fn unlisted() -> RefOr<Schema> {
+    object(
+        "Something a rule names that the application does not have: what kind of thing, and \
+         its name as it was written.",
+    )
+    .property("kind", of::<UnlistedKind>("What kind of thing."))
+    .required("kind")
+    .property(
+        "name",
+        said(
+            0,
+            "Its name, as it was written: a subject, an event type, a fact's path, an \
+             audience, an operation, a document, a template, a template's variable, a channel.",
+        ),
+    )
+    .required("name")
+    .into()
+}
+
+component!(UnlistedKind, "AutomationUnlistedKind", unlisted_kind, none);
+
+fn unlisted_kind() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(
+            UnlistedKind::ALL
+                .iter()
+                .map(|k| serde_json::to_value(k).unwrap_or_default()),
+        ))
+        .description(Some(
+            "The kind of thing a rule names that the application does not have: a `subject` \
+             or a `fact` of any rule; and of a rule the AI drafted, an `event`, an `audience`, \
+             an `operation` (a write of the application), a `document`, a `template` of the \
+             message's channel, a template's `variable` or a `channel` the application does \
+             not list.",
+        ))
+        .into()
 }
 
 component!(InvalidCode, "AutomationInvalidCode", invalid_code, none);
