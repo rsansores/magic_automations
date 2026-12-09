@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.16.0 — unreleased
+## 0.16.0 — 2026-12-09
 
 A drafted rule says what it lacks as data, names nothing an application
 listed none of, has a schema of its own, and leaves absent the limits and
