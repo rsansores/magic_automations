@@ -52,7 +52,7 @@ mod backtest;
 pub(crate) mod check;
 mod definition;
 mod delivery;
-mod describe;
+pub(crate) mod describe;
 mod hooks;
 pub(crate) mod interval;
 #[cfg(feature = "jetstream")]
@@ -79,7 +79,8 @@ pub use definition::{
 };
 pub use delivery::Delivery;
 pub use describe::{
-    Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation, Vocabulary,
+    DraftDefinition, Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation,
+    Unlisted, UnlistedKind, Vocabulary,
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,

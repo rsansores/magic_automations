@@ -1,16 +1,37 @@
 // A rule drafted from a description (`Engine::describe`), as an editor
 // keeps it: the gaps it left are marked until the person fills them.
 
-import type { Definition, Missing } from './contract/types.js'
+import type { Definition, DraftDefinition, Missing } from './contract/types.js'
+import type { Translate } from './i18n.js'
 import { sameDefinition } from './rule.js'
 
 /** The longest description the crate drafts from, in characters. */
 export const LONGEST_DESCRIPTION = 4000
 
+/** The rule a draft is, its limits and time zone `kept`'s — the rule it
+ * replaces — where the description states none. */
+export function draftedRule(
+  draft: DraftDefinition,
+  kept: Pick<Definition, 'guards' | 'time_zone'>,
+): Definition {
+  const { guards, time_zone, ...rest } = draft
+  return { ...rest, guards: guards ?? kept.guards, time_zone: time_zone ?? kept.time_zone }
+}
+
+/** What a draft lacks, said: what the AI named that the application does
+ * not have by its kind and name, else the AI's question or the crate's
+ * reason. */
+export function gapMessage(t: Translate, gap: Missing): string {
+  if (gap.kind === 'refused' && gap.unlisted != null) {
+    return t(`describe.unlisted.${gap.unlisted.kind}`, { name: gap.unlisted.name })
+  }
+  return t(`describe.${gap.kind}`, { detail: gap.detail })
+}
+
 /** The value at `part` of a rule — `actions[1].audience`, `content.name`
  * through the content's `template` or `text`, which a part does not name —
  * or undefined where there is none. */
-export function valueAt(definition: Definition, part: string): unknown {
+export function valueAt(definition: Definition | DraftDefinition, part: string): unknown {
   let at: unknown = definition
   for (const [, name, index] of part.matchAll(/([a-z_]+)|\[(\d+)\]/g)) {
     if (at == null || typeof at !== 'object') return undefined

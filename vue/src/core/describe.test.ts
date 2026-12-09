@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import drafted from './contract/fixtures/drafted.js'
 import rules from './contract/fixtures/rules.js'
-import type { Definition, Missing } from './contract/types.js'
-import { gapsLeft, valueAt } from './describe.js'
+import type { Definition, DraftDefinition, Missing } from './contract/types.js'
+import { draftedRule, gapMessage, gapsLeft, valueAt } from './describe.js'
+import { translator } from './i18n.js'
 
-const definition = drafted.definition as Definition
+const definition = draftedRule(drafted.definition as DraftDefinition, { guards: {}, time_zone: 'UTC' })
 
 describe('a draft’s gaps', () => {
   it('are read at the part they name, a message’s content through its kind', () => {
@@ -26,5 +27,34 @@ describe('a draft’s gaps', () => {
       actions: [{ ...definition.actions[0]!, audience: 'sales' } as Definition['actions'][number]],
     }
     expect(gapsLeft(missing, definition, told).map((m) => m.part)).toEqual(['actions[0].body'])
+  })
+})
+
+describe('a draft', () => {
+  it('keeps the limits and the time zone of the rule it replaces where the description states none', () => {
+    const draft = drafted.definition as DraftDefinition
+    expect(draft.guards).toBeUndefined()
+    const kept = { guards: { max_per_run: 5 }, time_zone: 'Europe/Madrid' }
+    const rule = draftedRule(draft, kept)
+    expect(rule.guards).toEqual({ max_per_run: 5 })
+    expect(rule.time_zone).toBe('America/Mexico_City')
+    expect(draftedRule({ ...draft, guards: {}, time_zone: 'UTC' }, kept)).toMatchObject({
+      guards: {},
+      time_zone: 'UTC',
+    })
+    expect(draftedRule({ ...draft, time_zone: null }, kept).time_zone).toBe('Europe/Madrid')
+  })
+
+  it('says what the AI named that is not there by its kind and name', () => {
+    const t = translator('en')
+    const [asked, refused] = drafted.missing as Missing[]
+    expect(gapMessage(t, asked!)).toBe('To say: Who should be told?')
+    expect(gapMessage(t, refused!)).toBe('Taken out: there is no fact total_margin.')
+    expect(gapMessage(t, { ...refused!, unlisted: null })).toBe(`Taken out: ${refused!.detail}`)
+    const spanish = translator('es', {
+      es: { 'describe.unlisted.template': 'No existe la plantilla {name}.' },
+    })
+    const template = { ...refused!, unlisted: { kind: 'template', name: 'promo' } } as Missing
+    expect(gapMessage(spanish, template)).toBe('No existe la plantilla promo.')
   })
 })

@@ -6,9 +6,10 @@
 
 use super::check::Mode;
 use super::check::{self, DEEPEST, LONGEST_TEXT, MOST_ACTIONS, MOST_FACTS, MOST_TERMS};
+use super::definition::unreadable;
 use super::{
     uses, Action, AiCondition, CalculatedFact, Channel, Content, Cost, Definition, DraftRequest,
-    Engine, Error, Failure, Guards, SharedFact, Trigger,
+    Engine, Error, Failure, Guards, Invalid, InvalidCode, SharedFact, Trigger,
 };
 use crate::{Facts, Listing, Thresholds};
 use serde::{Deserialize, Serialize};
@@ -41,7 +42,14 @@ const LONGEST_QUESTION: usize = 500;
 /// channels the owner has set. A described rule uses only these, so a
 /// draft names nothing the application does not have.
 ///
-/// It reads the JSON of the Vue package's `Catalogue`, `facts` aside.
+/// Documents, templates and channels are each either unsaid (`None`: any
+/// the application names) or listed (`Some`: these and no other, and an
+/// empty list none at all): a tenant with WhatsApp set and no template
+/// approved says `templates: Some(vec![])`, and a draft that names one has
+/// it taken out.
+///
+/// It reads the JSON of the Vue package's `Catalogue`, `facts` aside: a
+/// key absent is unsaid, `"templates": []` none.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -52,17 +60,20 @@ pub struct Vocabulary {
     /// The writes an [`Action::Execute`] may ask for: none listed, none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<Operation>,
-    /// The documents an [`Action::Document`] may ask for: none listed, any
-    /// the application names.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub documents: Vec<Named>,
+    /// The documents an [`Action::Document`] may ask for: `None` any the
+    /// application names, `Some` these alone — none when it is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<Named>>,
     /// Who a notice or an approval may go to: none listed, any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audiences: Vec<Named>,
-    /// The templates a message may use: none listed for a channel, any.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub templates: Vec<MessageTemplate>,
-    /// The channels a message may go by: none says all three.
+    /// The templates a message may use: `None` any the application names,
+    /// `Some` these alone — a channel none of them is of has none, and an
+    /// empty list is no template of any channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub templates: Option<Vec<MessageTemplate>>,
+    /// The channels a message may go by: `None` all three, `Some` these
+    /// alone — none when it is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<Channel>>,
     /// The calculated facts the owner shares among its rules: the AI is
@@ -91,10 +102,17 @@ impl Vocabulary {
         self
     }
 
-    /// With the document `document`.
+    /// With the document `document`, among those listed.
     #[must_use]
     pub fn document(mut self, document: Named) -> Self {
-        self.documents.push(document);
+        self.documents.get_or_insert_with(Vec::new).push(document);
+        self
+    }
+
+    /// Only `documents`: none when it is empty.
+    #[must_use]
+    pub fn documents(mut self, documents: impl IntoIterator<Item = Named>) -> Self {
+        self.documents = Some(documents.into_iter().collect());
         self
     }
 
@@ -105,14 +123,21 @@ impl Vocabulary {
         self
     }
 
-    /// With the template `template`.
+    /// With the template `template`, among those listed.
     #[must_use]
     pub fn template(mut self, template: MessageTemplate) -> Self {
-        self.templates.push(template);
+        self.templates.get_or_insert_with(Vec::new).push(template);
         self
     }
 
-    /// Only by `channels`.
+    /// Only `templates`: none when it is empty.
+    #[must_use]
+    pub fn templates(mut self, templates: impl IntoIterator<Item = MessageTemplate>) -> Self {
+        self.templates = Some(templates.into_iter().collect());
+        self
+    }
+
+    /// Only by `channels`: by none when it is empty.
     #[must_use]
     pub fn channels(mut self, channels: impl IntoIterator<Item = Channel>) -> Self {
         self.channels = Some(channels.into_iter().collect());
@@ -124,6 +149,15 @@ impl Vocabulary {
     pub fn shared(mut self, fact: SharedFact) -> Self {
         self.shared.push(fact);
         self
+    }
+
+    /// The templates a message by `channel` may use: `None` any.
+    fn templates_of(&self, channel: Channel) -> Option<Vec<&MessageTemplate>> {
+        self.templates.as_ref().map(|all| {
+            all.iter()
+                .filter(|t| t.channel.is_none_or(|c| c == channel))
+                .collect()
+        })
     }
 }
 
@@ -324,12 +358,66 @@ impl MessageTemplate {
 pub struct Drafted {
     /// The draft. Every fact, event, operation and name in it is one the
     /// catalogue and the vocabulary have; what is missing is empty.
-    pub definition: Definition,
+    pub definition: DraftDefinition,
     /// What the person still has to say, and what was taken out, in the
     /// order of the steps.
     pub missing: Vec<Missing>,
     /// What asking the AI cost.
     pub cost: Cost,
+}
+
+/// A rule as the AI drafted it: a [`Definition`] whose texts and lists may
+/// be empty where the person still has something to say (each said in
+/// [`Drafted::missing`]), and whose limits and time zone are absent when
+/// the description states none, so that the application tells "not said"
+/// from a stated UTC or a stated "no limit". With the `utoipa` feature its
+/// schema is `AutomationDraftDefinition`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DraftDefinition {
+    /// The subject the rule is about; empty when the AI named none there
+    /// is, and then the rest of the draft is empty too.
+    pub subject: String,
+    /// What sets it off; manual when what the AI wrote was refused.
+    pub trigger: Trigger,
+    /// Its own calculated facts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<CalculatedFact>,
+    /// The deterministic filter. None holds of every row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// A question to the AI, asked only of the rows the condition holds of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<AiCondition>,
+    /// How often it may act, as the description states it; none when it
+    /// states no limit — the application's own, then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guards: Option<Guards>,
+    /// What it does for each row it fires for.
+    pub actions: Vec<Action>,
+    /// Its time zone, as the description states it; none when it states
+    /// none — the application's own, then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+}
+
+impl DraftDefinition {
+    /// The rule the draft is, what it leaves absent the engine's default:
+    /// no limit, and UTC.
+    pub fn into_definition(self) -> Definition {
+        Definition {
+            subject: self.subject,
+            trigger: self.trigger,
+            facts: self.facts,
+            condition: self.condition,
+            ask: self.ask,
+            guards: self.guards.unwrap_or_default(),
+            actions: self.actions,
+            time_zone: self.time_zone.unwrap_or_else(|| "UTC".to_owned()),
+        }
+    }
 }
 
 /// Something a draft lacks, at a part of it.
@@ -344,8 +432,19 @@ pub struct Missing {
     /// Whether the description left it out, or the AI wrote what the rule
     /// cannot hold.
     pub kind: MissingKind,
-    /// The AI's question to the person, or why what it wrote was taken out.
+    /// The AI's question to the person, or why what it wrote was taken out,
+    /// in English.
     pub detail: String,
+    /// Why, as the code of what the checks found there, to word in any
+    /// language: of every part refused, and of a part the checks found
+    /// empty (`empty`, `no_action`); none of a question the AI asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<InvalidCode>,
+    /// What the AI named that the application does not have, when that is
+    /// why the part was refused: a fact, an event, a template…, and its
+    /// name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<Unlisted>,
 }
 
 /// Why a part of a draft is missing.
@@ -359,6 +458,55 @@ pub enum MissingKind {
     /// What the AI wrote there is not something the rule can hold, and was
     /// taken out.
     Refused,
+}
+
+/// Something a draft named that the application does not have: what kind
+/// of thing, and the name as the AI wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct Unlisted {
+    /// What kind of thing.
+    pub kind: UnlistedKind,
+    /// Its name, as the AI wrote it: a subject, an event type, a fact's
+    /// path, an audience, an operation, a document, a template, a
+    /// template's variable, a channel.
+    pub name: String,
+}
+
+impl Unlisted {
+    pub(crate) fn new(kind: UnlistedKind, name: impl Into<String>) -> Self {
+        Unlisted {
+            kind,
+            name: name.into(),
+        }
+    }
+}
+
+/// The kinds of thing a draft may name that the application does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum UnlistedKind {
+    /// No subject of the catalogue.
+    Subject,
+    /// No event the vocabulary lists of the rule's subject.
+    Event,
+    /// No fact of the subject, nor a path through its relations to one.
+    Fact,
+    /// No audience the vocabulary lists.
+    Audience,
+    /// No operation — a write — the vocabulary lists on the subject.
+    Operation,
+    /// No document the vocabulary lists.
+    Document,
+    /// No template the vocabulary lists of the message's channel.
+    Template,
+    /// No variable of the template.
+    Variable,
+    /// No channel the owner has set.
+    Channel,
 }
 
 impl Engine {
@@ -448,10 +596,10 @@ A rule is about one subject, a table of the application; each run is about rows 
    When the condition needs what no listed fact is — how many, how much, the average, least, greatest or latest of the rows of a list (a relation whose `many` is true) — add a calculated fact to `facts` and name it in the condition as any fact: `{{"name": "events_24h", "formula": {{"aggregate": {{"function": "count", "list": "events_by_device", "filter": "type in [\"A\", \"B\"]", "window": "24h", "time": "recorded_at"}}}}}}`. `function` is `count` (no `field`), `sum` or `avg` (a number field), `min`, `max` or `last` (any field; `last` needs `time`); `list` is a path of relations to the rows; `field`, `time` and `filter`'s facts are fields of a row of the list (and of the rows its many-to-one relations reach); `filter` is clauses as a condition's; `window` is `<n>h`, `<n>d` (days, from midnight) or `<n>sw` (the same weekday of the last n weeks) and needs `time`, a timestamp or date field. A formula may also be a field of the subject's own row, `{{"field": "credit_limit"}}` (one of its fields, no path; a number where arithmetic takes it), `{{"number": 4}}` or arithmetic of two formulas: `{{"divide": [a, b]}}`, `add`, `subtract`, `multiply`. A name is letters, digits and `_`, no word CEL reserves and not `now`, and no fact of the subject or shared fact has it. The vocabulary's `shared` facts are calculated facts the owner has already, listed among the facts of their subject: where one says what the description needs, name it rather than add a fact that computes the same. At most {MOST_FACTS} facts, each of {MOST_TERMS} aggregations, fields and numbers at most.
 3. `ask`, a yes-or-no question to an AI, asked only of the rows the condition holds of, or null. Only when the description needs judgement in words that no condition can make. `facts` lists every fact the question quotes as `{{{{path}}}}`: a fact it does not list it never sees, and quoting one is an error. `fields` names what a yes extracts, used later as `{{{{ai.<field>}}}}`. `threshold` is the least confidence that fires, from {least} to {most}.
 4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or a text), `execute` (one of the operations, its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.
-5. `guards`, its limits: `cooldown` (an interval in which it does not fire for a row again), `max_per_hour`, `max_per_run` (1 or more), `quiet_hours` (`{{"from": "21:00", "to": "08:00"}}`, when a message waits).
-6. `time_zone`, of its schedule and quiet hours: `UTC` unless the description says.
+5. `guards`, its limits: `cooldown` (an interval in which it does not fire for a row again), `max_per_hour`, `max_per_run` (1 or more), `quiet_hours` (`{{"from": "21:00", "to": "08:00"}}`, when a message waits). Leave `guards` out when the description states no limit, and write `{{}}` only when it says there is none.
+6. `time_zone`, of its schedule and quiet hours: leave it out unless the description states one.
 
-Any text of an action may put a fact of the row in it as `{{{{path}}}}`. A path names a fact of the subject (`balance`) or, through many-to-one relations, of a row it leads to (`customer.name`). `{{{{path | format}}}}` writes a fact as the application writes it: `money`, `number` or `percent` (a fraction, 0.15 is 15 %) a fact of type int or double, `date` or `datetime` one of type timestamp; never a text, nor what the AI or an action said. Use only the subjects, facts and relations listed here, with their types; only the listed events, operations, documents, audiences, templates and channels — where none of a kind is listed, events and operations are none, and the others any name. A rule has at most {MOST_ACTIONS} actions, nested {DEEPEST} deep at most, and no text longer than {LONGEST_TEXT} characters.
+Any text of an action may put a fact of the row in it as `{{{{path}}}}`. A path names a fact of the subject (`balance`) or, through many-to-one relations, of a row it leads to (`customer.name`). `{{{{path | format}}}}` writes a fact as the application writes it: `money`, `number` or `percent` (a fraction, 0.15 is 15 %) a fact of type int or double, `date` or `datetime` one of type timestamp; never a text, nor what the AI or an action said. Use only the subjects, facts and relations listed here, with their types; only the listed events, operations, documents, audiences, templates and channels. Events and operations not listed are none. Where the vocabulary has no `audiences`, `documents`, `templates` or `channels` key, any name of that kind will do (any of the three channels); where it has the key, only those it lists, and an empty list means there are none: no document when `documents` is empty, and a message's template only one whose `channel` is the message's or absent. Where what the description asks for has none — no template of the message's channel, no document — leave its name empty and say in `unresolved` that the application has none. A rule has at most {MOST_ACTIONS} actions, nested {DEEPEST} deep at most, and no text longer than {LONGEST_TEXT} characters.
 
 Where the description leaves out something a rule needs and that you cannot take from it — who to tell, which template, how many days — leave that text empty and add `{{"part": ..., "question": ...}}` to `unresolved`: the part as a path into the rule's JSON (`actions[1].audience`, `trigger.types`, `ask.question`), and one short question to the person, in the language of the description. Never invent a name that is not listed. If the description is not about a rule this application can run, answer the closest rule you can and say why in `unresolved`.
 
@@ -472,13 +620,28 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
         .map(|s| s.name.as_str())
         .collect();
     let text = json!({ "type": "string", "maxLength": LONGEST_TEXT });
-    let named = |names: Vec<&str>| {
-        if names.is_empty() {
-            text.clone()
-        } else {
-            json!({ "type": "string", "enum": names.into_iter().chain([""]).collect::<Vec<_>>() })
+    // A name of those listed, or empty; any text where none is listed.
+    let listed = |names: Option<Vec<&str>>| match names {
+        None => text.clone(),
+        Some(names) => {
+            let mut one = Vec::new();
+            for name in names.into_iter().chain([""]) {
+                if !one.contains(&name) {
+                    one.push(name);
+                }
+            }
+            json!({ "type": "string", "enum": one })
         }
     };
+    let named = |names: Vec<&str>| listed((!names.is_empty()).then_some(names));
+    let documents = vocabulary
+        .documents
+        .as_ref()
+        .map(|d| d.iter().map(|d| d.name.as_str()).collect());
+    let templates = vocabulary
+        .templates
+        .as_ref()
+        .map(|t| t.iter().map(|t| t.name.as_str()).collect());
     let interval = json!({ "type": "string", "pattern": "^[0-9]+[smhd]$" });
     let time = json!({ "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" });
     let facts = json!({ "type": "array", "items": { "type": "string" } });
@@ -545,7 +708,7 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
                             "type": "object", "additionalProperties": false,
                             "required": ["name", "variables"],
                             "properties": {
-                                "name": named(vocabulary.templates.iter().map(|t| t.name.as_str()).collect()),
+                                "name": listed(templates),
                                 "language": { "type": "string" },
                                 "variables": { "type": "array", "items": {
                                     "type": "object", "additionalProperties": false,
@@ -569,7 +732,7 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
         object(
             "document",
             json!({
-                "kind": named(vocabulary.documents.iter().map(|d| d.name.as_str()).collect()),
+                "kind": listed(documents),
                 "then": then,
             }),
             &["kind"],
@@ -721,13 +884,13 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
 /// The draft the AI's `answer` makes: read as far as it reads, every part
 /// the checks refuse taken out, and what is missing. The draft it answers
 /// has no problem but an empty part, and each of those is in `missing`.
-fn settle(
+pub(crate) fn settle(
     answer: &Map<String, Value>,
     facts: &Facts,
     executor: Option<&dyn super::ActionExecutor>,
     vocabulary: &Vocabulary,
     thresholds: Thresholds,
-) -> (Definition, Vec<Missing>) {
+) -> (DraftDefinition, Vec<Missing>) {
     let mut missing = unresolved(answer);
     let empty = Map::new();
     let written = answer
@@ -736,6 +899,22 @@ fn settle(
         .unwrap_or(&empty);
     let mut definition = read(written, &mut missing);
     strays(answer, written, &mut missing);
+    // What the description states of the limits and the time zone: what
+    // the AI wrote of them, as far as it was kept.
+    let zone = written
+        .get("time_zone")
+        .and_then(Value::as_str)
+        .filter(|z| !z.trim().is_empty())
+        .map(str::to_owned);
+    let limits = written.get("guards").and_then(Value::as_object);
+    let stated = |definition: Definition| {
+        let mut draft = DraftDefinition::of(definition);
+        draft.time_zone = zone.clone().filter(|z| draft.time_zone.as_ref() == Some(z));
+        draft.guards = draft
+            .guards
+            .filter(|g| limits.is_some_and(|l| l.is_empty() || *g != Guards::default()));
+        draft
+    };
 
     if facts
         .catalog()
@@ -748,18 +927,32 @@ fn settle(
             .filter(|m| m.part == "subject")
             .collect();
         if gaps.is_empty() {
-            let why = if definition.subject.is_empty() {
-                "the AI named no subject".to_owned()
+            let name = definition.subject.as_str();
+            let (code, why) = if name.is_empty() {
+                (InvalidCode::Empty, "the AI named no subject".to_owned())
+            } else if facts.catalog().subject(name).is_some() {
+                (
+                    InvalidCode::UnkeyedSubject,
+                    format!("`{name}` has no primary key the role can read"),
+                )
             } else {
-                format!("no subject is named `{}`", definition.subject)
+                (
+                    InvalidCode::UnknownSubject,
+                    format!("no subject is named `{name}`"),
+                )
             };
-            refuse(
-                &mut gaps,
-                "subject",
-                format!("{why}, and the rest of the draft was about it"),
-            );
+            let why = format!("{why}, and the rest of the draft was about it");
+            let refused = Invalid::new(code, "subject", why);
+            let refused = match code {
+                InvalidCode::UnknownSubject => refused.naming(UnlistedKind::Subject, name),
+                _ => refused,
+            };
+            refuse(&mut gaps, "subject", &refused);
         }
-        return (Definition::new("", Trigger::Manual), gaps);
+        return (
+            DraftDefinition::of(Definition::new("", Trigger::Manual)).unstated(),
+            gaps,
+        );
     }
 
     reuse_shared(&mut definition, facts, &vocabulary.shared, &mut missing);
@@ -767,6 +960,7 @@ fn settle(
     // One repair at a time, the problems found again after each: what is
     // taken out leaves at most an empty part, which is a gap.
     let mut clean = false;
+    let mut last = InvalidCode::Malformed;
     for _ in 0..4 * MOST_ACTIONS {
         let (_, mut problems) = check::problems(
             &definition,
@@ -786,6 +980,8 @@ fn settle(
                         part: problem.part().to_owned(),
                         kind: MissingKind::Unresolved,
                         detail: problem.reason().to_owned(),
+                        code: Some(problem.code()),
+                        unlisted: None,
                     });
                 }
             } else if repair.is_none() {
@@ -798,19 +994,20 @@ fn settle(
         };
         let (at, repaired) = take_out(&definition, &json, problem.part(), thresholds, &mut missing);
         if !covered(&missing, &at) {
-            refuse(&mut missing, &at, problem.reason().to_owned());
+            refuse(&mut missing, &at, problem);
         }
+        last = problem.code();
         definition = repaired;
     }
     if !clean {
         let subject = definition.subject.clone();
-        refuse(
-            &mut missing,
-            "actions",
-            "the draft could not be made to check, and was left out".to_owned(),
-        );
+        let why = "the draft could not be made to check, and was left out";
+        refuse(&mut missing, "actions", &Invalid::new(last, "actions", why));
         missing.retain(|m| m.part == "actions");
-        return (Definition::new(subject, Trigger::Manual), missing);
+        return (
+            DraftDefinition::of(Definition::new(subject, Trigger::Manual)).unstated(),
+            missing,
+        );
     }
 
     let json = serde_json::to_value(&definition).expect("a rule serializes");
@@ -828,7 +1025,30 @@ fn settle(
         new
     });
     missing.sort_by_key(|m| (step(&m.part), segments(&m.part)));
-    (definition, missing)
+    (stated(definition), missing)
+}
+
+impl DraftDefinition {
+    /// `definition`, its limits and time zone stated.
+    fn of(definition: Definition) -> Self {
+        DraftDefinition {
+            subject: definition.subject,
+            trigger: definition.trigger,
+            facts: definition.facts,
+            condition: definition.condition,
+            ask: definition.ask,
+            guards: Some(definition.guards),
+            actions: definition.actions,
+            time_zone: Some(definition.time_zone),
+        }
+    }
+
+    /// The same, stating no limit and no time zone.
+    fn unstated(mut self) -> Self {
+        self.guards = None;
+        self.time_zone = None;
+        self
+    }
 }
 
 /// The draft with each fact of its own that a shared fact of its subject
@@ -906,7 +1126,7 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
     let trigger = match field("trigger").map(|v| strictly(v.clone(), unread)) {
         Some(Ok(trigger)) => trigger,
         Some(Err(why)) => {
-            refuse(missing, "trigger", why);
+            refuse(missing, "trigger", &why);
             Trigger::Manual
         }
         None => Trigger::Manual,
@@ -918,7 +1138,11 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
     let mut left_out = Vec::new();
     for (i, fact) in written_facts.iter().enumerate() {
         let read = if i >= MOST_FACTS {
-            Err(format!("a rule has {MOST_FACTS} calculated facts at most"))
+            Err(Invalid::new(
+                InvalidCode::TooManyFacts,
+                "",
+                format!("a rule has {MOST_FACTS} calculated facts at most"),
+            ))
         } else {
             strictly::<CalculatedFact>(
                 fact.clone(),
@@ -928,7 +1152,7 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
         match read {
             Ok(fact) => definition.facts.push(fact),
             Err(why) => {
-                refuse(missing, &format!("facts[{i}]"), why);
+                refuse(missing, &format!("facts[{i}]"), &why);
                 left_out.push(i);
             }
         }
@@ -944,7 +1168,7 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
     if let Some(ask) = field("ask") {
         match strictly::<AiCondition>(ask.clone(), unread) {
             Ok(ask) => definition.ask = Some(ask),
-            Err(why) => refuse(missing, "ask", why),
+            Err(why) => refuse(missing, "ask", &why),
         }
     }
     if let Some(guards) = field("guards").and_then(Value::as_object) {
@@ -958,11 +1182,15 @@ fn read(written: &Map<String, Value>, missing: &mut Vec<Missing>) -> Definition 
                     read.max_per_run = read.max_per_run.or(g.max_per_run);
                     read.quiet_hours = read.quiet_hours.or(g.quiet_hours);
                 }
-                Err(why) => refuse(missing, &format!("guards.{name}"), why),
+                Err(why) => refuse(missing, &format!("guards.{name}"), &why),
             }
         }
     }
-    if let Some(zone) = field("time_zone").and_then(Value::as_str) {
+    // An empty time zone states none.
+    if let Some(zone) = field("time_zone")
+        .and_then(Value::as_str)
+        .filter(|z| !z.trim().is_empty())
+    {
         definition.time_zone = zone.to_owned();
     }
     let mut reading = Actions {
@@ -998,9 +1226,17 @@ impl Actions<'_> {
             let mut here = list.to_vec();
             here.push(Segment::Index(i));
             let why = if depth > DEEPEST {
-                Some(format!("actions nest {DEEPEST} deep at most"))
+                Some(Invalid::new(
+                    InvalidCode::TooDeep,
+                    "",
+                    format!("actions nest {DEEPEST} deep at most"),
+                ))
             } else if self.count >= MOST_ACTIONS {
-                Some(format!("a rule has {MOST_ACTIONS} actions at most"))
+                Some(Invalid::new(
+                    InvalidCode::TooMany,
+                    "",
+                    format!("a rule has {MOST_ACTIONS} actions at most"),
+                ))
             } else {
                 self.count += 1;
                 None
@@ -1012,7 +1248,7 @@ impl Actions<'_> {
             match action {
                 Ok(action) => read.push(action),
                 Err(why) => {
-                    refuse(self.missing, &render(&here), why);
+                    refuse(self.missing, &render(&here), &why);
                     // What was left out of it went with it.
                     self.left_out.retain(|(l, _)| !l.starts_with(&here));
                     self.left_out.push((list.to_vec(), i));
@@ -1022,7 +1258,7 @@ impl Actions<'_> {
         read
     }
 
-    fn one(&mut self, value: &Value, here: &[Segment], depth: usize) -> Result<Action, String> {
+    fn one(&mut self, value: &Value, here: &[Segment], depth: usize) -> Result<Action, Invalid> {
         let mut value = value.clone();
         if let Some(then) = value.get("then").and_then(Value::as_array).cloned() {
             let mut list = here.to_vec();
@@ -1037,10 +1273,13 @@ impl Actions<'_> {
     }
 }
 
-/// `json` as a `T`, or why not: `what`, then where in it and what is wrong.
-fn strictly<T: serde::de::DeserializeOwned>(json: Value, what: &str) -> Result<T, String> {
-    crate::strict::read(json)
-        .map_err(|(part, reason)| format!("{what}: {}", crate::strict::nest(&part, &reason)))
+/// `json` as a `T`, or why not: what does not read, its reason `what`,
+/// then where in it and what is wrong.
+fn strictly<T: serde::de::DeserializeOwned>(json: Value, what: &str) -> Result<T, Invalid> {
+    crate::strict::read(json).map_err(|(part, reason)| {
+        let why = format!("{what}: {}", crate::strict::nest(&part, &reason));
+        Invalid::new(unreadable(&reason), "", why)
+    })
 }
 
 /// Says what the AI wrote that no part of a draft has: a key of the rule
@@ -1054,7 +1293,11 @@ fn strays(answer: &Map<String, Value>, written: &Map<String, Value>, missing: &m
     for key in written.keys().filter(|k| !PARTS.contains(&k.as_str())) {
         if is_name(key) {
             let reason = "what the AI wrote here is no part of a rule, and was left out";
-            refuse(missing, key, reason.to_owned());
+            refuse(
+                missing,
+                key,
+                &Invalid::new(InvalidCode::UnknownKey, "", reason),
+            );
         } else {
             strays.push(key);
         }
@@ -1073,7 +1316,11 @@ fn strays(answer: &Map<String, Value>, written: &Map<String, Value>, missing: &m
             "the AI wrote {}, which a draft has not, and it was left out",
             keys.join(", ")
         );
-        refuse(missing, "", reason);
+        refuse(
+            missing,
+            "",
+            &Invalid::new(InvalidCode::UnknownKey, "", reason),
+        );
     }
 }
 
@@ -1142,11 +1389,15 @@ fn unresolved(answer: &Map<String, Value>) -> Vec<Missing> {
                             "the AI asked here, beside `{}`, which a question has not: {question}",
                             shown(key)
                         ),
+                        code: Some(InvalidCode::UnknownKey),
+                        unlisted: None,
                     },
                     None => Missing {
                         part: part.to_owned(),
                         kind: MissingKind::Unresolved,
                         detail: question,
+                        code: None,
+                        unlisted: None,
                     },
                 },
             )
@@ -1383,11 +1634,15 @@ fn covered(missing: &[Missing], part: &str) -> bool {
     missing.iter().any(|m| m.part == part)
 }
 
-fn refuse(missing: &mut Vec<Missing>, part: &str, reason: String) {
+/// Says `part` refused as `why` says: its reason, code and what it names
+/// that is not there; `why`'s own part aside.
+fn refuse(missing: &mut Vec<Missing>, part: &str, why: &Invalid) {
     missing.push(Missing {
         part: part.to_owned(),
         kind: MissingKind::Refused,
-        detail: reason,
+        detail: why.reason().to_owned(),
+        code: Some(why.code()),
+        unlisted: why.unlisted().cloned(),
     });
 }
 
@@ -1405,12 +1660,15 @@ fn step(part: &str) -> u8 {
 }
 
 /// What `definition` names that `vocabulary` does not have: an event, an
-/// operation, a channel, and of the documents, audiences and templates it
-/// lists, one it does not.
-fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<super::Invalid> {
+/// operation, a channel, and of the documents and templates it lists (none,
+/// when the list is empty) and the audiences it lists, one it does not.
+fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<Invalid> {
     let mut found = Vec::new();
     let subject = definition.subject.as_str();
     let fits = |of: &Option<String>| of.as_deref().is_none_or(|s| s == subject);
+    let not_listed = |part: String, kind: UnlistedKind, name: &str, why: String| {
+        Invalid::new(InvalidCode::NotListed, part, why).naming(kind, name)
+    };
     if let Trigger::Event { types, .. } = &definition.trigger {
         for (i, ty) in types.iter().enumerate() {
             if !vocabulary
@@ -1418,34 +1676,40 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<super::Inval
                 .iter()
                 .any(|e| e.ty == *ty && fits(&e.subject))
             {
-                found.push(super::Invalid::new(
-                    super::InvalidCode::NotListed,
+                found.push(not_listed(
                     format!("trigger.types[{i}]"),
+                    UnlistedKind::Event,
+                    ty,
                     format!("`{ty}` is no event of `{subject}` the application lists"),
                 ));
             }
         }
     }
-    let listed =
-        |names: &[Named], name: &str| names.is_empty() || names.iter().any(|n| n.name == name);
+    let audience = |name: &str| {
+        vocabulary.audiences.is_empty() || vocabulary.audiences.iter().any(|n| n.name == name)
+    };
+    let document = |name: &str| {
+        vocabulary
+            .documents
+            .as_ref()
+            .is_none_or(|listed| listed.iter().any(|n| n.name == name))
+    };
     let mut walk = vec![("actions".to_owned(), definition.actions.as_slice())];
     while let Some((part, actions)) = walk.pop() {
         for (i, action) in actions.iter().enumerate() {
             let here = format!("{part}[{i}]");
-            let mut refuse = |at: &str, why: String| {
-                found.push(super::Invalid::new(
-                    super::InvalidCode::NotListed,
-                    format!("{here}.{at}"),
-                    why,
-                ));
+            let mut refuse = |at: &str, kind: UnlistedKind, name: &str, why: String| {
+                found.push(not_listed(format!("{here}.{at}"), kind, name, why));
             };
             match action {
-                Action::Notify { audience, .. } | Action::Approval { audience, .. }
-                    if !audience.is_empty() && !listed(&vocabulary.audiences, audience) =>
+                Action::Notify { audience: name, .. } | Action::Approval { audience: name, .. }
+                    if !name.is_empty() && !audience(name) =>
                 {
                     refuse(
                         "audience",
-                        format!("`{audience}` is no audience the application lists"),
+                        UnlistedKind::Audience,
+                        name,
+                        format!("`{name}` is no audience the application lists"),
                     );
                 }
                 Action::Execute { operation, .. }
@@ -1457,18 +1721,20 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<super::Inval
                 {
                     refuse(
                         "operation",
+                        UnlistedKind::Operation,
+                        operation,
                         format!(
                             "`{operation}` is no operation on `{subject}` the application lists"
                         ),
                     );
                 }
-                Action::Document { kind, .. }
-                    if !kind.is_empty() && !listed(&vocabulary.documents, kind) =>
-                {
-                    refuse(
-                        "kind",
-                        format!("`{kind}` is no document the application lists"),
-                    );
+                Action::Document { kind, .. } if !kind.is_empty() && !document(kind) => {
+                    let why = if vocabulary.documents.as_ref().is_some_and(Vec::is_empty) {
+                        format!("`{kind}` is no document: the application lists none")
+                    } else {
+                        format!("`{kind}` is no document the application lists")
+                    };
+                    refuse("kind", UnlistedKind::Document, kind, why);
                 }
                 Action::Send {
                     channel, content, ..
@@ -1478,35 +1744,53 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<super::Inval
                         .as_ref()
                         .is_some_and(|set| !set.contains(channel))
                     {
-                        refuse("channel", "the owner has not set this channel".to_owned());
+                        let name = serde_json::to_value(channel)
+                            .ok()
+                            .and_then(|c| c.as_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        refuse(
+                            "channel",
+                            UnlistedKind::Channel,
+                            &name,
+                            format!("the owner has not set the channel `{name}`"),
+                        );
                     }
                     if let Content::Template {
                         name, variables, ..
                     } = content
                     {
-                        let of_channel: Vec<&MessageTemplate> = vocabulary
-                            .templates
-                            .iter()
-                            .filter(|t| t.channel.is_none_or(|c| c == *channel))
-                            .collect();
-                        match of_channel.iter().find(|t| t.name == *name) {
-                            Some(template) => {
+                        let of_channel = vocabulary.templates_of(*channel);
+                        let template = of_channel
+                            .as_ref()
+                            .map(|listed| listed.iter().find(|t| t.name == *name));
+                        match template {
+                            Some(Some(template)) => {
                                 for (j, v) in variables.iter().enumerate() {
                                     if !template.variables.contains(&v.name) {
                                         refuse(
                                             &format!("content.variables[{j}]"),
+                                            UnlistedKind::Variable,
+                                            &v.name,
                                             format!("`{name}` has no variable `{}`", v.name),
                                         );
                                     }
                                 }
                             }
-                            None if !name.is_empty() && !of_channel.is_empty() => {
-                                refuse(
-                                    "content.name",
-                                    format!("`{name}` is no template of this channel the application lists"),
-                                );
+                            Some(None) if !name.is_empty() => {
+                                let why = if of_channel.is_some_and(|l| l.is_empty()) {
+                                    format!(
+                                        "`{name}` is no template: the application lists none of \
+                                         this channel"
+                                    )
+                                } else {
+                                    format!(
+                                        "`{name}` is no template of this channel the application \
+                                         lists"
+                                    )
+                                };
+                                refuse("content.name", UnlistedKind::Template, name, why);
                             }
-                            None => {}
+                            _ => {}
                         }
                     }
                 }
@@ -1543,7 +1827,7 @@ mod tests {
             ))
     }
 
-    fn settled(answer: Value) -> (Definition, Vec<Missing>) {
+    fn settled(answer: Value) -> (DraftDefinition, Vec<Missing>) {
         settle(
             answer.as_object().expect("an object"),
             &Facts::new(sample()),
@@ -1551,6 +1835,10 @@ mod tests {
             &vocabulary(),
             Thresholds::ANY,
         )
+    }
+
+    fn ruled(draft: &DraftDefinition) -> Definition {
+        draft.clone().into_definition()
     }
 
     fn parts(missing: &[Missing]) -> Vec<(&str, MissingKind)> {
@@ -1580,11 +1868,17 @@ mod tests {
         );
         assert_eq!(missing[0].detail, "Who is told?");
         assert_eq!(
-            check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None)
-                .1
-                .iter()
-                .map(|p| p.part())
-                .collect::<Vec<_>>(),
+            check::problems(
+                &ruled(&definition),
+                &Facts::new(sample()),
+                &[],
+                Mode::Run,
+                None
+            )
+            .1
+            .iter()
+            .map(|p| p.part())
+            .collect::<Vec<_>>(),
             ["actions[0].audience"]
         );
     }
@@ -1639,7 +1933,7 @@ mod tests {
         assert_eq!(definition.ask.as_ref().unwrap().facts, ["customer.name"]);
         assert_eq!(
             definition.guards,
-            Guards::default().cooldown(super::super::Interval::days(1))
+            Some(Guards::default().cooldown(super::super::Interval::days(1)))
         );
         let Action::Notify {
             audience,
@@ -1662,7 +1956,14 @@ mod tests {
             panic!()
         };
         assert_eq!((question.as_str(), then.len()), ("", 1));
-        let left = check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None).1;
+        let left = check::problems(
+            &ruled(&definition),
+            &Facts::new(sample()),
+            &[],
+            Mode::Run,
+            None,
+        )
+        .1;
         assert!(left.iter().all(|p| p.reason() == "it is empty"), "{left:?}");
     }
 
@@ -1676,10 +1977,16 @@ mod tests {
             },
             "unresolved": [{"part": "actions[0].title", "question": "What?"}],
         }));
-        assert_eq!(definition, Definition::new("", Trigger::Manual));
+        assert_eq!(
+            definition,
+            DraftDefinition::of(Definition::new("", Trigger::Manual)).unstated()
+        );
         assert_eq!(parts(&missing), [("subject", MissingKind::Refused)]);
         let (definition, missing) = settled(json!({"unresolved": []}));
-        assert_eq!(definition, Definition::new("", Trigger::Manual));
+        assert_eq!(
+            definition,
+            DraftDefinition::of(Definition::new("", Trigger::Manual)).unstated()
+        );
         assert_eq!(parts(&missing), [("subject", MissingKind::Refused)]);
     }
 
@@ -1834,11 +2141,15 @@ mod tests {
                 ("facts", MissingKind::Refused),
             ]
         );
-        assert!(
-            check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None)
-                .1
-                .is_empty()
-        );
+        assert!(check::problems(
+            &ruled(&definition),
+            &Facts::new(sample()),
+            &[],
+            Mode::Run,
+            None
+        )
+        .1
+        .is_empty());
     }
 
     struct Drafter(Mutex<Option<DraftRequest>>);
@@ -1956,7 +2267,7 @@ mod tests {
             ]
         );
         assert_eq!(missing[2].detail, "Who?");
-        only_gaps_left(&definition, &missing, &vocabulary);
+        only_gaps_left(&ruled(&definition), &missing, &vocabulary);
     }
 
     #[test]
@@ -1987,7 +2298,7 @@ mod tests {
             ]
         );
         assert_eq!(missing[1].detail, "Who?");
-        only_gaps_left(&definition, &missing, &vocabulary());
+        only_gaps_left(&ruled(&definition), &missing, &vocabulary());
     }
 
     #[test]
@@ -2051,7 +2362,7 @@ mod tests {
         assert!(definition.facts.is_empty() && definition.ask.is_none());
         assert_eq!(
             definition.guards,
-            Guards::default().cooldown(super::super::Interval::days(1))
+            Some(Guards::default().cooldown(super::super::Interval::days(1)))
         );
         assert_eq!(
             parts(&missing),
@@ -2122,11 +2433,15 @@ mod tests {
             "definition": {"subject": "orders", "trigger": {"on": "manual"}, "actions": many},
             "unresolved": [],
         }));
-        assert!(
-            check::problems(&definition, &Facts::new(sample()), &[], Mode::Run, None)
-                .1
-                .is_empty()
-        );
+        assert!(check::problems(
+            &ruled(&definition),
+            &Facts::new(sample()),
+            &[],
+            Mode::Run,
+            None
+        )
+        .1
+        .is_empty());
         assert_eq!(definition.actions.len(), MOST_ACTIONS - DEEPEST + 1);
         assert_eq!(
             parts(&missing),
@@ -2158,7 +2473,7 @@ mod tests {
             definition.trigger,
             Trigger::Event { .. } | Trigger::Manual
         ));
-        only_gaps_left(&definition, &missing, &vocabulary());
+        only_gaps_left(&ruled(&definition), &missing, &vocabulary());
     }
 
     #[test]
@@ -2226,12 +2541,280 @@ mod tests {
             [("facts[0].name", MissingKind::Unresolved)]
         );
         assert!(check::check(
-            &definition,
+            &ruled(&definition),
             &Facts::new(sample()),
             &[shared],
             Mode::Save(None, Thresholds::ANY),
             None
         )
         .is_ok());
+    }
+
+    #[test]
+    fn an_empty_list_of_templates_or_documents_is_none() {
+        let answer = |template: &str, document: &str| {
+            json!({"definition": {
+                "subject": "orders", "trigger": {"on": "manual"},
+                "actions": [
+                    {"do": "send", "channel": "whatsapp", "to": "{{id}}", "content": {
+                        "template": {"name": template, "variables": []},
+                    }},
+                    {"do": "document", "kind": document},
+                ],
+            }, "unresolved": []})
+        };
+        let settle_with = |vocabulary: &Vocabulary, answer: Value| {
+            settle(
+                answer.as_object().unwrap(),
+                &Facts::new(sample()),
+                None,
+                vocabulary,
+                Thresholds::ANY,
+            )
+        };
+        // Unsaid: any name.
+        let any = Vocabulary::default();
+        assert!(settle_with(&any, answer("made_up", "invoice")).1.is_empty());
+        // Listed, and none.
+        let none = Vocabulary::default().templates([]).documents([]);
+        let (definition, missing) = settle_with(&none, answer("made_up", "invoice"));
+        assert_eq!(
+            parts(&missing),
+            [
+                ("actions[0].content.name", MissingKind::Refused),
+                ("actions[1].kind", MissingKind::Refused),
+            ]
+        );
+        let unlisted: Vec<_> = missing
+            .iter()
+            .map(|m| m.unlisted.clone().unwrap())
+            .collect();
+        assert_eq!(
+            unlisted,
+            [
+                Unlisted::new(UnlistedKind::Template, "made_up"),
+                Unlisted::new(UnlistedKind::Document, "invoice"),
+            ]
+        );
+        assert!(missing
+            .iter()
+            .all(|m| m.code == Some(InvalidCode::NotListed)));
+        assert!(missing[0].detail.contains("lists none of this channel"));
+        let Action::Send {
+            content: Content::Template { name, .. },
+            ..
+        } = &definition.actions[0]
+        else {
+            panic!("{:?}", definition.actions[0])
+        };
+        assert!(name.is_empty());
+        // A template of another channel is none of this one.
+        let email = Vocabulary::default().template(MessageTemplate::new(
+            "made_up",
+            Some(Channel::Email),
+            Vec::<String>::new(),
+        ));
+        assert_eq!(
+            parts(&settle_with(&email, answer("made_up", "invoice")).1),
+            [("actions[0].content.name", MissingKind::Refused)]
+        );
+
+        // The AI is told so, and its schema names none.
+        let listing = Facts::new(sample()).listing();
+        let told = instruction(&listing, &none);
+        assert!(told.contains("\"templates\":[]") && told.contains("\"documents\":[]"));
+        assert!(told.contains("an empty list means there are none"));
+        let schema = schema(&listing, &none);
+        let action = |kind: &str| {
+            schema["$defs"]["action"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["properties"]["do"]["const"] == kind)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            action("document")["properties"]["kind"]["enum"],
+            json!([""])
+        );
+        assert_eq!(
+            action("send")["properties"]["content"]["anyOf"][0]["properties"]["template"]
+                ["properties"]["name"]["enum"],
+            json!([""])
+        );
+        let any = super::schema(&listing, &Vocabulary::default());
+        assert_eq!(
+            any["$defs"]["action"]["anyOf"][2]["properties"]["kind"]["type"],
+            "string"
+        );
+        assert!(any["$defs"]["action"]["anyOf"][2]["properties"]["kind"]
+            .get("enum")
+            .is_none());
+    }
+
+    #[test]
+    fn a_refusal_says_its_code_and_what_it_named() {
+        let (_, missing) = settled(json!({
+            "definition": {
+                "subject": "orders",
+                "trigger": {"on": "event", "types": ["order.shipped.v1"]},
+                "condition": "colour == 'red'",
+                "actions": [
+                    {"do": "notify", "audience": "everyone", "title": "{{planet.name}}", "body": "-"},
+                    {"do": "execute", "operation": "drop_tables", "input": {}},
+                    {"do": "send", "channel": "whatsapp", "to": "{{id}}", "content": {
+                        "template": {"name": "order_note", "variables": [{"name": "9", "value": "x"}]},
+                    }},
+                    {"do": "launch"},
+                ],
+                "guards": {"max_per_day": 3},
+            },
+            "unresolved": [{"part": "actions[0].body", "question": "What?"}],
+        }));
+        let said: Vec<_> = missing
+            .iter()
+            .map(|m| {
+                (
+                    m.part.as_str(),
+                    m.code,
+                    m.unlisted.as_ref().map(|u| (u.kind, u.name.as_str())),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "trigger.types",
+                    Some(InvalidCode::NotListed),
+                    Some((UnlistedKind::Event, "order.shipped.v1"))
+                ),
+                (
+                    "condition",
+                    Some(InvalidCode::UnknownFact),
+                    Some((UnlistedKind::Fact, "colour"))
+                ),
+                ("actions", Some(InvalidCode::UnknownVariant), None),
+                (
+                    "actions[0].audience",
+                    Some(InvalidCode::NotListed),
+                    Some((UnlistedKind::Audience, "everyone"))
+                ),
+                ("actions[0].body", None, None),
+                (
+                    "actions[0].title",
+                    Some(InvalidCode::Placeholder),
+                    Some((UnlistedKind::Fact, "planet.name"))
+                ),
+                (
+                    "actions[1].operation",
+                    Some(InvalidCode::NotListed),
+                    Some((UnlistedKind::Operation, "drop_tables"))
+                ),
+                (
+                    "actions[2].content.variables",
+                    Some(InvalidCode::NotListed),
+                    Some((UnlistedKind::Variable, "9"))
+                ),
+                ("guards.max_per_day", Some(InvalidCode::UnknownKey), None),
+            ]
+        );
+
+        let (_, missing) = settled(json!({"definition": {
+            "subject": "planets", "trigger": {"on": "manual"}, "actions": [],
+        }, "unresolved": []}));
+        assert_eq!(
+            (missing[0].code, missing[0].unlisted.clone()),
+            (
+                Some(InvalidCode::UnknownSubject),
+                Some(Unlisted::new(UnlistedKind::Subject, "planets"))
+            )
+        );
+        let (_, missing) = settled(json!({"unresolved": []}));
+        assert_eq!(
+            (missing[0].code, missing[0].unlisted.clone()),
+            (Some(InvalidCode::Empty), None)
+        );
+
+        let vocabulary = vocabulary().channels([Channel::Email]);
+        let answer = json!({"definition": {
+            "subject": "orders", "trigger": {"on": "manual"},
+            "actions": [{"do": "send", "channel": "whatsapp", "to": "{{id}}",
+                         "content": {"text": {"text": "hi"}}}],
+        }, "unresolved": []});
+        let (_, missing) = settle(
+            answer.as_object().unwrap(),
+            &Facts::new(sample()),
+            None,
+            &vocabulary,
+            Thresholds::ANY,
+        );
+        assert_eq!(
+            missing[0].unlisted,
+            Some(Unlisted::new(UnlistedKind::Channel, "whatsapp"))
+        );
+    }
+
+    #[test]
+    fn limits_and_a_time_zone_are_absent_unless_stated() {
+        let draft = |extra: Value| {
+            let mut rule = json!({
+                "subject": "orders", "trigger": {"on": "manual"},
+                "actions": [{"do": "notify", "audience": "sales", "title": "{{id}}", "body": "-"}],
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                rule[key] = value.clone();
+            }
+            settled(json!({"definition": rule, "unresolved": []}))
+        };
+        let (definition, missing) = draft(json!({}));
+        assert_eq!((definition.guards, definition.time_zone), (None, None));
+        assert!(missing.is_empty());
+        let (definition, _) = draft(json!({"time_zone": "", "guards": null}));
+        assert_eq!((definition.guards, definition.time_zone), (None, None));
+
+        // Stated: UTC and no limit are told apart from nothing said.
+        let (definition, _) = draft(json!({"time_zone": "UTC", "guards": {}}));
+        assert_eq!(
+            (definition.guards, definition.time_zone.as_deref()),
+            (Some(Guards::default()), Some("UTC"))
+        );
+        let (definition, _) = draft(json!({
+            "time_zone": "America/Mexico_City",
+            "guards": {"max_per_run": 5},
+        }));
+        assert_eq!(
+            (definition.guards, definition.time_zone.as_deref()),
+            (
+                Some(Guards::default().max_per_run(5)),
+                Some("America/Mexico_City")
+            )
+        );
+
+        // Stated and refused: said, and absent.
+        let (definition, missing) = draft(json!({
+            "time_zone": "+99:00",
+            "guards": {"max_per_run": 0},
+        }));
+        assert_eq!((definition.guards, definition.time_zone), (None, None));
+        assert_eq!(
+            parts(&missing),
+            [
+                ("time_zone", MissingKind::Refused),
+                ("guards.max_per_run", MissingKind::Refused),
+            ]
+        );
+        assert_eq!(missing[0].code, Some(InvalidCode::TimeZone));
+
+        let told = instruction(&Facts::new(sample()).listing(), &vocabulary());
+        assert!(told.contains("Leave `guards` out when the description states no limit"));
+        assert!(told.contains("leave it out unless the description states one"));
+        assert_eq!(
+            DraftDefinition::of(Definition::new("orders", Trigger::Manual))
+                .unstated()
+                .into_definition(),
+            Definition::new("orders", Trigger::Manual)
+        );
     }
 }

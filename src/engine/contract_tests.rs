@@ -952,9 +952,22 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
     typo = catalogue.clone();
     typo["audience"] = serde_json::json!([]);
     assert!(serde_json::from_value::<Vocabulary>(typo).is_err());
-    assert_eq!(read.templates[0].language.as_deref(), Some("es_MX"));
+    assert_eq!(
+        read.templates.as_ref().unwrap()[0].language.as_deref(),
+        Some("es_MX")
+    );
     assert_eq!(read.events, vocabulary.events);
     assert_eq!(read.shared, vocabulary.shared);
+    // A list absent is unsaid, any name; one empty is none.
+    let mut none = catalogue.clone();
+    none["templates"] = serde_json::json!([]);
+    none.as_object_mut().unwrap().remove("documents");
+    let none: Vocabulary = serde_json::from_value(none).unwrap();
+    assert_eq!((none.templates, none.documents), (Some(Vec::new()), None));
+    assert_eq!(
+        serde_json::to_value(Vocabulary::default().templates([]).documents([])).unwrap(),
+        serde_json::json!({"templates": [], "documents": []})
+    );
     let json = serde_json::to_string_pretty(&vocabulary).unwrap();
     matches_contract(
         "fixtures/vocabulary.ts",
@@ -988,6 +1001,17 @@ fn drafted() -> Drafted {
         title: "Order {{id}} looks odd".into(),
         body: String::new(),
     });
+    // The description states its time zone, and no limit.
+    let definition = DraftDefinition {
+        subject: definition.subject,
+        trigger: definition.trigger,
+        facts: definition.facts,
+        condition: definition.condition,
+        ask: definition.ask,
+        guards: None,
+        actions: definition.actions,
+        time_zone: Some("America/Mexico_City".into()),
+    };
     Drafted {
         definition,
         missing: vec![
@@ -995,11 +1019,15 @@ fn drafted() -> Drafted {
                 part: "actions[0].audience".into(),
                 kind: MissingKind::Unresolved,
                 detail: "Who should be told?".into(),
+                code: None,
+                unlisted: None,
             },
             Missing {
                 part: "actions[0].body".into(),
                 kind: MissingKind::Refused,
-                detail: "`total_margin`: no fact `total_margin` on `orders`".into(),
+                detail: "`total_margin`: `orders` has no field or relation `total_margin`".into(),
+                code: Some(InvalidCode::Placeholder),
+                unlisted: Some(Unlisted::new(UnlistedKind::Fact, "total_margin")),
             },
         ],
         cost: Cost::new(3120, 410, 0.0153),
@@ -1544,8 +1572,11 @@ fn the_packages_types_are_generated_from_these() {
         (RunOutcome::docs(), RunOutcome::decl(&cfg)),
         (Cost::docs(), Cost::decl(&cfg)),
         (Drafted::docs(), Drafted::decl(&cfg)),
+        (DraftDefinition::docs(), DraftDefinition::decl(&cfg)),
         (Missing::docs(), Missing::decl(&cfg)),
         (MissingKind::docs(), MissingKind::decl(&cfg)),
+        (Unlisted::docs(), Unlisted::decl(&cfg)),
+        (UnlistedKind::docs(), UnlistedKind::decl(&cfg)),
         (Backtest::docs(), Backtest::decl(&cfg)),
         (Firing::docs(), Firing::decl(&cfg)),
         (Listing::docs(), Listing::decl(&cfg)),

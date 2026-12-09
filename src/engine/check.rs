@@ -1,6 +1,7 @@
 //! A rule checked before it is saved, so that a saved rule is one that
 //! runs: its subject, trigger, conditions, guards, and every `{{…}}`.
 
+use super::describe::{Unlisted, UnlistedKind};
 use super::template::{self, is_context, Format};
 use super::{
     Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, OwnerFact, Saving,
@@ -9,7 +10,9 @@ use super::{
 use crate::catalog::is_name;
 use crate::facts::Target;
 use crate::Thresholds;
-use crate::{Cause, DefinitionError, ExpressionError, Facts, FieldType, Formula, ValueType};
+use crate::{
+    Cause, DefinitionError, ExpressionError, Facts, FieldType, Formula, PathError, ValueType,
+};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -47,6 +50,11 @@ pub struct Invalid {
     part: String,
     code: InvalidCode,
     reason: String,
+    /// What it names that is not there, when it is a name: a draft says it
+    /// ([`Missing::unlisted`](super::Missing::unlisted)).
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    unlisted: Option<Unlisted>,
 }
 
 /// What is wrong with a part of a rule, as a code that stays the same
@@ -249,7 +257,19 @@ impl Invalid {
             part: part.into(),
             code,
             reason: reason.into(),
+            unlisted: None,
         }
+    }
+
+    /// The same, naming `name`, a `kind` that is not there.
+    pub(crate) fn naming(mut self, kind: UnlistedKind, name: impl Into<String>) -> Self {
+        self.unlisted = Some(Unlisted::new(kind, name));
+        self
+    }
+
+    /// What it names that is not there, if it is a name.
+    pub(crate) fn unlisted(&self) -> Option<&Unlisted> {
+        self.unlisted.as_ref()
     }
 
     /// Where, as a path into the rule's JSON: `condition`,
@@ -733,11 +753,10 @@ fn examine<'a>(
             return (
                 Reads::default(),
                 Cow::Borrowed(facts),
-                vec![Invalid::new(
-                    InvalidCode::UnknownSubject,
-                    "subject",
-                    unknown,
-                )],
+                vec![
+                    Invalid::new(InvalidCode::UnknownSubject, "subject", unknown)
+                        .naming(UnlistedKind::Subject, &definition.subject),
+                ],
             );
         }
     };
@@ -1013,7 +1032,24 @@ pub(crate) fn expression(part: &str, error: &ExpressionError) -> Invalid {
         Cause::Path(_) => InvalidCode::UnknownFact,
         _ => InvalidCode::Condition,
     };
-    Invalid::new(code, part, error.to_string())
+    let invalid = Invalid::new(code, part, error.to_string());
+    match unknown_path(error) {
+        Some(path) => invalid.naming(UnlistedKind::Fact, path),
+        None => invalid,
+    }
+}
+
+/// The path `error` says names no fact, if that is what it says.
+fn unknown_path(error: &ExpressionError) -> Option<&str> {
+    match error.cause() {
+        Cause::Path(
+            PathError::Empty { path }
+            | PathError::Missing { path, .. }
+            | PathError::NotARelation { path, .. }
+            | PathError::NotAField { path, .. },
+        ) => Some(path),
+        _ => None,
+    }
 }
 
 /// A calculated or keyed fact at `part` refused as `error` says.
@@ -1074,7 +1110,13 @@ impl Checker<'_> {
             .query(&self.definition.subject)
             .map_err(|e| Invalid::new(InvalidCode::UnknownSubject, part, e.to_string()))?
             .select(path)
-            .map_err(|e| Invalid::new(code, part, format!("`{path}`: {e}")))?;
+            .map_err(|e| {
+                let invalid = Invalid::new(code, part, format!("`{path}`: {e}"));
+                match unknown_path(&e) {
+                    Some(_) => invalid.naming(UnlistedKind::Fact, path),
+                    None => invalid,
+                }
+            })?;
         self.reads.add(path);
         Ok(())
     }

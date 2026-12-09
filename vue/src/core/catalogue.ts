@@ -83,8 +83,11 @@ export interface Catalogue {
   facts: Listing
   events?: EventType[]
   operations?: Operation[]
+  /** The documents: none listed (absent) any name, an empty list none. */
   documents?: Named[]
   audiences?: Named[]
+  /** The templates: none listed (absent) any name, typed; listed, a
+   * message's only those of its channel, and an empty list none. */
   templates?: Template[]
   /** The channels the owner has set: an editor offers no other. None offers
    * all three. */

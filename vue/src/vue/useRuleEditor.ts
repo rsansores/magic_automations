@@ -61,7 +61,7 @@ import type {
   TimeWindow,
   Trigger,
 } from '../core/contract/types.js'
-import { gapsLeft } from '../core/describe.js'
+import { draftedRule, gapMessage, gapsLeft } from '../core/describe.js'
 import {
   arithmetic,
   columnsOf,
@@ -282,10 +282,12 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** The draft starts over: from what is saved, or from `definition`. */
   const reset = (definition?: Definition) => start(definition ?? saved.value)
   /** The draft starts over from one the AI made (`Engine::describe`), each
-   * part it left missing marked until it is filled. */
+   * part it left missing marked until it is filled: its limits and time
+   * zone the draft's own where the description states none. */
   const fill = (made: Drafted) => {
-    start(made.definition)
-    drafted.value = { definition: clone(made.definition), missing: made.missing }
+    const definition = draftedRule(made.definition, work.value)
+    start(definition)
+    drafted.value = { definition: clone(definition), missing: made.missing }
   }
   /** What the AI's draft left missing that the draft still lacks. */
   const gaps = computed<Missing[]>(() =>
@@ -784,6 +786,11 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const templates = (channel: string) => templatesOf(catalogue.value, channel)
   const channels = computed(() => channelsOf(catalogue.value))
   const documents = computed(() => catalogue.value.documents ?? [])
+  /** Whether the catalogue lists the templates (an empty list: none), so
+   * that a template is picked from them, not typed. */
+  const templatesListed = computed(() => catalogue.value.templates != null)
+  /** Whether the catalogue lists the documents (an empty list: none). */
+  const documentsListed = computed(() => catalogue.value.documents != null)
   const audiences = computed(() => catalogue.value.audiences ?? [])
 
   /** A message's content of `kind`, empty. */
@@ -983,7 +990,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
    * draft left missing. */
   const said = computed<Said[]>(() => [
     ...(invalid.value ? [{ part: editedPart(invalid.value.part), message: refusal(invalid.value) }] : []),
-    ...gaps.value.map((g) => ({ part: g.part, message: t(`describe.${g.kind}`, { detail: g.detail }) })),
+    ...gaps.value.map((g) => ({ part: g.part, message: gapMessage(t, g) })),
     ...problems.value.map((p) => ({ part: p.part, message: t(`problem.${p.code}`, p.params) })),
   ])
   /** What is wrong with `part` exactly, said. */
@@ -1107,8 +1114,10 @@ export function useRuleEditor(options: RuleEditorOptions) {
     operations,
     inputOf,
     templates,
+    templatesListed,
     channels,
     documents,
+    documentsListed,
     audiences,
     setContentKind,
     setContent,

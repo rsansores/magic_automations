@@ -143,10 +143,15 @@ proposal — does.
 A rule can start from words. `DescribeBox` sends what the person wrote to
 the host's `describe`, which calls `Engine::describe` with the host's own
 vocabulary and answers the `Drafted`; the package makes no request of its
-own. `editor.fill(drafted)` puts the draft in the editor, and each part the
-AI left missing (`editor.gaps`) is shown beside it — the AI's question, or
-why what it wrote was taken out — until the person changes that part.
-Nothing is saved: the draft is sent as any other.
+own. `editor.fill(drafted)` puts the draft in the editor — its limits and
+time zone those the editor had where the description states none
+(`draftedRule`) — and each part the AI left missing (`editor.gaps`) is
+shown beside it — the AI's question, what it named that the application
+does not have (`describe.unlisted.<kind>`, with its `name`), or why what it
+wrote was taken out (`gapMessage`) — until the person changes that part.
+Nothing is saved: the draft is sent as any other. A catalogue that lists
+`templates` or `documents` offers those alone, and an empty list none; one
+that lists none of a kind lets the person type any name.
 
 A rule's own calculated facts are built in "Only if": a count, a sum, an
 average, the least, the greatest or the latest of the rows of a related
