@@ -58,7 +58,8 @@ pub struct Definition {
     pub time_zone: String,
 }
 
-fn utc() -> String {
+/// The time zone of a rule that names none.
+pub(super) fn utc() -> String {
     "UTC".to_owned()
 }
 
@@ -100,7 +101,7 @@ impl Definition {
     /// [`Invalid`], naming the part as a check names it — the key itself
     /// when there is no such key, the key missing when one is — and why.
     pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
-        crate::strict::read(json).map_err(unreadable)
+        crate::strict::read(json).map_err(invalid)
     }
 
     /// The rule, with one more calculated fact of its own.
@@ -149,11 +150,16 @@ impl Definition {
 /// What does not read at `part`, and why, as an [`Invalid`]: its code
 /// read from what the reader said, which `each_code_of_what_does_not_read`
 /// holds to every one.
-fn unreadable((part, reason): (String, String)) -> Invalid {
+fn invalid((part, reason): (String, String)) -> Invalid {
+    Invalid::new(unreadable(&reason), part, reason)
+}
+
+/// The code of what does not read, as the reader says why.
+pub(super) fn unreadable(reason: &str) -> InvalidCode {
     // The text a reason quotes is the caller's: only what is said after it
     // tells one reason from another.
     let after = |tail: &str| reason.starts_with('`') && reason.ends_with(tail);
-    let code = if reason.starts_with("unknown field") {
+    if reason.starts_with("unknown field") {
         InvalidCode::UnknownKey
     } else if reason.starts_with("missing field") {
         InvalidCode::MissingKey
@@ -171,8 +177,7 @@ fn unreadable((part, reason): (String, String)) -> Invalid {
         InvalidCode::TwoVariants
     } else {
         InvalidCode::Malformed
-    };
-    Invalid::new(code, part, reason)
+    }
 }
 
 /// A calculated fact of a rule: a name on the rule's subject, the value of
@@ -409,7 +414,7 @@ impl Saving {
     ///
     /// [`Invalid`], naming the part and why.
     pub fn from_json(json: serde_json::Value) -> Result<Self, Invalid> {
-        crate::strict::read(json).map_err(unreadable)
+        crate::strict::read(json).map_err(invalid)
     }
 }
 
@@ -892,6 +897,17 @@ pub enum Channel {
     WhatsApp,
     /// [`magic_channels::Chat`].
     Chat,
+}
+
+impl Channel {
+    /// Its name, as its JSON says it: `email`, `whatsapp`, `chat`.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Channel::Email => "email",
+            Channel::WhatsApp => "whatsapp",
+            Channel::Chat => "chat",
+        }
+    }
 }
 
 /// What a message says.

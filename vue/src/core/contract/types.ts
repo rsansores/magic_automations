@@ -637,11 +637,13 @@ at: string, };
 
 /**
  * Why a rule cannot be saved: the part of it, a code a front end words
- * in its language, and what is wrong there, in English. Serialized for a
- * front end as `{"part": …, "code": …, "reason": …}`, which an editor
- * shows beside the part.
+ * in its language, what is wrong there, in English, and what it names
+ * that the application does not have, when that is what is wrong.
+ * Serialized for a front end as `{"part": …, "code": …, "reason": …}`,
+ * with `"unlisted": {"kind": …, "name": …}` when it names one, which an
+ * editor shows beside the part.
  */
-export type Invalid = { part: string, code: InvalidCode, reason: string, };
+export type Invalid = { part: string, code: InvalidCode, reason: string, unlisted?: Unlisted | null, };
 
 /**
  * What is wrong with a part of a rule, as a code that stays the same
@@ -1014,7 +1016,7 @@ export type Drafted = {
  * The draft. Every fact, event, operation and name in it is one the
  * catalogue and the vocabulary have; what is missing is empty.
  */
-definition: Definition, 
+definition: DraftDefinition, 
 /**
  * What the person still has to say, and what was taken out, in the
  * order of the steps.
@@ -1024,6 +1026,51 @@ missing: Array<Missing>,
  * What asking the AI cost.
  */
 cost: Cost, };
+
+/**
+ * A rule as the AI drafted it: a `Definition` whose texts and lists may
+ * be empty where the person still has something to say (each said in
+ * `Drafted::missing`), and whose limits and time zone are absent when
+ * the description states none, so that the application tells "not said"
+ * from a stated UTC or a stated "no limit". With the `utoipa` feature its
+ * schema is `AutomationDraftDefinition`.
+ */
+export type DraftDefinition = { 
+/**
+ * The subject the rule is about; empty when the AI named none there
+ * is, and then the rest of the draft is empty too.
+ */
+subject: string, 
+/**
+ * What sets it off; manual when what the AI wrote was refused.
+ */
+trigger: Trigger, 
+/**
+ * Its own calculated facts.
+ */
+facts?: Array<CalculatedFact>, 
+/**
+ * The deterministic filter. None holds of every row.
+ */
+condition?: string | null, 
+/**
+ * A question to the AI, asked only of the rows the condition holds of.
+ */
+ask?: AiCondition | null, 
+/**
+ * How often it may act, as the description states it; none when it
+ * states no limit — the application's own, then.
+ */
+guards?: Guards | null, 
+/**
+ * What it does for each row it fires for.
+ */
+actions: Array<Action>, 
+/**
+ * Its time zone, as the description states it; none when it states
+ * none — the application's own, then.
+ */
+time_zone?: string | null, };
 
 /**
  * Something a draft lacks, at a part of it.
@@ -1041,14 +1088,52 @@ part: string,
  */
 kind: MissingKind, 
 /**
- * The AI's question to the person, or why what it wrote was taken out.
+ * The AI's question to the person, or why what it wrote was taken out,
+ * in English.
  */
-detail: string, };
+detail: string, 
+/**
+ * Why, as the code of what the checks found there, to word in any
+ * language: of a part refused, and of a part the checks found empty
+ * (`empty`, `no_action`); none of a question the AI asked, nor of a
+ * draft left out whole because it could not be made to check.
+ */
+code?: InvalidCode | null, 
+/**
+ * What the AI named that the application does not have, when that is
+ * why the part was refused: a fact, an event, a template…, and its
+ * name.
+ */
+unlisted?: Unlisted | null, };
 
 /**
  * Why a part of a draft is missing.
  */
 export type MissingKind = "unresolved" | "refused";
+
+/**
+ * Something a rule names that the application does not have — a fact, a
+ * subject, or what a drafted rule names of the vocabulary: what kind of
+ * thing, and the name as it was written.
+ */
+export type Unlisted = { 
+/**
+ * What kind of thing.
+ */
+kind: UnlistedKind, 
+/**
+ * Its name, as it was written: a subject, an event type, a fact's
+ * path, an audience, an operation, a document, a template, a
+ * template's variable, a channel.
+ */
+name: string, };
+
+/**
+ * The kinds of thing a rule may name that the application does not have:
+ * a subject or a fact, of any rule; the rest, of a drafted one, by the
+ * vocabulary (`Vocabulary`).
+ */
+export type UnlistedKind = "subject" | "event" | "fact" | "audience" | "operation" | "document" | "template" | "variable" | "channel";
 
 /**
  * What a rule would have done over a period. Serialized for a front end,

@@ -169,6 +169,15 @@ const en: MessageTable = {
   'describe.cost': 'AI: {amount}',
   'describe.unresolved': 'To say: {detail}',
   'describe.refused': 'Taken out: {detail}',
+  'describe.unlisted.subject': 'Taken out: there is no subject {name}.',
+  'describe.unlisted.event': 'Taken out: there is no event {name} of this subject.',
+  'describe.unlisted.fact': 'Taken out: there is no fact {name}.',
+  'describe.unlisted.audience': 'Taken out: there is no audience {name}.',
+  'describe.unlisted.operation': 'Taken out: there is no operation {name} on this subject.',
+  'describe.unlisted.document': 'Taken out: there is no document {name}.',
+  'describe.unlisted.template': 'Taken out: there is no template {name} of this channel.',
+  'describe.unlisted.variable': 'Taken out: the template has no variable {name}.',
+  'describe.unlisted.channel': 'Taken out: the channel {name} is not set.',
 
   // Ask the AI.
   'ask.add': 'Ask the AI',

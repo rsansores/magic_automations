@@ -143,10 +143,15 @@ proposal — does.
 A rule can start from words. `DescribeBox` sends what the person wrote to
 the host's `describe`, which calls `Engine::describe` with the host's own
 vocabulary and answers the `Drafted`; the package makes no request of its
-own. `editor.fill(drafted)` puts the draft in the editor, and each part the
-AI left missing (`editor.gaps`) is shown beside it — the AI's question, or
-why what it wrote was taken out — until the person changes that part.
-Nothing is saved: the draft is sent as any other.
+own. `editor.fill(drafted)` puts the draft in the editor — its limits and
+time zone those the editor had where the description states none
+(`draftedRule`) — and each part the AI left missing (`editor.gaps`) is
+shown beside it — the AI's question, what it named that the application
+does not have (`describe.unlisted.<kind>`, with its `name`), or why what it
+wrote was taken out (`gapMessage`) — until the person changes that part.
+Nothing is saved: the draft is sent as any other. A catalogue that lists
+`templates` or `documents` offers those alone, and an empty list none; one
+that lists none of a kind lets the person type any name.
 
 A rule's own calculated facts are built in "Only if": a count, a sum, an
 average, the least, the greatest or the latest of the rows of a related
@@ -317,8 +322,10 @@ still running.
 The server's refusal of a save (`invalid`) is said by its code: a host
 that gives `refusal.<code>` — `refusal.time_zone`, `refusal.condition`,
 one for each `InvalidCode` it wants in its language — has it said so, with
-`{reason}` and `{part}`; any other is said by the crate's reason, in
-English. What the editor finds before it sends is a `Problem` whose `code`
+`{reason}` and `{part}`, and `{name}` and `{kind}` when it names a fact or a
+subject that is not there (`refusal.unknown_fact`: "No existe el dato
+{name}"); any other is said by the crate's reason, in English. A gap of an
+AI's draft with a code is said the same way. What the editor finds before it sends is a `Problem` whose `code`
 is the crate's (`InvalidCode`), or one that says more of it (`REFINED`:
 `clause_value`, a `condition` whose clause lacks a value), and is said by
 `problem.<code>`.

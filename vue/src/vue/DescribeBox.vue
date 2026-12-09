@@ -11,7 +11,7 @@
 //   </RuleEditor>
 import { computed } from 'vue'
 import type { Drafted } from '../core/contract/types.js'
-import { LONGEST_DESCRIPTION } from '../core/describe.js'
+import { gapMessage, LONGEST_DESCRIPTION } from '../core/describe.js'
 import { amount } from '../core/format.js'
 import { stepOf } from '../core/rule.js'
 import { useDescribe } from './useDescribe.js'
@@ -75,7 +75,7 @@ defineExpose({ box })
       <ul v-if="e.gaps.value.length > 0" class="ma-gaps">
         <li v-for="(gap, i) in e.gaps.value" :key="i" :data-part="gap.part" :data-kind="gap.kind">
           <span class="ma-label">{{ e.t(`step.${stepOf(gap.part)}`) }}</span>
-          {{ e.t(`describe.${gap.kind}`, { detail: gap.detail }) }}
+          {{ gapMessage(e.t, gap) }}
         </li>
       </ul>
     </div>

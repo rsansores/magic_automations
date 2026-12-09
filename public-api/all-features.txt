@@ -705,6 +705,39 @@ impl core::marker::Unpin for magic_automations::engine::Trigger
 impl core::marker::UnsafeUnpin for magic_automations::engine::Trigger
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Trigger
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Trigger
+#[non_exhaustive] pub enum magic_automations::engine::UnlistedKind
+pub magic_automations::engine::UnlistedKind::Audience
+pub magic_automations::engine::UnlistedKind::Channel
+pub magic_automations::engine::UnlistedKind::Document
+pub magic_automations::engine::UnlistedKind::Event
+pub magic_automations::engine::UnlistedKind::Fact
+pub magic_automations::engine::UnlistedKind::Operation
+pub magic_automations::engine::UnlistedKind::Subject
+pub magic_automations::engine::UnlistedKind::Template
+pub magic_automations::engine::UnlistedKind::Variable
+impl core::clone::Clone for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::UnlistedKind
+impl core::cmp::PartialEq for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::engine::UnlistedKind
+impl core::marker::StructuralPartialEq for magic_automations::engine::UnlistedKind
+impl serde_core::ser::Serialize for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::UnlistedKind
+pub fn magic_automations::engine::UnlistedKind::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::UnlistedKind::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
+impl core::marker::Freeze for magic_automations::engine::UnlistedKind
+impl core::marker::Send for magic_automations::engine::UnlistedKind
+impl core::marker::Sync for magic_automations::engine::UnlistedKind
+impl core::marker::Unpin for magic_automations::engine::UnlistedKind
+impl core::marker::UnsafeUnpin for magic_automations::engine::UnlistedKind
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::UnlistedKind
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::UnlistedKind
 #[non_exhaustive] pub struct magic_automations::engine::AiCondition
 pub magic_automations::engine::AiCondition::facts: alloc::vec::Vec<alloc::string::String>
 pub magic_automations::engine::AiCondition::fields: alloc::vec::Vec<alloc::string::String>
@@ -959,6 +992,40 @@ impl core::marker::Unpin for magic_automations::engine::DocumentRequest
 impl core::marker::UnsafeUnpin for magic_automations::engine::DocumentRequest
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::DocumentRequest
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::DocumentRequest
+#[non_exhaustive] pub struct magic_automations::engine::DraftDefinition
+pub magic_automations::engine::DraftDefinition::actions: alloc::vec::Vec<magic_automations::engine::Action>
+pub magic_automations::engine::DraftDefinition::ask: core::option::Option<magic_automations::engine::AiCondition>
+pub magic_automations::engine::DraftDefinition::condition: core::option::Option<alloc::string::String>
+pub magic_automations::engine::DraftDefinition::facts: alloc::vec::Vec<magic_automations::engine::CalculatedFact>
+pub magic_automations::engine::DraftDefinition::guards: core::option::Option<magic_automations::engine::Guards>
+pub magic_automations::engine::DraftDefinition::subject: alloc::string::String
+pub magic_automations::engine::DraftDefinition::time_zone: core::option::Option<alloc::string::String>
+pub magic_automations::engine::DraftDefinition::trigger: magic_automations::engine::Trigger
+impl magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::into_definition(self) -> magic_automations::engine::Definition
+impl core::clone::Clone for magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::DraftDefinition
+impl serde_core::ser::Serialize for magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::DraftDefinition::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::DraftDefinition
+pub fn magic_automations::engine::DraftDefinition::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::DraftDefinition
+impl core::marker::Send for magic_automations::engine::DraftDefinition
+impl core::marker::Sync for magic_automations::engine::DraftDefinition
+impl core::marker::Unpin for magic_automations::engine::DraftDefinition
+impl core::marker::UnsafeUnpin for magic_automations::engine::DraftDefinition
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::DraftDefinition
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::DraftDefinition
 #[non_exhaustive] pub struct magic_automations::engine::DraftReply
 pub magic_automations::engine::DraftReply::answer: serde_json::value::Value
 pub magic_automations::engine::DraftReply::cost: magic_automations::engine::Cost
@@ -999,7 +1066,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Draf
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::DraftRequest
 #[non_exhaustive] pub struct magic_automations::engine::Drafted
 pub magic_automations::engine::Drafted::cost: magic_automations::engine::Cost
-pub magic_automations::engine::Drafted::definition: magic_automations::engine::Definition
+pub magic_automations::engine::Drafted::definition: magic_automations::engine::DraftDefinition
 pub magic_automations::engine::Drafted::missing: alloc::vec::Vec<magic_automations::engine::Missing>
 impl core::clone::Clone for magic_automations::engine::Drafted
 pub fn magic_automations::engine::Drafted::clone(&self) -> Self
@@ -1329,6 +1396,7 @@ impl magic_automations::engine::Invalid
 pub fn magic_automations::engine::Invalid::code(&self) -> magic_automations::engine::InvalidCode
 pub fn magic_automations::engine::Invalid::part(&self) -> &str
 pub fn magic_automations::engine::Invalid::reason(&self) -> &str
+pub fn magic_automations::engine::Invalid::unlisted(&self) -> core::option::Option<&magic_automations::engine::Unlisted>
 impl core::clone::Clone for magic_automations::engine::Invalid
 pub fn magic_automations::engine::Invalid::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::engine::Invalid
@@ -1514,9 +1582,11 @@ impl core::marker::UnsafeUnpin for magic_automations::engine::MessageTemplate
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::MessageTemplate
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::MessageTemplate
 #[non_exhaustive] pub struct magic_automations::engine::Missing
+pub magic_automations::engine::Missing::code: core::option::Option<magic_automations::engine::InvalidCode>
 pub magic_automations::engine::Missing::detail: alloc::string::String
 pub magic_automations::engine::Missing::kind: magic_automations::engine::MissingKind
 pub magic_automations::engine::Missing::part: alloc::string::String
+pub magic_automations::engine::Missing::unlisted: core::option::Option<magic_automations::engine::Unlisted>
 impl core::clone::Clone for magic_automations::engine::Missing
 pub fn magic_automations::engine::Missing::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::engine::Missing
@@ -2028,6 +2098,31 @@ impl core::marker::Unpin for magic_automations::engine::TimeOfDayError
 impl core::marker::UnsafeUnpin for magic_automations::engine::TimeOfDayError
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::TimeOfDayError
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::TimeOfDayError
+#[non_exhaustive] pub struct magic_automations::engine::Unlisted
+pub magic_automations::engine::Unlisted::kind: magic_automations::engine::UnlistedKind
+pub magic_automations::engine::Unlisted::name: alloc::string::String
+impl core::clone::Clone for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Unlisted
+impl core::cmp::PartialEq for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Unlisted
+impl serde_core::ser::Serialize for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::Unlisted
+pub fn magic_automations::engine::Unlisted::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::Unlisted::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
+impl core::marker::Freeze for magic_automations::engine::Unlisted
+impl core::marker::Send for magic_automations::engine::Unlisted
+impl core::marker::Sync for magic_automations::engine::Unlisted
+impl core::marker::Unpin for magic_automations::engine::Unlisted
+impl core::marker::UnsafeUnpin for magic_automations::engine::Unlisted
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Unlisted
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Unlisted
 pub struct magic_automations::engine::Variable
 pub magic_automations::engine::Variable::name: alloc::string::String
 pub magic_automations::engine::Variable::value: alloc::string::String
@@ -2088,19 +2183,21 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Version
 #[non_exhaustive] pub struct magic_automations::engine::Vocabulary
 pub magic_automations::engine::Vocabulary::audiences: alloc::vec::Vec<magic_automations::engine::Named>
 pub magic_automations::engine::Vocabulary::channels: core::option::Option<alloc::vec::Vec<magic_automations::engine::Channel>>
-pub magic_automations::engine::Vocabulary::documents: alloc::vec::Vec<magic_automations::engine::Named>
+pub magic_automations::engine::Vocabulary::documents: core::option::Option<alloc::vec::Vec<magic_automations::engine::Named>>
 pub magic_automations::engine::Vocabulary::events: alloc::vec::Vec<magic_automations::engine::EventType>
 pub magic_automations::engine::Vocabulary::operations: alloc::vec::Vec<magic_automations::engine::Operation>
 pub magic_automations::engine::Vocabulary::shared: alloc::vec::Vec<magic_automations::engine::SharedFact>
-pub magic_automations::engine::Vocabulary::templates: alloc::vec::Vec<magic_automations::engine::MessageTemplate>
+pub magic_automations::engine::Vocabulary::templates: core::option::Option<alloc::vec::Vec<magic_automations::engine::MessageTemplate>>
 impl magic_automations::engine::Vocabulary
 pub fn magic_automations::engine::Vocabulary::audience(self, magic_automations::engine::Named) -> Self
 pub fn magic_automations::engine::Vocabulary::channels(self, impl core::iter::traits::collect::IntoIterator<Item = magic_automations::engine::Channel>) -> Self
 pub fn magic_automations::engine::Vocabulary::document(self, magic_automations::engine::Named) -> Self
+pub fn magic_automations::engine::Vocabulary::documents(self, impl core::iter::traits::collect::IntoIterator<Item = magic_automations::engine::Named>) -> Self
 pub fn magic_automations::engine::Vocabulary::event(self, magic_automations::engine::EventType) -> Self
 pub fn magic_automations::engine::Vocabulary::operation(self, magic_automations::engine::Operation) -> Self
 pub fn magic_automations::engine::Vocabulary::shared(self, magic_automations::engine::SharedFact) -> Self
 pub fn magic_automations::engine::Vocabulary::template(self, magic_automations::engine::MessageTemplate) -> Self
+pub fn magic_automations::engine::Vocabulary::templates(self, impl core::iter::traits::collect::IntoIterator<Item = magic_automations::engine::MessageTemplate>) -> Self
 impl core::clone::Clone for magic_automations::engine::Vocabulary
 pub fn magic_automations::engine::Vocabulary::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::Vocabulary

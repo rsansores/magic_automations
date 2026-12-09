@@ -81,6 +81,33 @@ describe('the rule editor', () => {
     expect(html).toMatch(/<textarea[^>]*>/)
   })
 
+  it('picks a template from those listed, none when the list is empty, and types one when none is listed', async () => {
+    const field = (html: string) => {
+      const at = html.indexOf('>Template<')
+      return html.slice(at, html.indexOf('</label>', at))
+    }
+    const listed = field(await render(RuleEditor, { definition: rules[1]!.definition, catalogue }))
+    expect(listed).toContain('<select')
+    expect(listed).toContain('>order_note<')
+    const none = field(
+      await render(RuleEditor, {
+        definition: rules[1]!.definition,
+        catalogue: { ...catalogue, templates: [] },
+      }),
+    )
+    expect(none).toContain('<select')
+    expect(none).not.toContain('>order_note<')
+    expect(none).not.toContain('type="text"')
+    const unsaid = field(
+      await render(RuleEditor, {
+        definition: rules[1]!.definition,
+        catalogue: { ...catalogue, templates: undefined },
+      }),
+    )
+    expect(unsaid).not.toContain('<select')
+    expect(unsaid).toContain('type="text"')
+  })
+
   it('fills its pickers from the catalogue', async () => {
     const html = await render(RuleEditor, { definition: rules[1]!.definition, catalogue })
     expect(text(html)).toContain(' An order placed ')

@@ -20,7 +20,6 @@ export default {
       "fields": [],
       "threshold": 0.8
     },
-    "guards": {},
     "actions": [
       {
         "do": "notify",
@@ -29,7 +28,7 @@ export default {
         "body": ""
       }
     ],
-    "time_zone": "UTC"
+    "time_zone": "America/Mexico_City"
   },
   "missing": [
     {
@@ -40,7 +39,12 @@ export default {
     {
       "part": "actions[0].body",
       "kind": "refused",
-      "detail": "`total_margin`: no fact `total_margin` on `orders`"
+      "detail": "`total_margin`: `orders` has no field or relation `total_margin`",
+      "code": "placeholder",
+      "unlisted": {
+        "kind": "fact",
+        "name": "total_margin"
+      }
     }
   ],
   "cost": {

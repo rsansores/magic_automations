@@ -1,5 +1,93 @@
 # Changelog
 
+## 0.16.0 — unreleased
+
+A drafted rule says what it lacks as data, names nothing an application
+listed none of, has a schema of its own, and leaves absent the limits and
+time zone its description does not state.
+
+- **`Vocabulary::templates` and `Vocabulary::documents` are
+  `Option<Vec<_>>`**, as `channels` is: `None` any name, `Some` those alone,
+  and an empty list none — a message's template only one of its channel's.
+  A draft naming a template of a channel with none, or a document when
+  there are none, has it refused (`not_listed`) and the name emptied; the
+  AI is told so, and its schema offers only an empty name. New
+  **`Vocabulary::templates(..)`** and **`Vocabulary::documents(..)`** list
+  exactly those (none, empty); `template` and `document` add one to the list.
+- **`Missing::code`** (`Option<InvalidCode>`): why, as the check's code —
+  of a part refused, and of a gap the checks found (`empty`,
+  `no_action`); none of a question the AI asked, nor of a draft left out
+  whole because it could not be made to check. **`Missing::unlisted`**
+  (`Option<Unlisted>`): what a refused part named that the application
+  does not have — **`Unlisted`** (`kind`, `name`), its **`UnlistedKind`**
+  `subject`, `event`, `fact`, `audience`, `operation`, `document`,
+  `template`, `variable` or `channel` — for a front end to word in its
+  language rather than read `detail`, which stays the English reason.
+- **`Invalid::unlisted`**: a rule refused for a fact or a subject that is
+  not there names it too, in `Engine::create`, `edit` and `check`, and in
+  its JSON (`"unlisted": {"kind": "fact", "name": "colour"}`, absent
+  otherwise); `AutomationInvalid` has it (`AutomationUnlisted`,
+  `AutomationUnlistedKind`). An empty subject or a malformed path
+  (`customer..name`) names nothing, as it is no name; a path through a
+  list names nothing either, as what it names is there. A
+  channel refused now says which: "the owner has not set the channel
+  `whatsapp`".
+- **`Drafted::definition` is a `DraftDefinition`**: a rule's parts, whose
+  texts and lists may be empty, with **`guards: Option<Guards>`** and
+  **`time_zone: Option<String>`** absent when the description states none
+  — told apart from a stated UTC or a stated "no limit" (`Some(Guards::default())`).
+  The AI is told to leave them out unless the description states them.
+  **`DraftDefinition::into_definition`** fills the engine's defaults (no
+  limit, UTC).
+- **`openapi`** (`utoipa`): `DraftDefinition` is **`AutomationDraftDefinition`**,
+  its schemas the rule's but that a draft's own (`AutomationDraftAction`,
+  `AutomationDraftNotifyAction`, `AutomationDraftContent`…) take an empty
+  text or list, and its `guards` and `time_zone` optional with no default.
+  `AiThresholds` bounds `AutomationDraftAiCondition.threshold` too;
+  `OperationInputs` leaves the draft's execute action as it is, its input
+  `AutomationDraftOperationInput`, any JSON within the bounds.
+- **`magic_automations_vue`**:
+  - `Drafted.definition` is a **`DraftDefinition`**, and `Missing` has
+    `code` and `unlisted` (**`Unlisted`**, **`UnlistedKind`**).
+  - `fill` keeps the editor's limits and time zone where the draft states
+    none (**`draftedRule`**), and a refused gap that names what is not
+    there is said by its kind and name (**`gapMessage`**: new messages
+    `describe.unlisted.subject`, `.event`, `.fact`, `.audience`,
+    `.operation`, `.document`, `.template`, `.variable`, `.channel`, each
+    with `{name}`); any other gap with a `code` by the host's
+    `refusal.<code>`, as a save refused is, else its English detail.
+  - `Invalid` has `unlisted`, and a host's `refusal.<code>` is given its
+    `{name}` and `{kind}` beside `{reason}` and `{part}`, of a save refused
+    and of a gap alike (`refusal.unknown_fact`: "No existe el dato
+    {name}").
+  - A catalogue's `templates` or `documents` listed, even empty, are picked
+    from a list (none to pick when empty); absent, a name is typed
+    (`useRuleEditor`'s **`templatesListed`**, **`documentsListed`**).
+
+Upgrading:
+
+- **Breaking for a host whose vocabulary says "no templates" or "no
+  documents" with an empty list**: an empty list used to be any name, and
+  is none now. One that means any leaves the key out (`None`). A Rust
+  caller reading `vocabulary.templates` or `.documents` reads an `Option`.
+- **Breaking for a host that lists templates of some channels only**: the
+  list is every template the application has, so a channel none of them is
+  of has none — before, it took any name. A template of every channel has
+  no `channel`; a host whose messages of a channel take any name leaves
+  `templates` unsaid. The Vue editor follows: a channel with none listed
+  offers an empty list, not a text field.
+- **Breaking for a caller of `Engine::describe`**: `Drafted::definition` is
+  a `DraftDefinition`, not a `Definition`; `guards` and `time_zone` are
+  `Option`s — `None` is "the description states none", where the
+  application puts its own (or `into_definition`, the engine's). A host
+  that took `"UTC"` and `Guards::default()` for "not said" reads `None`.
+  A host that builds a `Missing` (`non_exhaustive`, so only in the crate)
+  is unaffected; one that matched `detail` for the refused name reads
+  `unlisted` instead.
+- A host of the Vue package that answers its own `Drafted` (a test, a
+  demo) gives `definition` as a `DraftDefinition` (a `Definition` is one);
+  one that rewords the package adds the `describe.unlisted.*` messages.
+
 ## 0.15.0 — 2026-12-08
 
 The application decides the thresholds an AI condition may fire on, and

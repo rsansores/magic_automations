@@ -23,7 +23,7 @@ function setup(describe: (text: string) => Promise<Drafted>) {
 describe('useDescribe', () => {
   it('sends the text through the host and fills the editor, marking what is missing', async () => {
     const asked: string[] = []
-    const { editor, box, scope } = setup(async (text) => {
+    const { editor, box, saved, scope } = setup(async (text) => {
       asked.push(text)
       return drafted as Drafted
     })
@@ -39,8 +39,12 @@ describe('useDescribe', () => {
     expect(editor.gaps.value.map((g) => g.part)).toEqual(['actions[0].audience', 'actions[0].body'])
     expect(editor.problemAt('actions[0].audience')).toBe('To say: Who should be told?')
     expect(editor.problemsIn([0]).map((p) => p.message)).toContain(
-      'Taken out: `total_margin`: no fact `total_margin` on `orders`',
+      'Taken out: there is no fact total_margin.',
     )
+    // The time zone the description states; the limits it does not, the
+    // rule's own.
+    expect(editor.draft.value.time_zone).toBe('America/Mexico_City')
+    expect(editor.draft.value.guards).toEqual(saved.value.guards)
     expect(editor.problemsByStep.value.do).toBeGreaterThan(0)
 
     editor.patch([0], { audience: 'managers' })

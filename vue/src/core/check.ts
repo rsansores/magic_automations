@@ -5,7 +5,7 @@
 // the operations' inputs, the time zone — and its refusal (`Invalid`) is
 // shown the same way.
 
-import type { Action, Definition, Format, Interval, InvalidCode } from './contract/types.js'
+import type { Action, Definition, Format, Interval, Invalid, InvalidCode } from './contract/types.js'
 import { factAt, subjectOf, thresholdsOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
@@ -29,6 +29,7 @@ import {
 } from './formula.js'
 import { FORMATS, formatTakes, formattedIn, holdsThen, placeholdersAt, thenOf } from './rule.js'
 import { withSharedFacts } from './shared.js'
+import type { Translate } from './i18n.js'
 
 /** The codes the package finds that say more than the crate's, each with
  * the crate's code it refines: a clause that lacks a value of its fact's
@@ -429,4 +430,17 @@ function factProblem(
     return null
   }
   return walk(fact.formula, [])
+}
+
+/** A refusal of the crate's, said: the host's message `refusal.<code>` —
+ * `reason` and `part` what the crate says, and `name` and `kind` what it
+ * names that is not there, when it names one — else the crate's reason, in
+ * English. */
+export function refusalMessage(t: Translate, refusal: Invalid): string {
+  const { code, reason, part, unlisted } = refusal
+  const key = `refusal.${code}`
+  const params: Record<string, string> = { reason, part }
+  if (unlisted) Object.assign(params, { name: unlisted.name, kind: unlisted.kind })
+  const message = t(key, params)
+  return message === key ? reason : message
 }

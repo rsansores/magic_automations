@@ -2,7 +2,8 @@
 //! engine, for its OpenAPI document: `utoipa::ToSchema` for a rule
 //! ([`Definition`]), what an editor saves ([`Saving`]), a rule as it is now
 //! ([`Rule`]) and each version of it ([`Version`]), why one is refused
-//! ([`Invalid`]), and every type they hold.
+//! ([`Invalid`]), a rule the AI drafted ([`DraftDefinition`]), and every
+//! type they hold.
 //!
 //! Each schema is named `Automation…`, so that it does not take the place
 //! of one of the application's. Every type and property is described for a
@@ -22,9 +23,10 @@ use crate::engine::check::{
 };
 use crate::engine::interval::LONGEST;
 use crate::engine::{
-    Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, Interval,
-    Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId, RuleStatus, Saving, Schedule,
-    SharedFact, TimeOfDay, Trigger, Variable, Version, WaitingApproval,
+    Action, AiCondition, CalculatedFact, Channel, Content, Definition, DraftDefinition, EventKey,
+    Guards, Interval, Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId, RuleStatus, Saving,
+    Schedule, SharedFact, TimeOfDay, Trigger, Unlisted, UnlistedKind, Variable, Version,
+    WaitingApproval,
 };
 use crate::{Aggregation, Formula, Function, Thresholds, Window};
 use std::borrow::Cow;
@@ -52,6 +54,30 @@ const TEMPLATE_CONTENT: &str = "AutomationTemplateContent";
 const TEXT_CONTENT: &str = "AutomationTextContent";
 const OPERATION_INPUT: &str = "AutomationOperationInput";
 const AI_CONDITION: &str = "AutomationAiCondition";
+const DRAFT_AI_CONDITION: &str = "AutomationDraftAiCondition";
+
+/// The schemas of a rule a draft has its own of, `AutomationDraft…`: those
+/// that hold a text or a list a draft leaves empty, and those that name
+/// them.
+const DRAFTED: [&str; 17] = [
+    "AutomationDefinition",
+    "AutomationTrigger",
+    TRIGGER_EVENT,
+    AI_CONDITION,
+    "AutomationAction",
+    ACTION_NOTIFY,
+    ACTION_SEND,
+    ACTION_EXECUTE,
+    ACTION_DOCUMENT,
+    ACTION_ASK,
+    ACTION_FOLLOW_UP,
+    ACTION_APPROVAL,
+    "AutomationContent",
+    TEMPLATE_CONTENT,
+    TEXT_CONTENT,
+    "AutomationVariable",
+    OPERATION_INPUT,
+];
 
 /// A name a fact or a field the AI extracts has.
 const NAME: &str = "^[A-Za-z_][A-Za-z0-9_]*$";
@@ -387,6 +413,118 @@ fn definition() -> RefOr<Schema> {
         .default(Some("UTC".into())),
     )
     .into()
+}
+
+component!(
+    DraftDefinition,
+    "AutomationDraftDefinition",
+    draft_definition,
+    draft_schemas
+);
+
+/// The draft's name of the rule's schema `name`: `AutomationDraftAction`
+/// of `AutomationAction`.
+fn draft_name(name: &str) -> String {
+    format!(
+        "AutomationDraft{}",
+        name.strip_prefix("Automation").unwrap_or(name)
+    )
+}
+
+/// `schema`, a rule's, as a draft's: no text or list of it has a least
+/// length, and what it names that a draft has its own of is the draft's.
+fn drafted(schema: RefOr<Schema>) -> RefOr<Schema> {
+    fn blank(value: &mut serde_json::Value) {
+        use serde_json::Value;
+        match value {
+            Value::Object(map) => {
+                map.remove("minLength");
+                map.remove("minItems");
+                map.values_mut().for_each(blank);
+            }
+            Value::Array(items) => items.iter_mut().for_each(blank),
+            Value::String(text) => {
+                let named = text.strip_prefix("#/components/schemas/");
+                if let Some(name) = named.filter(|n| DRAFTED.contains(n)) {
+                    *text = location(&draft_name(name));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut json = serde_json::to_value(schema).expect("a schema is JSON");
+    blank(&mut json);
+    serde_json::from_value(json).expect("a schema reads back")
+}
+
+/// The schemas a draft names: the draft's own of those a rule has that
+/// hold what a draft leaves empty, and the rule's of the rest.
+fn draft_schemas(schemas: &mut Schemas) {
+    let mut rule = Schemas::new();
+    Definition::schemas(&mut rule);
+    for (name, schema) in rule {
+        // The draft's own is its type's, described as a draft.
+        if name == Definition::name() {
+            continue;
+        }
+        let (name, schema) = if DRAFTED.contains(&name.as_str()) {
+            (draft_name(&name), drafted(schema))
+        } else {
+            (name, schema)
+        };
+        if !schemas.iter().any(|(n, _)| *n == name) {
+            schemas.push((name, schema));
+        }
+    }
+}
+
+fn draft_definition() -> RefOr<Schema> {
+    let RefOr::T(Schema::Object(mut draft)) = drafted(definition()) else {
+        unreachable!("a rule's schema is an object")
+    };
+    draft.description = Some(
+        "A rule as the AI drafted it from a person's description, for the person to complete: \
+         never saved, never active. It is a rule's JSON, but that a text or a list is empty \
+         where the person still has something to say — who to tell, which template, the event \
+         types — each such part said among what the draft lacks; and that its limits and its \
+         time zone are absent when the description states none."
+            .to_owned(),
+    );
+    let mut describe = |property: &str, description: &str| match draft.properties.get_mut(property)
+    {
+        Some(RefOr::T(Schema::Object(object))) => {
+            object.description = Some(description.to_owned());
+            object.default = None;
+        }
+        Some(RefOr::T(Schema::Array(list))) => list.description = Some(description.to_owned()),
+        Some(RefOr::Ref(reference)) => description.clone_into(&mut reference.description),
+        _ => unreachable!("a rule has `{property}`"),
+    };
+    describe(
+        "subject",
+        "The subject the rule is about: a table or view of the application's catalogue, by its \
+         name. Empty when the AI named none there is, and then so is the rest of the draft.",
+    );
+    describe(
+        "actions",
+        &format!(
+            "What the rule does for each row it fires for, in order; none yet when the \
+             description says nothing the application can do. At most {MOST_ACTIONS} in the \
+             whole rule, nested at most {DEEPEST} deep."
+        ),
+    );
+    describe(
+        "time_zone",
+        "The time zone the description states, as a rule has one: a zone name or an ISO 8601 \
+         offset. Absent when it states none: the application's own, then.",
+    );
+    describe(
+        "guards",
+        "How often the rule may act, as the description states it: an object of no limit when \
+         it says there is none. Absent when it states nothing of it: the application's own, \
+         then.",
+    );
+    RefOr::T(Schema::Object(draft))
 }
 
 component!(Trigger, "AutomationTrigger", trigger, |s: &mut Schemas| {
@@ -1531,6 +1669,7 @@ fn waiting_approval() -> RefOr<Schema> {
 
 component!(Invalid, "AutomationInvalid", invalid, |s: &mut Schemas| {
     add_type::<InvalidCode>(s);
+    add_type::<Unlisted>(s);
 });
 
 fn invalid() -> RefOr<Schema> {
@@ -1554,7 +1693,62 @@ fn invalid() -> RefOr<Schema> {
     .required("code")
     .property("reason", said(1, "What is wrong, in English."))
     .required("reason")
+    .property(
+        "unlisted",
+        of::<Unlisted>(
+            "What it names that the application does not have, when that is what is wrong. \
+             Absent otherwise.",
+        ),
+    )
     .into()
+}
+
+component!(
+    Unlisted,
+    "AutomationUnlisted",
+    unlisted,
+    |s: &mut Schemas| {
+        add_type::<UnlistedKind>(s);
+    }
+);
+
+fn unlisted() -> RefOr<Schema> {
+    object(
+        "Something a rule names that the application does not have: what kind of thing, and \
+         its name as it was written.",
+    )
+    .property("kind", of::<UnlistedKind>("What kind of thing."))
+    .required("kind")
+    .property(
+        "name",
+        said(
+            0,
+            "Its name, as it was written: a subject, an event type, a fact's path, an \
+             audience, an operation, a document, a template, a template's variable, a channel.",
+        ),
+    )
+    .required("name")
+    .into()
+}
+
+component!(UnlistedKind, "AutomationUnlistedKind", unlisted_kind, none);
+
+fn unlisted_kind() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(
+            UnlistedKind::ALL
+                .iter()
+                .map(|k| serde_json::to_value(k).unwrap_or_default()),
+        ))
+        .description(Some(
+            "The kind of thing a rule names that the application does not have: a `subject` \
+             or a `fact` of any rule; and of a rule the AI drafted, an `event`, an `audience`, \
+             an `operation` (a write of the application), a `document`, a `template` of the \
+             message's channel, a template's `variable` or a `channel` the application does \
+             not list.",
+        ))
+        .into()
 }
 
 component!(InvalidCode, "AutomationInvalidCode", invalid_code, none);
@@ -1579,8 +1773,9 @@ fn invalid_code() -> RefOr<Schema> {
 
 /// The confidences an application takes as an AI condition's threshold,
 /// laid over a document that holds the schemas of a rule ([`Modify`]): the
-/// `threshold` of `AutomationAiCondition` is bounded and described as the
-/// engine checks it ([`Builder::thresholds`](crate::engine::Builder::thresholds)),
+/// `threshold` of `AutomationAiCondition` — and of a draft's,
+/// `AutomationDraftAiCondition`, which the engine drafts within them — is
+/// bounded and described as the engine checks it ([`Builder::thresholds`](crate::engine::Builder::thresholds)),
 /// in place of from 0 to 1. A document without the schema is left as it is.
 ///
 /// The schema is one, of what is sent and of what is answered. A rule
@@ -1621,13 +1816,13 @@ impl Modify for AiThresholds {
         let Some(components) = openapi.components.as_mut() else {
             return;
         };
-        let Some(RefOr::T(Schema::Object(condition))) = components.schemas.get_mut(AI_CONDITION)
-        else {
-            return;
-        };
-        condition
-            .properties
-            .insert("threshold".to_owned(), threshold(self.0).into());
+        for name in [AI_CONDITION, DRAFT_AI_CONDITION] {
+            if let Some(RefOr::T(Schema::Object(condition))) = components.schemas.get_mut(name) {
+                condition
+                    .properties
+                    .insert("threshold".to_owned(), threshold(self.0).into());
+            }
+        }
     }
 }
 
@@ -1638,6 +1833,12 @@ impl Modify for AiThresholds {
 /// place of any JSON, so that the document holds no free-form object. A
 /// document without the schemas of a rule, or given no operation, is left
 /// as it is, and so is one they were laid over already.
+///
+/// A draft's execute action (`AutomationDraftExecuteAction`) is left as it
+/// is: a draft names an operation of those the application lists, or none
+/// yet, and its input may have texts emptied where what the AI wrote was
+/// refused, so its input is any JSON within the bounds
+/// (`AutomationDraftOperationInput`). A draft is answered, never sent.
 ///
 /// Each input is described, as every type of the document is. The engine
 /// puts a fact of the row in place of each `{{…}}` of its texts, and holds

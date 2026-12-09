@@ -3104,6 +3104,14 @@ async fn a_description_is_drafted_from_the_schema_and_checked(pool: PgPool) {
     let json = serde_json::to_value(&drafted).unwrap();
     assert_eq!(json["missing"][1]["kind"], "unresolved");
     assert_eq!(json["missing"][1]["detail"], "Who should be told?");
+    assert_eq!(json["missing"][0]["code"], "placeholder");
+    assert_eq!(
+        json["missing"][0]["unlisted"],
+        json!({"kind": "fact", "name": "secret"})
+    );
+    // The description states no limit and no time zone.
+    assert!(json["definition"].get("guards").is_none());
+    assert!(json["definition"].get("time_zone").is_none());
     assert!(shop
         .engine
         .rules("acme", RuleStatus::Live)

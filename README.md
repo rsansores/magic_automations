@@ -1175,7 +1175,10 @@ a person writes. The crate builds the instruction itself — the facts, with
 their types, descriptions and relations (`Facts::listing`: the schema,
 never a row); the `Vocabulary` only your app knows, which is the editor's
 catalogue without its facts (events, operations and their input's JSON
-Schema, documents, audiences, templates, channels); the shape of a rule and
+Schema, documents, audiences, templates, channels — documents, templates
+and channels unsaid, `None`, are any; listed, `Some`, only those, and an
+empty list none, so a draft naming a template of a channel with none is
+refused); the shape of a rule and
 its limits — and asks `Ai::draft` for an answer in JSON that a JSON Schema
 describes. The description goes to the AI apart from the instruction, as
 the user's message, and is data: whatever it says, the answer is checked
@@ -1192,22 +1195,33 @@ use magic_automations::engine::{Engine, EventType, Named, Vocabulary};
 async fn describe(engine: &Engine) -> Result<(), Box<dyn std::error::Error>> {
     let vocabulary = Vocabulary::default()
         .event(EventType::new("invoice.sent.v1", Some("invoices")).label("an invoice is sent"))
-        .audience(Named::new("account_managers").label("the account managers"));
+        .audience(Named::new("account_managers").label("the account managers"))
+        // No template approved yet: a draft that names one has it refused.
+        .templates([]);
     let drafted = engine
         .describe("acme", "Remind customers 3 days after an invoice is overdue", &vocabulary)
         .await?;
     for gap in &drafted.missing {
-        println!("{}: {:?} {}", gap.part, gap.kind, gap.detail);
+        match &gap.unlisted {
+            Some(unlisted) => println!("{}: no {:?} {}", gap.part, unlisted.kind, unlisted.name),
+            None => println!("{}: {:?} {}", gap.part, gap.kind, gap.detail),
+        }
     }
-    // `drafted.definition` goes to the editor; nothing is saved.
+    // `drafted.definition` goes to the editor; nothing is saved. Its
+    // `time_zone` and `guards` are `None` unless the description states them.
     Ok(())
 }
 ```
 
-`Drafted` is the draft (`definition`), what is missing (`missing`: each a
-part of the rule, as `Invalid` names one, `unresolved` with the AI's
-question or `refused` with why it was taken out) and what the AI cost
-(`cost`), serialized for the editor. A draft is never saved or activated
+`Drafted` is the draft (`definition`, a `DraftDefinition`: a rule whose
+texts and lists may be empty, and whose `guards` and `time_zone` are absent
+when the description states none — `into_definition` fills the engine's
+defaults), what is missing (`missing`: each a part of the rule, as
+`Invalid` names one, `unresolved` with the AI's question or `refused` with
+why it was taken out, in English, as an `InvalidCode` (`code`) and, when it
+named what the application does not have, as an `Unlisted` — its
+`UnlistedKind`, `fact`, `event`, `template`…, and its `name`) and what the
+AI cost (`cost`), serialized for the editor. A draft is never saved or activated
 by the engine; the person completes it and your app saves it as any other
 rule. `Ai::draft` has a default that refuses, so an `Ai` that drafts
 nothing needs no change; one that does sends `DraftRequest::instruction`
@@ -1234,7 +1248,8 @@ What a front end reads is serialized as JSON: `Rule`, `Version`,
 "reason"}`: the part as a path into the rule's JSON, what is wrong there as
 an `InvalidCode` — `unknown_fact`, `too_long`, `no_action`… — that stays
 the same whatever the English `reason` says, for a front end to word in its
-language), each moment in RFC 3339 and each row's key as
+language, and `"unlisted": {"kind", "name"}` when it names a fact or a
+subject that is not there), each moment in RFC 3339 and each row's key as
 the JSON of its values; a `Definition` is read and written as it is
 stored, and `Definition::from_json` reads what an editor sends: a key no
 rule has, or anything else that does not read, is an `Invalid` at its part.
@@ -1254,7 +1269,8 @@ nested 4 deep): a refusal says `too_long` or `too_many` at the part.
 ### An OpenAPI document
 
 With the `utoipa` feature, `Definition`, `Saving`, `Rule`, `Version`,
-`Invalid`, `RuleId`, `RuleStatus` and every type a rule holds implement
+`Invalid`, `RuleId`, `RuleStatus`, `DraftDefinition` and every type a rule
+holds implement
 `utoipa::ToSchema`, so an API that takes or answers one names it in its own
 types and its document holds them all. A rule's name is the application's
 field: `engine::LONGEST_NAME` is the longest a create or a rename takes.
@@ -1272,6 +1288,14 @@ the actions that run after another are a `$ref` back to
 `AutomationAction`. A formula and a message's content, whose JSON is an
 object of one key, are objects of exactly one of their properties; an
 event's key the text `subject` or an object with a `body`.
+
+A draft (`AutomationDraftDefinition`) is answered, never sent: its schemas
+are the rule's, each a draft's own (`AutomationDraftAction`,
+`AutomationDraftNotifyAction`…) where a text or a list may be empty, and
+its `guards` and `time_zone` absent when the description states none, with
+no default. `openapi::AiThresholds` bounds a draft's threshold too;
+`openapi::OperationInputs` leaves a draft's execute action as it is, its
+input any JSON within the bounds (`AutomationDraftOperationInput`).
 
 An operation's input is the operation's. Unsaid, it is any JSON within the
 bounds (`AutomationOperationInput`), an object of free keys among it; an

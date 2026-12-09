@@ -22,6 +22,7 @@ fn document_with(modify: &dyn Modify) -> (Map<String, Value>, BTreeSet<String>) 
     add_type::<Version>(&mut schemas);
     add_type::<Invalid>(&mut schemas);
     add_type::<WaitingApproval>(&mut schemas);
+    add_type::<DraftDefinition>(&mut schemas);
     let mut api = OpenApi::default();
     api.components = Some(utoipa::openapi::Components::default());
     if let Some(components) = api.components.as_mut() {
@@ -321,7 +322,7 @@ fn a_host_document_holds_every_schema_a_rule_reaches() {
     }
 
     #[derive(utoipa::OpenApi)]
-    #[openapi(components(schemas(Create, Rule, Invalid)))]
+    #[openapi(components(schemas(Create, Rule, Invalid, DraftDefinition)))]
     struct Api;
 
     let mut api = <Api as utoipa::OpenApi>::openapi();
@@ -713,6 +714,14 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
             Vec::<String>::new()
         );
     }
+    for kind in UnlistedKind::ALL {
+        let invalid = Invalid::new(InvalidCode::NotListed, "condition", "why").naming(kind, "x");
+        let json = serde_json::to_value(&invalid).unwrap();
+        assert_eq!(
+            validator.errors("AutomationInvalid", &json),
+            Vec::<String>::new()
+        );
+    }
     for status in [RuleStatus::Live, RuleStatus::Archived] {
         let json = serde_json::to_value(status).unwrap();
         assert_eq!(
@@ -724,6 +733,7 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         "AutomationRule",
         "AutomationVersion",
         "AutomationInvalid",
+        "AutomationUnlisted",
         "AutomationWaitingApproval",
     ] {
         for property in schemas[name]["properties"].as_object().unwrap().keys() {
@@ -973,6 +983,10 @@ fn the_thresholds_published_are_the_applications() {
         (threshold["minimum"].as_f64(), threshold["maximum"].as_f64()),
         (Some(0.5), Some(0.99))
     );
+    assert_eq!(
+        &schemas["AutomationDraftAiCondition"]["properties"]["threshold"],
+        threshold
+    );
     assert!(threshold["description"]
         .as_str()
         .unwrap()
@@ -993,4 +1007,102 @@ fn the_thresholds_published_are_the_applications() {
     let mut api = OpenApi::default();
     AiThresholds::new(Thresholds::within(0.5..=0.99)).modify(&mut api);
     assert!(api == OpenApi::default());
+}
+
+/// What the engine drafts — blanks left for the person, the limits and
+/// the time zone absent or stated — is what the draft's schema says; a
+/// rule, read, is a draft too; and the draft's schemas are the rule's but
+/// for what a draft leaves empty.
+#[test]
+fn what_the_engine_drafts_is_what_the_draft_schema_says() {
+    use crate::engine::describe::settle;
+    use crate::engine::{MessageTemplate, Named, Vocabulary};
+    use crate::Facts;
+
+    let (schemas, sent) = document();
+    assert!(!sent.iter().any(|name| name.starts_with("AutomationDraft")));
+    let mut validator = Validator {
+        schemas: &schemas,
+        seen: BTreeSet::new(),
+    };
+    let vocabulary = Vocabulary::default()
+        .audience(Named::new("sales"))
+        .templates([MessageTemplate::new("note", None, ["1"])])
+        .documents([]);
+    let answers = [
+        json!({"definition": {
+            "subject": "orders",
+            "trigger": {"on": "event", "types": ["order.shipped.v1"]},
+            "condition": "total > 10.0",
+            "ask": {"question": "Is {{planet}} odd?", "facts": ["planet"], "fields": [], "threshold": 0.7},
+            "guards": {"max_per_run": 5},
+            "time_zone": "America/Mexico_City",
+            "actions": [
+                {"do": "notify", "audience": "", "title": "{{planet}}", "body": ""},
+                {"do": "send", "channel": "whatsapp", "to": "",
+                 "content": {"template": {"name": "made_up", "variables": []}}},
+                {"do": "send", "channel": "email", "to": "{{id}}",
+                 "content": {"text": {"subject": "{{planet}}", "text": "-"}}},
+                {"do": "document", "kind": "invoice"},
+                {"do": "execute", "operation": "drop", "input": {"why": "{{planet}}"}},
+                {"do": "ask", "question": "", "facts": [], "then": []},
+                {"do": "follow_up", "after": "1d", "then": [
+                    {"do": "approval", "audience": "", "title": "", "message": "",
+                     "expires": "1d", "then": [
+                        {"do": "notify", "audience": "sales", "title": "t", "body": "b"},
+                     ]},
+                ]},
+            ],
+        }, "unresolved": []}),
+        json!({"definition": {"subject": "planets", "actions": []}, "unresolved": []}),
+        json!({"definition": {"subject": "orders", "trigger": {"on": "manual"},
+               "guards": {}, "time_zone": "UTC", "actions": []}, "unresolved": []}),
+    ];
+    let mut drafts = Vec::new();
+    for answer in &answers {
+        let (draft, _) = settle(
+            answer.as_object().unwrap(),
+            &Facts::new(crate::catalog::tests::sample()),
+            None,
+            &vocabulary,
+            Thresholds::ANY,
+        );
+        drafts.push(serde_json::to_value(&draft).unwrap());
+    }
+    assert_eq!(drafts[1]["subject"], "");
+    assert!(drafts[0].get("guards").is_some() && drafts[1].get("guards").is_none());
+    assert_eq!(drafts[2]["time_zone"], "UTC");
+    drafts.push(every_part());
+    drafts.extend(the_least());
+    for draft in &drafts {
+        assert_eq!(
+            validator.errors("AutomationDraftDefinition", draft),
+            Vec::<String>::new(),
+            "{draft}"
+        );
+        serde_json::from_value::<DraftDefinition>(draft.clone()).unwrap();
+    }
+
+    let draft = &schemas["AutomationDraftDefinition"];
+    assert_eq!(draft["required"], json!(["subject", "trigger", "actions"]));
+    assert!(draft["properties"]["time_zone"].get("default").is_none());
+    assert!(draft["properties"]["actions"].get("minItems").is_none());
+    for name in DRAFTED {
+        let ours = &schemas[&draft_name(name)];
+        let theirs = serde_json::to_string(&schemas[name])
+            .unwrap()
+            .replace("\"minLength\":1,", "")
+            .replace("\"minItems\":1,", "");
+        let ours = serde_json::to_string(ours).unwrap();
+        assert!(
+            !ours.contains("minLength") && !ours.contains("minItems"),
+            "{name}"
+        );
+        let named_as_theirs = DRAFTED.iter().fold(ours.clone(), |text, n| {
+            text.replace(&format!("/{}\"", draft_name(n)), &format!("/{n}\""))
+        });
+        if name != "AutomationDefinition" {
+            assert_eq!(named_as_theirs, theirs, "{name}");
+        }
+    }
 }

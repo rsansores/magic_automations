@@ -222,7 +222,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
         <label class="ma-field" :data-invalid="problem('content.name') ? '' : undefined">
           <span class="ma-label">{{ t('action.template') }}</span>
           <select
-            v-if="e.templates(send.channel).length > 0"
+            v-if="e.templatesListed.value"
             :value="template.name"
             @change="e.setTemplate(path, ($event.target as HTMLSelectElement).value)"
           >
@@ -334,7 +334,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
       <label class="ma-field" :data-invalid="problem('kind') ? '' : undefined">
         <span class="ma-label">{{ t('action.kind') }}</span>
         <select
-          v-if="e.documents.value.length > 0"
+          v-if="e.documentsListed.value"
           :value="action.kind"
           @change="set({ kind: ($event.target as HTMLSelectElement).value })"
         >
