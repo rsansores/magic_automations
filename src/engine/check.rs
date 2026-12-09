@@ -817,15 +817,18 @@ fn examine<'a>(
     let subject = match facts.catalog().subject(&definition.subject) {
         Some(subject) => subject,
         None => {
-            let unknown = format!("no subject is named `{}`", definition.subject);
-            return (
-                Reads::default(),
-                Cow::Borrowed(facts),
-                vec![
-                    Invalid::new(InvalidCode::UnknownSubject, "subject", unknown)
-                        .naming(UnlistedKind::Subject, &definition.subject),
-                ],
+            let name = definition.subject.as_str();
+            let unknown = Invalid::new(
+                InvalidCode::UnknownSubject,
+                "subject",
+                format!("no subject is named `{name}`"),
             );
+            // An empty name names nothing that is not there.
+            let unknown = match name {
+                "" => unknown,
+                _ => unknown.naming(UnlistedKind::Subject, name),
+            };
+            return (Reads::default(), Cow::Borrowed(facts), vec![unknown]);
         }
     };
     let Some(key) = subject.primary_key() else {
@@ -1858,7 +1861,12 @@ mod tests {
             serde_json::to_value(&refused).unwrap()["unlisted"],
             serde_json::json!({"kind": "fact", "name": "colour"})
         );
-        // An empty path, or one through a list, names nothing absent.
+        // An empty subject or path, or a path through a list, names nothing
+        // absent.
+        assert_eq!(
+            unlisted(&Definition::new("", Trigger::Manual).action(notify("hi"))),
+            None
+        );
         assert_eq!(
             unlisted(&valid.clone().condition("customer..name == 'x'")),
             None

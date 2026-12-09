@@ -5,7 +5,7 @@
 // the operations' inputs, the time zone — and its refusal (`Invalid`) is
 // shown the same way.
 
-import type { Action, Definition, Format, Interval, InvalidCode } from './contract/types.js'
+import type { Action, Definition, Format, Interval, Invalid, InvalidCode } from './contract/types.js'
 import { factAt, subjectOf, thresholdsOf, type Catalogue } from './catalogue.js'
 import { readCondition, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
@@ -432,11 +432,15 @@ function factProblem(
   return walk(fact.formula, [])
 }
 
-/** A refusal of the crate's, said: the host's message `refusal.<code>`
- * (`reason` and `part` what the crate says), else the crate's reason, in
+/** A refusal of the crate's, said: the host's message `refusal.<code>` —
+ * `reason` and `part` what the crate says, and `name` and `kind` what it
+ * names that is not there, when it names one — else the crate's reason, in
  * English. */
-export function refusalMessage(t: Translate, code: InvalidCode, reason: string, part: string): string {
+export function refusalMessage(t: Translate, refusal: Invalid): string {
+  const { code, reason, part, unlisted } = refusal
   const key = `refusal.${code}`
-  const message = t(key, { reason, part })
+  const params: Record<string, string> = { reason, part }
+  if (unlisted) Object.assign(params, { name: unlisted.name, kind: unlisted.kind })
+  const message = t(key, params)
   return message === key ? reason : message
 }

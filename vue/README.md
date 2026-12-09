@@ -322,8 +322,10 @@ still running.
 The server's refusal of a save (`invalid`) is said by its code: a host
 that gives `refusal.<code>` — `refusal.time_zone`, `refusal.condition`,
 one for each `InvalidCode` it wants in its language — has it said so, with
-`{reason}` and `{part}`; any other is said by the crate's reason, in
-English. What the editor finds before it sends is a `Problem` whose `code`
+`{reason}` and `{part}`, and `{name}` and `{kind}` when it names a fact or a
+subject that is not there (`refusal.unknown_fact`: "No existe el dato
+{name}"); any other is said by the crate's reason, in English. A gap of an
+AI's draft with a code is said the same way. What the editor finds before it sends is a `Problem` whose `code`
 is the crate's (`InvalidCode`), or one that says more of it (`REFINED`:
 `clause_value`, a `condition` whose clause lacks a value), and is said by
 `problem.<code>`.

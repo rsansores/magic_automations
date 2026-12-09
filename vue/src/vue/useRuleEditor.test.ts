@@ -381,13 +381,27 @@ describe('useRuleEditor', () => {
         catalogue,
         invalid,
         locale: 'es',
-        messages: { es: { 'refusal.time_zone': 'Zona horaria desconocida: {reason}' } },
+        messages: {
+          es: {
+            'refusal.time_zone': 'Zona horaria desconocida: {reason}',
+            'refusal.unknown_fact': 'No existe el dato {name}.',
+          },
+        },
       }),
     )!
     expect(e.problemAt('condition')).toBe('Zona horaria desconocida: no zone `Mars`')
     invalid.value = { part: 'condition', code: 'condition', reason: '1:1: no' }
     await nextTick()
     expect(e.problemAt('condition')).toBe('1:1: no')
+    // What it names that is not there, by its name.
+    invalid.value = {
+      part: 'condition',
+      code: 'unknown_fact',
+      reason: '`colour`: `orders` has no field or relation `colour`',
+      unlisted: { kind: 'fact', name: 'colour' },
+    }
+    await nextTick()
+    expect(e.problemAt('condition')).toBe('No existe el dato colour.')
     scope.stop()
   })
 

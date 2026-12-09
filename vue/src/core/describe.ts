@@ -26,7 +26,8 @@ export function gapMessage(t: Translate, gap: Missing): string {
   if (gap.kind === 'refused' && gap.unlisted != null) {
     return t(`describe.unlisted.${gap.unlisted.kind}`, { name: gap.unlisted.name })
   }
-  const detail = gap.code != null ? refusalMessage(t, gap.code, gap.detail, gap.part) : gap.detail
+  const { code, detail: reason, part, unlisted } = gap
+  const detail = code != null ? refusalMessage(t, { code, reason, part, unlisted }) : reason
   return t(`describe.${gap.kind}`, { detail })
 }
 

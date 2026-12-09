@@ -27,8 +27,9 @@ time zone its description does not state.
   not there names it too, in `Engine::create`, `edit` and `check`, and in
   its JSON (`"unlisted": {"kind": "fact", "name": "colour"}`, absent
   otherwise); `AutomationInvalid` has it (`AutomationUnlisted`,
-  `AutomationUnlistedKind`). A malformed path (`customer..name`), or one
-  through a list, names nothing: what it names is there. A
+  `AutomationUnlistedKind`). An empty subject or a malformed path
+  (`customer..name`) names nothing, as it is no name; a path through a
+  list names nothing either, as what it names is there. A
   channel refused now says which: "the owner has not set the channel
   `whatsapp`".
 - **`Drafted::definition` is a `DraftDefinition`**: a rule's parts, whose
@@ -55,7 +56,10 @@ time zone its description does not state.
     `.operation`, `.document`, `.template`, `.variable`, `.channel`, each
     with `{name}`); any other gap with a `code` by the host's
     `refusal.<code>`, as a save refused is, else its English detail.
-  - `Invalid` has `unlisted`.
+  - `Invalid` has `unlisted`, and a host's `refusal.<code>` is given its
+    `{name}` and `{kind}` beside `{reason}` and `{part}`, of a save refused
+    and of a gap alike (`refusal.unknown_fact`: "No existe el dato
+    {name}").
   - A catalogue's `templates` or `documents` listed, even empty, are picked
     from a list (none to pick when empty); absent, a name is typed
     (`useRuleEditor`'s **`templatesListed`**, **`documentsListed`**).

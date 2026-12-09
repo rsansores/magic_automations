@@ -882,7 +882,10 @@ pub(crate) fn settle(
         if gaps.is_empty() {
             let name = definition.subject.as_str();
             let (code, why) = if name.is_empty() {
-                (InvalidCode::Empty, "the AI named no subject".to_owned())
+                (
+                    InvalidCode::UnknownSubject,
+                    "the AI named no subject".to_owned(),
+                )
             } else if facts.catalog().subject(name).is_some() {
                 (
                     InvalidCode::UnkeyedSubject,
@@ -897,7 +900,9 @@ pub(crate) fn settle(
             let why = format!("{why}, and the rest of the draft was about it");
             let refused = Invalid::new(code, "subject", why);
             let refused = match code {
-                InvalidCode::UnknownSubject => refused.naming(UnlistedKind::Subject, name),
+                InvalidCode::UnknownSubject if !name.is_empty() => {
+                    refused.naming(UnlistedKind::Subject, name)
+                }
                 _ => refused,
             };
             refuse(&mut gaps, "subject", &refused);
@@ -2688,7 +2693,7 @@ mod tests {
         let (_, missing) = settled(json!({"unresolved": []}));
         assert_eq!(
             (missing[0].code, missing[0].unlisted.clone()),
-            (Some(InvalidCode::Empty), None)
+            (Some(InvalidCode::UnknownSubject), None)
         );
 
         let vocabulary = vocabulary().channels([Channel::Email]);
