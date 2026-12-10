@@ -43,7 +43,7 @@ sqlx = { version = "0.8", default-features = false, features = ["postgres", "chr
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
-utoipa = { version = "5", optional = true }
+utoipa = { version = "6", optional = true }
 
 [dev-dependencies]
 # `#[sqlx::test]`, which builds a database of its own for each test.
