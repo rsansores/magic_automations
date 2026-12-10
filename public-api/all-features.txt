@@ -1120,6 +1120,7 @@ pub async fn magic_automations::engine::Engine::waiting_approvals(&self, &str, c
 pub async fn magic_automations::engine::Engine::work(&self) -> core::result::Result<usize, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::backtest(&self, magic_automations::engine::RuleId, std::time::SystemTime, std::time::SystemTime) -> core::result::Result<magic_automations::engine::Backtest, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::explain(&self, magic_automations::engine::RuleId, std::time::SystemTime, core::time::Duration) -> core::result::Result<magic_automations::engine::Explain, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::builder(sqlx_postgres::PgPool, magic_automations::Facts) -> magic_automations::engine::Builder
 pub fn magic_automations::engine::Engine::check(&self, &magic_automations::engine::Definition) -> core::result::Result<(), magic_automations::engine::Invalid>
@@ -1229,6 +1230,28 @@ impl core::marker::Unpin for magic_automations::engine::Execution
 impl core::marker::UnsafeUnpin for magic_automations::engine::Execution
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Execution
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Execution
+#[non_exhaustive] pub struct magic_automations::engine::Explain
+pub magic_automations::engine::Explain::in_memory: alloc::vec::Vec<alloc::string::String>
+pub magic_automations::engine::Explain::plan: core::option::Option<serde_json::value::Value>
+pub magic_automations::engine::Explain::rule: magic_automations::engine::RuleId
+pub magic_automations::engine::Explain::timed_out: bool
+pub magic_automations::engine::Explain::version: i32
+impl core::clone::Clone for magic_automations::engine::Explain
+pub fn magic_automations::engine::Explain::clone(&self) -> Self
+impl core::cmp::PartialEq for magic_automations::engine::Explain
+pub fn magic_automations::engine::Explain::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::Explain
+pub fn magic_automations::engine::Explain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::Explain
+impl serde_core::ser::Serialize for magic_automations::engine::Explain
+pub fn magic_automations::engine::Explain::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for magic_automations::engine::Explain
+impl core::marker::Send for magic_automations::engine::Explain
+impl core::marker::Sync for magic_automations::engine::Explain
+impl core::marker::Unpin for magic_automations::engine::Explain
+impl core::marker::UnsafeUnpin for magic_automations::engine::Explain
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Explain
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Explain
 pub struct magic_automations::engine::Failure
 impl magic_automations::engine::Failure
 pub fn magic_automations::engine::Failure::is_transient(&self) -> bool
@@ -3280,6 +3303,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Position
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Position
 pub struct magic_automations::Query<'f>
 impl<'f> magic_automations::Query<'f>
+pub async fn magic_automations::Query<'f>::explain<'c, E>(&self, E, &magic_automations::Scope, &magic_automations::At) -> core::result::Result<serde_json::value::Value, magic_automations::Error> where E: sqlx_postgres::PgExecutor<'c>
 pub async fn magic_automations::Query<'f>::fetch<'c, E>(&self, E, &magic_automations::Scope, &magic_automations::At) -> core::result::Result<alloc::vec::Vec<magic_automations::Row>, magic_automations::Error> where E: sqlx_postgres::PgExecutor<'c>
 pub fn magic_automations::Query<'f>::filter(self, &str) -> core::result::Result<Self, magic_automations::ExpressionError>
 pub fn magic_automations::Query<'f>::in_database(&self) -> alloc::vec::Vec<&str>

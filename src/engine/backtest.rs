@@ -2,14 +2,34 @@
 //! over a period, its guards applied, and nothing done — no job, no log,
 //! no AI asked.
 
+use super::check;
 use super::log::{key_text, plain};
-use super::run::{held, Around};
-use super::{time, Engine, Error, Rule, RuleId, Trigger};
+use super::run::{held, prepare_query, Around};
+use super::{time, Engine, Error, Invalid, InvalidCode, Rule, RuleId, Trigger};
 use crate::value::rfc3339 as moment;
-use crate::{Scope, Value};
+use crate::{At, Scope, Value};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
+
+/// What PostgreSQL's `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` reported for a
+/// rule's query, beside the conjuncts of its condition evaluated in memory.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct Explain {
+    /// The rule.
+    pub rule: RuleId,
+    /// The version explained: the current one.
+    pub version: i32,
+    /// The raw JSON plan array PostgreSQL returned, or `None` when
+    /// `statement_timeout` cancelled the query.
+    pub plan: Option<serde_json::Value>,
+    /// Whether `statement_timeout` cancelled the query before it finished.
+    pub timed_out: bool,
+    /// The conjuncts of the rule's condition evaluated in memory rather than
+    /// pushed down to PostgreSQL ([`Query::in_memory`](crate::Query::in_memory)).
+    pub in_memory: Vec<String>,
+}
 
 /// What a rule would have done over a period. Serialized for a front end,
 /// each moment in RFC 3339 and each row's key and facts as the JSON of
@@ -256,5 +276,96 @@ impl Engine {
             return Err(too_many());
         }
         Ok(moments)
+    }
+
+    /// Runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on `rule`'s current
+    /// version at `at` over every row its session sees ([`Scope::All`]),
+    /// inside a rolled-back read-only transaction guarded by `timeout`
+    /// (`SET LOCAL statement_timeout`).
+    ///
+    /// Evaluates the same query a sweep runs — selecting every fact the rule's
+    /// condition, AI question and actions read, with the owner's current
+    /// shared and owner-declared facts — and verifies that the session's role
+    /// enforces row-level security. Durations below 1 ms are clamped to 1 ms
+    /// (PostgreSQL treats `0` as no timeout), and durations above `i32::MAX`
+    /// ms are clamped to `i32::MAX` ms. When `statement_timeout` cancels the
+    /// query (SQLSTATE `57014`), returns an [`Explain`] with `timed_out: true`
+    /// and `plan: None` rather than an error.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`] when `rule` does not exist; [`Error::Invalid`]
+    /// when the rule's definition does not check against the current facts;
+    /// [`Error::Facts`] when the session's role bypasses row-level security or
+    /// the query cannot be compiled; [`Error::Database`] for any other
+    /// database failure; [`Error::Failure`] when reading shared or owner facts
+    /// fails.
+    pub async fn explain(
+        &self,
+        rule: RuleId,
+        at: SystemTime,
+        timeout: Duration,
+    ) -> Result<Explain, Error> {
+        let rule = self.rule(rule).await?;
+        let shared = self.shared_now(&rule.owner).await?;
+        let owned = self.owned_now(&rule.owner).await?;
+        let facts = self.facts_for(&owned);
+        let (reads, facts) = check::check(
+            &rule.definition,
+            &facts,
+            &shared,
+            check::Mode::Run,
+            self.0.executor.as_deref(),
+        )?;
+        let query = prepare_query(
+            &facts,
+            &rule.definition,
+            rule.definition.condition.as_deref(),
+            &reads.paths,
+            None,
+        )?;
+        let in_memory: Vec<String> = query.in_memory().into_iter().map(str::to_owned).collect();
+        let at = At::new(at)
+            .in_time_zone(&rule.definition.time_zone)
+            .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
+        let timeout_ms = timeout.as_millis().clamp(1, i32::MAX as u128);
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        self.0.session.begin(&mut tx, &rule).await?;
+        crate::role::holds_row_security(&mut tx, None).await?;
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(format!("{timeout_ms}ms"))
+            .execute(&mut *tx)
+            .await?;
+        match query.explain(&mut *tx, &Scope::All, &at).await {
+            Ok(plan) => {
+                tx.rollback().await?;
+                Ok(Explain {
+                    rule: rule.id,
+                    version: rule.version,
+                    plan: Some(plan),
+                    timed_out: false,
+                    in_memory,
+                })
+            }
+            Err(crate::Error::Database(sqlx::Error::Database(ref db_err)))
+                if db_err.code().as_deref() == Some("57014") =>
+            {
+                let _ = tx.rollback().await;
+                Ok(Explain {
+                    rule: rule.id,
+                    version: rule.version,
+                    plan: None,
+                    timed_out: true,
+                    in_memory,
+                })
+            }
+            Err(other) => {
+                let _ = tx.rollback().await;
+                Err(other.into())
+            }
+        }
     }
 }

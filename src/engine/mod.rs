@@ -70,7 +70,7 @@ mod uses;
 #[cfg(test)]
 mod contract_tests;
 
-pub use backtest::{Backtest, Firing};
+pub use backtest::{Backtest, Explain, Firing};
 pub use check::{Invalid, InvalidCode, Unlisted, UnlistedKind, LONGEST_NAME};
 pub use definition::{
     Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, OwnerFact,

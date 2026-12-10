@@ -133,6 +133,35 @@ pub(crate) struct Around<'a> {
     pub(crate) past: Option<&'a std::collections::BTreeMap<String, String>>,
 }
 
+/// Builds the [`Query`](crate::Query) a rule evaluates over `facts`: its
+/// subject, every fact path `paths` reads, its optional `condition`, and the
+/// historical `past` relations when backtesting.
+pub(crate) fn prepare_query<'f>(
+    facts: &'f crate::Facts,
+    definition: &Definition,
+    condition: Option<&str>,
+    paths: &[String],
+    past: Option<&BTreeMap<String, String>>,
+) -> Result<crate::Query<'f>, Error> {
+    let mut query = facts
+        .query(&definition.subject)
+        .map_err(|e| Invalid::new(InvalidCode::UnknownSubject, "subject", e.to_string()))?;
+    for path in paths {
+        query = query
+            .select(path)
+            .map_err(|e| Invalid::new(InvalidCode::UnknownFact, "actions", e.to_string()))?;
+    }
+    if let Some(condition) = condition {
+        query = query
+            .filter(condition)
+            .map_err(|e| check::expression("condition", &e))?;
+    }
+    if let Some(past) = past {
+        query = query.reading(past.clone());
+    }
+    Ok(query)
+}
+
 impl Engine {
     /// The facts of the rows of `scope` of `rule`'s subject at `at`, as its
     /// session reads them: those `definition` reads, and those `condition`
@@ -176,22 +205,7 @@ impl Engine {
             check::Mode::Run,
             self.0.executor.as_deref(),
         )?;
-        let mut query = facts
-            .query(&definition.subject)
-            .map_err(|e| Invalid::new(InvalidCode::UnknownSubject, "subject", e.to_string()))?;
-        for path in &reads.paths {
-            query = query
-                .select(path)
-                .map_err(|e| Invalid::new(InvalidCode::UnknownFact, "actions", e.to_string()))?;
-        }
-        if let Some(condition) = condition {
-            query = query
-                .filter(condition)
-                .map_err(|e| check::expression("condition", &e))?;
-        }
-        if let Some(past) = past {
-            query = query.reading(past.clone());
-        }
+        let query = prepare_query(&facts, definition, condition, &reads.paths, past)?;
         let at = At::new(at)
             .in_time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;

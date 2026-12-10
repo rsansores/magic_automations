@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.1 — unreleased
+
+PostgreSQL query-plan diagnostics for rules and standalone queries.
+
+- **`Query::explain(executor, scope, at)`**: runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` over the compiled parameterized SQL statement with its bound arguments and returns PostgreSQL's JSON plan array.
+- **`Engine::explain(rule, at, timeout)`** and **`Explain`**: runs `Query::explain` for `rule`'s current version over `Scope::All` inside a rolled-back read-only transaction as the rule's session role (enforcing row-level security) with a clamped `SET LOCAL statement_timeout`, returning the JSON plan, whether `statement_timeout` (SQLSTATE `57014`) cancelled the query (`timed_out`), and the condition's `in_memory` conjuncts (`Query::in_memory`).
+
 ## 0.17.0 — 2026-12-10
 
 Iterative AI rule drafting, optional HTML email bodies with safe variable escaping, `AND`/`OR` condition groups in the editor, and host customization slots across the Vue step components.

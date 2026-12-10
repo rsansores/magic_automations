@@ -5760,3 +5760,144 @@ async fn describe_with_refines_an_existing_rule(pool: PgPool) {
     assert!(asked[0].description.contains("overdue_days > 0"));
     assert!(asked[0].instruction.contains("Refine the current rule"));
 }
+
+#[sqlx::test]
+async fn engine_explain_returns_plan_buffers_and_in_memory_conjuncts(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    // A rule with one SQL-pushdown conjunct and one in-memory conjunct (arithmetic).
+    let rule = shop
+        .engine
+        .create(
+            "acme",
+            "Mixed cost rule",
+            Definition::new(
+                "customers",
+                Trigger::Sweep {
+                    schedule: "daily 09:00".parse().unwrap(),
+                },
+            )
+            .condition("overdue_days > 0 && overdue_days * 2 > 4")
+            .action(notify("{{name}}")),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let explained = shop
+        .engine
+        .explain(rule.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(explained.rule, rule.id);
+    assert_eq!(explained.version, 1);
+    assert!(!explained.timed_out);
+    assert_eq!(explained.in_memory, vec!["overdue_days * 2 > 4"]);
+    let plan = explained.plan.expect("EXPLAIN JSON plan");
+    let root = plan.as_array().and_then(|a| a.first()).expect("plan entry");
+    assert!(root.get("Plan").is_some(), "{plan}");
+    assert!(root.get("Execution Time").is_some(), "{plan}");
+    assert!(
+        root["Plan"].get("Shared Hit Blocks").is_some()
+            || root["Plan"].get("Shared Read Blocks").is_some(),
+        "expected BUFFERS output in plan: {plan}"
+    );
+}
+
+#[sqlx::test]
+async fn engine_explain_handles_statement_timeout_cleanly(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = shop
+        .engine
+        .create("acme", "Locked rule", overdue(), None)
+        .await
+        .unwrap();
+
+    // Hold an ACCESS EXCLUSIVE lock on customers so EXPLAIN ANALYZE blocks until
+    // statement_timeout cancels it with SQLSTATE 57014.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE customers IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+    let explained = shop
+        .engine
+        .explain(rule.id, noon().into(), Duration::from_millis(50))
+        .await
+        .unwrap();
+    blocker.rollback().await.unwrap();
+
+    assert_eq!(explained.rule, rule.id);
+    assert_eq!(explained.version, 1);
+    assert!(explained.timed_out);
+    assert!(explained.plan.is_none());
+    assert!(explained.in_memory.is_empty());
+}
+
+#[sqlx::test]
+async fn engine_explain_refuses_role_that_bypasses_rls(pool: PgPool) {
+    struct StaySuperuser;
+    #[async_trait]
+    impl magic_automations::engine::Session for StaySuperuser {
+        async fn begin(
+            &self,
+            _conn: &mut PgConnection,
+            _rule: &magic_automations::engine::Rule,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
+    }
+
+    let shop = shop(pool.clone()).await;
+    let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
+    let engine = Engine::builder(pool, Facts::new(catalog))
+        .session(StaySuperuser)
+        .build();
+    let rule = engine
+        .create("acme", "Superuser", overdue(), None)
+        .await
+        .unwrap();
+    let err = engine
+        .explain(rule.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Facts(magic_automations::Error::BypassesRowSecurity {
+                reason: RlsBypass::Superuser,
+                ..
+            })
+        ),
+        "expected BypassesRowSecurity, got {err:?}"
+    );
+    drop(shop);
+}
+
+#[sqlx::test]
+async fn query_explain_executes_parameterized_statement(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let facts = shop.engine.facts();
+    let query = facts
+        .query("customers")
+        .unwrap()
+        .select("name")
+        .unwrap()
+        .filter("overdue_days > 1 && name == 'Ann'")
+        .unwrap();
+    assert!(query.in_memory().is_empty());
+    let at = magic_automations::At::new(noon().into());
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let plan = query
+        .explain(&mut *tx, &magic_automations::Scope::All, &at)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let root = plan.as_array().and_then(|a| a.first()).expect("plan entry");
+    assert!(root.get("Plan").is_some(), "{plan}");
+    assert!(root.get("Execution Time").is_some(), "{plan}");
+}
