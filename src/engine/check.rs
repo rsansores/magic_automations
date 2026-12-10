@@ -2511,5 +2511,17 @@ mod tests {
         .unwrap_err();
         assert_eq!(empty.part(), "actions[0].content.html");
         assert_eq!(empty.code(), InvalidCode::Empty);
+
+        let too_long = "x".repeat(LONGEST_TEXT + 1);
+        let over = check(
+            &make(Some(&too_long)),
+            &facts,
+            &[],
+            Mode::Save(None, Thresholds::ANY),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(over.part(), "actions[0].content.text.html");
+        assert_eq!(over.code(), InvalidCode::TooLong);
     }
 }

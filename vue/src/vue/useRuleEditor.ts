@@ -793,6 +793,21 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const documentsListed = computed(() => catalogue.value.documents != null)
   const audiences = computed(() => catalogue.value.audiences ?? [])
 
+  /** A message's channel, picked: when switching a text message away from
+   * `email`, email-only fields (`subject` and `html`) are dropped so they
+   * cannot remain attached and uneditable. */
+  const setChannel = (path: ActionPath, channel: string) => {
+    const now = action(path)
+    if (now?.do !== 'send') return
+    if (channel !== 'email' && 'text' in now.content) {
+      const next = { ...now.content.text }
+      delete next.subject
+      delete next.html
+      patch(path, { channel, content: { text: next } })
+    } else {
+      patch(path, { channel })
+    }
+  }
   /** A message's content of `kind`, empty. */
   const setContentKind = (path: ActionPath, kind: 'text' | 'template') =>
     patch(path, {
@@ -1113,6 +1128,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     documents,
     documentsListed,
     audiences,
+    setChannel,
     setContentKind,
     setContent,
     setVariable,

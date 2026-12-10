@@ -104,7 +104,7 @@ describe('the rule editor', () => {
 
     const html = await render(
       DescribeBox,
-      { editor, describe: async () => drafted as Drafted, state },
+      { editor, state },
       {
         busy: ((slotProps: { busy: boolean; cancel: () => void }) =>
           h(
@@ -142,16 +142,24 @@ describe('the rule editor', () => {
     expect(whenHtml).toContain('class="custom-subject">customers:')
     expect(whenHtml).toContain('class="custom-tz">America/Mexico_City')
 
+    let capturedPath: number[] | undefined
+    let capturedUpdate:
+      ((change: { subject?: string | null; text?: string; html?: string | null }) => void) | undefined
     const doHtml = await render(
       DoStep,
       { editor },
       {
-        'email-preview': ((slotProps: { subject: string; text: string; html: string | null }) =>
-          h(
-            'div',
-            { class: 'custom-preview' },
-            `${slotProps.subject}|${slotProps.html}`,
-          )) as unknown as () => unknown,
+        'email-preview': ((slotProps: {
+          subject: string
+          text: string
+          html: string | null
+          path: number[]
+          update: (change: { subject?: string | null; text?: string; html?: string | null }) => void
+        }) => {
+          capturedPath = slotProps.path
+          capturedUpdate = slotProps.update
+          return h('div', { class: 'custom-preview' }, `${slotProps.subject}|${slotProps.html}`)
+        }) as unknown as () => unknown,
       },
     )
     expect(doHtml).toContain('This rule has 2 steps.')
@@ -160,6 +168,17 @@ describe('the rule editor', () => {
     expect(doHtml).toContain('class="ma-action-subtitle"')
     expect(doHtml).toContain('class="custom-preview"')
     expect(doHtml).toContain('{{name}}&#39;s statement|&lt;p&gt;')
+    // Clearing optional subject or html via #email-preview update omits the field instead of leaving "".
+    capturedUpdate!({ subject: '   ', html: '' })
+    const sendAction = editor.action(capturedPath!)!
+    expect(sendAction.do).toBe('send')
+    if (sendAction.do === 'send' && 'text' in sendAction.content) {
+      expect('subject' in sendAction.content.text).toBe(false)
+      expect('html' in sendAction.content.text).toBe(false)
+    } else {
+      throw new Error('expected send text action')
+    }
+    expect(editor.problemsIn(capturedPath!)).toEqual([])
     scope.stop()
   })
 
@@ -320,6 +339,7 @@ describe('the rule editor', () => {
     const step = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('data-part="ask"'))
     const words = text(step)
     expect(words).toContain('Calculated facts')
+    expect(words.match(/Calculated facts/g)).toHaveLength(1)
     expect(step).toContain('<details class="ma-calculated-section" open')
     expect(step).toMatch(/value="open_30d"/)
     expect(step).toContain('>Their orders<')

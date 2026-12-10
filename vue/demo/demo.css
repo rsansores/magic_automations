@@ -316,7 +316,7 @@ input[type='checkbox'] {
   display: grid;
   gap: 10px;
 }
-.ma-describe form {
+.ma-describe-body {
   display: grid;
   gap: 8px;
   justify-items: start;
@@ -333,11 +333,26 @@ input[type='checkbox'] {
   font-size: 15px;
   color: var(--ai);
 }
-.ma-describe button[type='submit'] {
+.ma-describe-submit {
   background: var(--ai);
   border-color: var(--ai);
   color: #fff;
   font-weight: 600;
+}
+.ma-describe-busy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ai);
+}
+.ma-describe-cancel {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-color: #d6c4f8;
+  color: var(--ai);
+  background: var(--card);
 }
 .ma-drafted p {
   margin: 0;
@@ -424,8 +439,21 @@ input[type='checkbox'] {
   margin: 0;
   font-size: 15px;
 }
-.ma-step[data-step='ask'] .ma-step-title {
+.ma-step[data-step='ask'] .ma-step-title,
+.ma-ask-gate .ma-ask-title {
   color: var(--ai);
+}
+.ma-ask-gate {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.ma-ask-title {
+  margin: 0;
+  font-size: 13px;
 }
 .ma-field {
   display: grid;
@@ -498,20 +526,50 @@ input[type='checkbox'] {
   justify-items: start;
   width: 100%;
 }
+.ma-combinator {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--soft);
+}
+.ma-combinator-option {
+  border: 0;
+  border-radius: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: transparent;
+  color: var(--muted);
+}
+.ma-combinator-option + .ma-combinator-option {
+  border-left: 1px solid var(--line);
+}
+.ma-combinator-option[data-active] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .ma-clause {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.ma-and {
+.ma-and,
+.ma-or {
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
-  color: var(--accent);
-  background: var(--accent-soft);
   border-radius: 6px;
   padding: 2px 6px;
+}
+.ma-and {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.ma-or {
+  color: var(--warn);
+  background: var(--warn-soft);
 }
 .ma-remove {
   border-color: transparent;
@@ -530,6 +588,35 @@ input[type='checkbox'] {
 }
 
 /* A rule's own calculated facts. */
+.ma-calculated-section {
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.ma-calculated-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ma-calculated-section[open] > .ma-calculated-summary {
+  margin-bottom: 10px;
+}
+.ma-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
 .ma-calculated {
   display: grid;
   gap: 8px;
@@ -537,6 +624,10 @@ input[type='checkbox'] {
   width: 100%;
   padding-bottom: 12px;
   border-bottom: 1px dashed var(--line);
+}
+.ma-calculated-section .ma-calculated {
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 .ma-calculated-title {
   margin: 0;
@@ -615,6 +706,11 @@ input[type='checkbox'] {
 }
 
 /* Actions, and what runs after them. */
+.ma-actions-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
 .ma-actions {
   list-style: none;
   margin: 0;
@@ -634,13 +730,52 @@ input[type='checkbox'] {
 }
 .ma-action-header {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  align-items: flex-start;
+  gap: 10px;
   width: 100%;
+}
+.ma-action-step-badge {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+.ma-action-heading {
+  display: grid;
+  gap: 2px;
+  margin-right: auto;
+  min-width: 0;
 }
 .ma-action-kind {
   font-weight: 600;
-  margin-right: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.ma-action-step-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.ma-action-subtitle {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ma-action-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
 .ma-action-header button {
   padding: 2px 8px;

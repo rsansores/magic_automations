@@ -56,8 +56,8 @@ export function useCondition(options: ConditionOptions) {
 
   function write(next: Clause[], match: Combinator = combinator.value) {
     clauses.value = next
-    combinator.value = match
-    written = writeCondition(next, typeOf, match)
+    combinator.value = next.length === 0 ? 'all' : match
+    written = writeCondition(next, typeOf, combinator.value)
     options.set(written)
   }
 

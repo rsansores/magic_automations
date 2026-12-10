@@ -17,19 +17,31 @@ import { stepOf } from '../core/rule.js'
 import { useDescribe, type Describe, type DescribeContext } from './useDescribe.js'
 import type { RuleEditor } from './useRuleEditor.js'
 
-const props = defineProps<{
-  editor: RuleEditor
-  describe: (text: string, context: DescribeContext) => Promise<Drafted>
-  /** An external `useDescribe` state, when the host owns it. */
-  state?: Describe
-}>()
+type DescribeBoxProps =
+  | {
+      editor: RuleEditor
+      describe: (text: string, context: DescribeContext) => Promise<Drafted>
+      /** An external `useDescribe` state, when the host owns it. */
+      state?: undefined
+    }
+  | {
+      editor: RuleEditor
+      /** An external `useDescribe` state, when the host owns it. */
+      state: Describe
+      describe?: (text: string, context: DescribeContext) => Promise<Drafted>
+    }
+
+const props = defineProps<DescribeBoxProps>()
 /** What the person wrote: a host may hold it (`v-model:text`). */
 const model = defineModel<string>('text', { default: '' })
 const e = props.editor
 const box =
   props.state ??
   useDescribe({
-    describe: (text, context) => props.describe(text, context),
+    describe: (text, context) => {
+      if (!props.describe) throw new Error('DescribeBox requires either `describe` or `state`.')
+      return props.describe(text, context)
+    },
     fill: e.fill,
     current: () => e.draft.value,
     text: model,

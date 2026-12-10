@@ -14,7 +14,7 @@ defineSlots<{
     text: string
     html: string | null
     path: ActionPath
-    update: (change: { subject?: string; text?: string; html?: string | null }) => void
+    update: (change: { subject?: string | null; text?: string; html?: string | null }) => void
   }) => unknown
 }>()
 

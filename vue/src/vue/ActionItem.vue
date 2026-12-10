@@ -24,7 +24,7 @@ defineSlots<{
     text: string
     html: string | null
     path: ActionPath
-    update: (change: { subject?: string; text?: string; html?: string | null }) => void
+    update: (change: { subject?: string | null; text?: string; html?: string | null }) => void
   }) => unknown
 }>()
 const e = props.editor
@@ -61,12 +61,15 @@ const subtitle = computed(() => {
   return value === key || value.trim() === '' ? null : value
 })
 
-function updateTextContent(change: { subject?: string; text?: string; html?: string | null }) {
+function updateTextContent(change: { subject?: string | null; text?: string; html?: string | null }) {
   if (!text.value) return
   const next: { subject?: string | null; text: string; html?: string | null } = {
     ...text.value,
-    ...(change.subject !== undefined ? { subject: change.subject } : {}),
     ...(change.text !== undefined ? { text: change.text } : {}),
+  }
+  if ('subject' in change) {
+    if (change.subject == null || change.subject.trim() === '') delete next.subject
+    else next.subject = change.subject
   }
   if ('html' in change) {
     if (change.html == null || change.html.trim() === '') delete next.html
@@ -204,7 +207,10 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
     <template v-else-if="send">
       <label class="ma-field">
         <span class="ma-label">{{ t('action.channel') }}</span>
-        <select :value="send.channel" @change="set({ channel: ($event.target as HTMLSelectElement).value })">
+        <select
+          :value="send.channel"
+          @change="e.setChannel(path, ($event.target as HTMLSelectElement).value)"
+        >
           <option v-for="c in e.channels.value" :key="c" :value="c">{{ t(`channel.${c}`) }}</option>
         </select>
       </label>
@@ -245,7 +251,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           :placeholders="placeholders"
           :t="t"
           :fact-name="factName"
-          @update:model-value="e.setContent(path, { text: { ...text, subject: $event } })"
+          @update:model-value="updateTextContent({ subject: $event })"
         />
         <TextField
           :model-value="text.text"

@@ -598,6 +598,64 @@ describe('useRuleEditor', () => {
     expect(e.problems.value).toEqual([])
     scope.stop()
   })
+
+  it('drops email-only subject and html when switching a text send action away from email', () => {
+    const rule: Definition = {
+      ...(rules[2]!.definition as Definition),
+      actions: [
+        {
+          do: 'send',
+          channel: 'email',
+          to: '{{name}}',
+          content: {
+            text: {
+              subject: 'Hello {{name}}',
+              text: 'Plain body',
+              html: '<p>{{missing_fact}}</p>',
+            },
+          },
+        },
+      ],
+    }
+    const { e, scope } = editor(ref(rule))
+    expect(e.problemAt('actions[0].content.html')).not.toBeNull()
+    // Staying on email keeps both subject and html.
+    e.setChannel([0], 'email')
+    expect(e.draft.value.actions[0]).toMatchObject({
+      channel: 'email',
+      content: { text: { subject: 'Hello {{name}}', text: 'Plain body', html: '<p>{{missing_fact}}</p>' } },
+    })
+    // Switching to WhatsApp drops email-only fields and clears the stale html problem.
+    e.setChannel([0], 'whatsapp')
+    expect(e.draft.value.actions[0]).toEqual({
+      do: 'send',
+      channel: 'whatsapp',
+      to: '{{name}}',
+      content: { text: { text: 'Plain body' } },
+    })
+    expect(e.problemAt('actions[0].content.html')).toBeNull()
+    expect(e.problems.value).toEqual([])
+    scope.stop()
+  })
+
+  it('resets the condition combinator back to all when every clause is removed', () => {
+    const rule: Definition = {
+      ...(rules[2]!.definition as Definition),
+      condition: 'vip == true || orders_30d > 2',
+    }
+    const { e, scope } = editor(ref(rule))
+    expect(e.condition.combinator.value).toBe('any')
+    e.condition.remove(1)
+    e.condition.remove(0)
+    expect(e.draft.value.condition).toBeNull()
+    expect(e.condition.combinator.value).toBe('all')
+    e.condition.add('vip')
+    e.condition.update(0, { op: 'is_true' })
+    e.condition.add('orders_30d')
+    e.condition.update(1, { op: 'gt', value: 2 })
+    expect(e.draft.value.condition).toBe('vip == true && orders_30d > 2')
+    scope.stop()
+  })
 })
 
 describe('useRuleEditor, with the owner’s shared facts', () => {

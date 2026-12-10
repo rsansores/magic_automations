@@ -50,7 +50,7 @@ watch(
         {{ editor.t('calculated.title') }}
         <span v-if="calculatedCount > 0" class="ma-count">{{ calculatedCount }}</span>
       </summary>
-      <slot name="facts" :editor="editor"><CalculatedFacts :editor="editor" /></slot>
+      <slot name="facts" :editor="editor"><CalculatedFacts :editor="editor" embedded /></slot>
     </details>
     <slot name="ask" :editor="editor">
       <AskStep :editor="editor" embedded />
