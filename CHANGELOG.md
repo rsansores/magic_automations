@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.0 — unreleased
+## 0.17.0 — 2026-12-10
 
 Iterative AI rule drafting, optional HTML email bodies with safe variable escaping, `AND`/`OR` condition groups in the editor, and host customization slots across the Vue step components.
 
