@@ -535,7 +535,7 @@ fn every_part() -> Value {
                     ]}
                 ]},
             {"do": "send", "channel": "email", "to": "a@b.c",
-                "content": {"text": {"subject": "Hi", "text": "hi"}}},
+                "content": {"text": {"subject": "Hi", "text": "hi", "html": "<p>hi</p>"}}},
             {"do": "execute", "operation": "hold",
                 "input": {"any": ["key", 1, 2.5, true, null, {"deep": "{{id}}"}]}}
         ],
@@ -563,7 +563,7 @@ fn the_least() -> Vec<Value> {
                 "quiet_hours": null},
             "actions": [{"do": "follow_up", "after": "90s", "recheck": null, "then": [
                 {"do": "send", "channel": "chat", "to": "#c", "content": {"text": {
-                    "subject": null, "text": "x"}}},
+                    "subject": null, "text": "x", "html": null}}},
                 {"do": "send", "channel": "email", "to": "x", "content": {"template": {
                     "name": "x", "language": null}}},
                 {"do": "document", "kind": "k"},

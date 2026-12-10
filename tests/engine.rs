@@ -445,6 +445,7 @@ fn whatsapp(text: &str) -> Action {
         content: Content::Text {
             subject: None,
             text: text.into(),
+            html: None,
         },
     }
 }
@@ -456,6 +457,7 @@ fn email(text: &str) -> Action {
         content: Content::Text {
             subject: Some("Your account".into()),
             text: text.into(),
+            html: None,
         },
     }
 }
@@ -5671,4 +5673,90 @@ async fn a_format_that_does_not_write_its_fact_is_refused_when_saved(pool: PgPoo
             "{text}"
         );
     }
+}
+
+#[sqlx::test]
+async fn an_email_with_html_delivers_escaped_facts_in_body_html(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    sqlx::query(
+        "UPDATE customers SET name = 'Ann & <script>alert(1)</script>', overdue_days = 3 WHERE id = 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rule = shop
+        .engine
+        .create(
+            "acme",
+            "HTML reminder",
+            Definition::new("customers", Trigger::Manual).action(Action::Send {
+                channel: Channel::Email,
+                to: "{{email}}".into(),
+                content: Content::Text {
+                    subject: Some("Hello {{name}}".into()),
+                    text: "Hi {{name}}, overdue {{overdue_days}}d".into(),
+                    html: Some(
+                        "<p>Hi <strong>{{name}}</strong>, overdue {{overdue_days}}d</p>".into(),
+                    ),
+                },
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    shop.engine.activate(rule.id).await.unwrap();
+    shop.engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "html-1", None)
+        .await
+        .unwrap();
+    while shop.engine.work().await.unwrap() > 0 {}
+    let sent = shop.outbox.sent("email");
+    assert_eq!(sent.len(), 1);
+    let magic_channels::Content::Body(body) = &sent[0].content else {
+        panic!("expected Body content, got {:?}", sent[0].content);
+    };
+    assert_eq!(
+        body.subject.as_deref(),
+        Some("Hello Ann & <script>alert(1)</script>")
+    );
+    assert_eq!(body.text, "Hi Ann & <script>alert(1)</script>, overdue 3d");
+    assert_eq!(
+        body.html.as_deref(),
+        Some("<p>Hi <strong>Ann &amp; &lt;script&gt;alert(1)&lt;/script&gt;</strong>, overdue 3d</p>")
+    );
+}
+
+#[sqlx::test]
+async fn describe_with_refines_an_existing_rule(pool: PgPool) {
+    let shop = shop(pool).await;
+    *shop.oracle.draft.lock().unwrap() = json!({
+        "definition": {
+            "subject": "customers",
+            "trigger": {"on": "sweep", "schedule": "daily 09:00"},
+            "condition": "overdue_days > 0 || name == 'Ann'",
+            "actions": [{"do": "notify", "audience": "sales", "title": "{{name}}", "body": "Overdue"}],
+        },
+        "unresolved": [],
+    });
+    let current = overdue();
+    let drafted = shop
+        .engine
+        .describe_with(
+            "acme",
+            "Also fire if the customer is named Ann",
+            &Vocabulary::default(),
+            Some(&current),
+        )
+        .await
+        .unwrap();
+    assert!(drafted.missing.is_empty(), "{:?}", drafted.missing);
+    assert_eq!(
+        drafted.definition.condition.as_deref(),
+        Some("overdue_days > 0 || name == 'Ann'")
+    );
+    let asked = shop.oracle.drafts.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].current.as_ref(), Some(&current));
+    assert!(asked[0].description.contains("overdue_days > 0"));
+    assert!(asked[0].instruction.contains("Refine the current rule"));
 }

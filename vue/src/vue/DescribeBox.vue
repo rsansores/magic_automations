@@ -14,37 +14,60 @@ import type { Drafted } from '../core/contract/types.js'
 import { gapMessage, LONGEST_DESCRIPTION } from '../core/describe.js'
 import { amount } from '../core/format.js'
 import { stepOf } from '../core/rule.js'
-import { useDescribe } from './useDescribe.js'
+import { useDescribe, type Describe, type DescribeContext } from './useDescribe.js'
 import type { RuleEditor } from './useRuleEditor.js'
 
-const props = defineProps<{ editor: RuleEditor; describe: (text: string) => Promise<Drafted> }>()
+type DescribeBoxProps =
+  | {
+      editor: RuleEditor
+      describe: (text: string, context: DescribeContext) => Promise<Drafted>
+      /** An external `useDescribe` state, when the host owns it. */
+      state?: undefined
+    }
+  | {
+      editor: RuleEditor
+      /** An external `useDescribe` state, when the host owns it. */
+      state: Describe
+      describe?: (text: string, context: DescribeContext) => Promise<Drafted>
+    }
+
+const props = defineProps<DescribeBoxProps>()
 /** What the person wrote: a host may hold it (`v-model:text`). */
 const model = defineModel<string>('text', { default: '' })
 const e = props.editor
-const box = useDescribe({
-  describe: (text) => props.describe(text),
-  fill: e.fill,
-  current: () => e.draft.value,
-  text: model,
-})
-const { text, busy, error, drafted, stale, tooLong, canDescribe, submit, fillAnyway } = box
+const box =
+  props.state ??
+  useDescribe({
+    describe: (text, context) => {
+      if (!props.describe) throw new Error('DescribeBox requires either `describe` or `state`.')
+      return props.describe(text, context)
+    },
+    fill: e.fill,
+    current: () => e.draft.value,
+    text: model,
+  })
+const { text, busy, error, drafted, stale, tooLong, canDescribe, submit, cancel, fillAnyway } = box
 const cost = computed(() =>
   drafted.value && drafted.value.cost.amount > 0
     ? e.t('describe.cost', { amount: amount(drafted.value.cost.amount, e.locale.value) })
     : null,
 )
+defineSlots<{
+  busy?: (props: { busy: boolean; cancel: () => void }) => unknown
+}>()
 defineExpose({ box })
 </script>
 
 <template>
   <section class="ma-describe" :aria-busy="busy">
     <h3 class="ma-describe-title">{{ e.t('describe.title') }}</h3>
-    <form @submit.prevent="submit()">
+    <div class="ma-describe-body">
       <label class="ma-field">
         <span class="ma-label">{{ e.t('describe.label') }}</span>
         <textarea
           v-model="text"
           rows="3"
+          :disabled="busy"
           :placeholder="e.t('describe.placeholder')"
           :aria-invalid="tooLong || undefined"
           @keydown.enter.ctrl.prevent="submit()"
@@ -55,10 +78,18 @@ defineExpose({ box })
         {{ e.t('describe.too_long', { most: LONGEST_DESCRIPTION }) }}
       </p>
       <p class="ma-hint">{{ e.t('describe.hint') }}</p>
-      <button type="submit" :disabled="!canDescribe">
+      <button type="button" class="ma-describe-submit" :disabled="!canDescribe" @click="submit()">
         {{ e.t(busy ? 'describe.busy' : 'describe.submit') }}
       </button>
-    </form>
+    </div>
+    <div v-if="busy" class="ma-describe-busy" role="status" aria-live="polite">
+      <slot name="busy" :busy="busy" :cancel="cancel">
+        <span>{{ e.t('describe.busy') }}</span>
+        <button type="button" class="ma-describe-cancel" @click="cancel()">
+          {{ e.t('describe.cancel') }}
+        </button>
+      </slot>
+    </div>
     <p v-if="error" class="ma-problem" role="alert">{{ e.t('describe.failed', { reason: error }) }}</p>
     <p v-else-if="stale" class="ma-drafted" role="status">
       {{ e.t('describe.stale') }}

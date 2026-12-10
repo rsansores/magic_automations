@@ -10,7 +10,7 @@ import FormulaTerm from './FormulaTerm.vue'
 import ProblemList from './ProblemList.vue'
 import type { RuleEditor } from './useRuleEditor.js'
 
-const props = defineProps<{ editor: RuleEditor }>()
+const props = defineProps<{ editor: RuleEditor; embedded?: boolean }>()
 const e = props.editor
 const facts = computed(() => e.ownFacts.value)
 /** The name a fact had when its field was entered: what names it says it. */
@@ -19,7 +19,7 @@ const started = ref<string>()
 
 <template>
   <div class="ma-calculated">
-    <h4 class="ma-calculated-title">{{ e.t('calculated.title') }}</h4>
+    <h4 v-if="!embedded" class="ma-calculated-title">{{ e.t('calculated.title') }}</h4>
     <p class="ma-hint">{{ e.t('calculated.hint') }}</p>
     <div
       v-for="(fact, index) in facts"

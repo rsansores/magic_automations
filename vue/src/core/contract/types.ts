@@ -489,7 +489,13 @@ subject?: string | null,
 /**
  * The text.
  */
-text: string, } };
+text: string, 
+/**
+ * An HTML version of the message, for an email: every `{{…}}` fills
+ * as in `text`, with each interpolated value HTML-escaped so row
+ * data cannot inject markup.
+ */
+html?: string | null, } };
 
 /**
  * A template's variable and its value.

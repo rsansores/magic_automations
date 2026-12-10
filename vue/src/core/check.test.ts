@@ -154,4 +154,29 @@ describe('a draft', () => {
     ])
     expect(problemsOf({ ...draft, actions: [nest(3)] }, catalogue)).toEqual([])
   })
+
+  it('checks Content::Text.html placeholders and bounds and OR conditions', () => {
+    const draft: Definition = {
+      ...emptyDefinition('customers'),
+      condition: 'vip == true || nonexistent > 1',
+      actions: [
+        {
+          do: 'send',
+          channel: 'email',
+          to: 'a@example.com',
+          content: {
+            text: {
+              subject: 'Hi {{name}}',
+              text: 'Hello {{name}}',
+              html: '<p>{{missing_fact}}</p>',
+            },
+          },
+        },
+      ],
+    }
+    expect(problemsOf(draft, catalogue).map((p) => [p.part, p.code])).toEqual([
+      ['condition', 'unknown_fact'],
+      ['actions[0].content.html', 'placeholder'],
+    ])
+  })
 })

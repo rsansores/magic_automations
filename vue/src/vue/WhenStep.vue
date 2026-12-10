@@ -3,7 +3,9 @@
 // the catalogue's, a schedule that fires when the condition becomes true of
 // a row, or only when asked.
 import { computed, useId } from 'vue'
+import type { ListedSubject } from '../core/contract/types.js'
 import { UNITS, type Unit } from '../core/durations.js'
+import type { Names } from '../core/names.js'
 import type { TriggerKind } from '../core/rule.js'
 import { numberOf } from '../core/values.js'
 import ProblemList from './ProblemList.vue'
@@ -11,6 +13,23 @@ import type { RuleEditor } from './useRuleEditor.js'
 import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{ editor: RuleEditor }>()
+defineSlots<{
+  subject?: (props: {
+    value: string
+    subjects: ListedSubject[]
+    names: Names
+    update: (subject: string) => void
+    problem: string | null
+    editor: RuleEditor
+  }) => unknown
+  'time-zone'?: (props: {
+    value: string
+    update: (timeZone: string) => void
+    problem: string | null
+    editor: RuleEditor
+  }) => unknown
+  after?: () => unknown
+}>()
 const e = props.editor
 const t = e.t
 const kinds: TriggerKind[] = ['event', 'sweep', 'manual']
@@ -29,19 +48,30 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
 <template>
   <section class="ma-step" data-step="when">
     <h3 class="ma-step-title">{{ t('step.when') }}</h3>
-    <label class="ma-field" :data-invalid="e.problemAt('subject') ? '' : undefined">
+    <div class="ma-field" :data-invalid="e.problemAt('subject') ? '' : undefined">
       <span class="ma-label">{{ t('trigger.subject') }}</span>
-      <select
+      <slot
+        name="subject"
         :value="e.draft.value.subject"
-        @change="e.setSubject(($event.target as HTMLSelectElement).value)"
+        :subjects="e.subjects.value"
+        :names="e.names.value"
+        :update="e.setSubject"
+        :problem="e.problemAt('subject')"
+        :editor="e"
       >
-        <option v-if="!e.subject.value" :value="e.draft.value.subject">{{ e.draft.value.subject }}</option>
-        <option v-for="s in e.subjects.value" :key="s.name" :value="s.name">
-          {{ e.names.value.subject(s.name) }}
-        </option>
-      </select>
+        <select
+          :aria-label="t('trigger.subject')"
+          :value="e.draft.value.subject"
+          @change="e.setSubject(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-if="!e.subject.value" :value="e.draft.value.subject">{{ e.draft.value.subject }}</option>
+          <option v-for="s in e.subjects.value" :key="s.name" :value="s.name">
+            {{ e.names.value.subject(s.name) }}
+          </option>
+        </select>
+      </slot>
       <span v-if="e.problemAt('subject')" class="ma-problem" role="alert">{{ e.problemAt('subject') }}</span>
-    </label>
+    </div>
     <fieldset class="ma-choices">
       <label v-for="kind in kinds" :key="kind">
         <input
@@ -161,17 +191,26 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
       <p class="ma-hint">{{ t('trigger.sweep.detail') }}</p>
     </template>
 
-    <label class="ma-field" :data-invalid="e.problemAt('time_zone') ? '' : undefined">
+    <div class="ma-field" :data-invalid="e.problemAt('time_zone') ? '' : undefined">
       <span class="ma-label">{{ t('trigger.time_zone') }}</span>
-      <input
-        type="text"
+      <slot
+        name="time-zone"
         :value="e.draft.value.time_zone"
-        @change="e.setTimeZone(($event.target as HTMLInputElement).value)"
-      />
+        :update="e.setTimeZone"
+        :problem="e.problemAt('time_zone')"
+        :editor="e"
+      >
+        <input
+          type="text"
+          :aria-label="t('trigger.time_zone')"
+          :value="e.draft.value.time_zone"
+          @change="e.setTimeZone(($event.target as HTMLInputElement).value)"
+        />
+      </slot>
       <span v-if="e.problemAt('time_zone')" class="ma-problem" role="alert">{{
         e.problemAt('time_zone')
       }}</span>
-    </label>
+    </div>
     <ProblemList :problems="e.problemsLeft('when', SHOWN)" />
     <slot name="after" />
   </section>

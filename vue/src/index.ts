@@ -50,7 +50,7 @@ export type { RunLog as RunLogState } from './vue/useRunLog.js'
 export { useFactCatalogue } from './vue/useFactCatalogue.js'
 export type { FactCatalogue as FactCatalogueState, FactCatalogueOptions } from './vue/useFactCatalogue.js'
 export { useDescribe } from './vue/useDescribe.js'
-export type { Describe as DescribeState, DescribeOptions } from './vue/useDescribe.js'
+export type { Describe as DescribeState, DescribeContext, DescribeOptions } from './vue/useDescribe.js'
 export { useSpeech } from './vue/i18n.js'
 export type { Speech } from './vue/i18n.js'
 

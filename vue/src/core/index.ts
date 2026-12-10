@@ -38,8 +38,9 @@ export {
   writeClause,
   writeCondition,
   readCondition,
+  readConditionGroup,
 } from './condition.js'
-export type { Operator, Operand, Literal, Clause } from './condition.js'
+export type { Operator, Operand, Literal, Clause, Combinator, ConditionGroup } from './condition.js'
 export {
   UNITS,
   MOST_TIMES,

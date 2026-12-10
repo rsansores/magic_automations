@@ -59,9 +59,13 @@ describe('the sentence a rule reads as', () => {
     expect(sentenceOf(recheck, english).actions).toBe('after 1 day, if it still holds')
   })
 
-  it('says a condition that is more than clauses as one that holds', () => {
-    const sentence = sentenceOf({ ...welcome, condition: 'vip || orders_30d > 2' }, english)
-    expect(sentence.conditions).toEqual(['its condition holds'])
+  it('says OR conditions as a disjunction and complex conditions as one that holds', () => {
+    const orSentence = sentenceOf({ ...welcome, condition: 'vip || orders_30d > 2' }, english)
+    expect(orSentence.conditions).toEqual(['vip', 'orders_30d is more than 2'])
+    expect(orSentence.text).toContain('where vip or orders_30d is more than 2')
+
+    const complex = sentenceOf({ ...welcome, condition: 'vip && orders_30d > 2 || name == "Ann"' }, english)
+    expect(complex.conditions).toEqual(['its condition holds'])
   })
 
   it('is said in the host’s words, of its own names', () => {

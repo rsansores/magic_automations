@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.17.0 — unreleased
+
+Iterative AI rule drafting, optional HTML email bodies with safe variable escaping, `AND`/`OR` condition groups in the editor, and host customization slots across the Vue step components.
+
+- **`Engine::describe_with`** (`owner`, `description`, `vocabulary`, `current: Option<&Definition>`): refines an existing rule or draft when `current` is `Some`, handing the current rule's JSON alongside the requested change as data in `DraftRequest::description` (and on **`DraftRequest::current`**) with refinement guidance in `DraftRequest::instruction` so untouched parts are preserved. `Engine::describe` delegates with `None`.
+- **`Content::Text.html`** (`Option<String>`, `#[serde(default, skip_serializing_if = "Option::is_none")]`): optional HTML email body, validated for length and placeholders at `actions[i].content.html`, tracked and rewritten by `shared_uses` / `rename_shared`, included in the AI draft JSON schema and `AutomationTextContent` OpenAPI schema, filled with every interpolated `{{…}}` value HTML-escaped (`&`, `<`, `>`, `"`, `'`) while preserving template markup, and delivered via `magic_channels::Body::html`.
+- **`AND` / `OR` conditions**: the AI draft prompt documents `||` alongside `&&`, and `magic_automations_vue` supports single-combinator `all` (`&&`) and `any` (`||`) condition groups (`Combinator`, `ConditionGroup`, `readConditionGroup`, `writeCondition(..., match)`), preserving mixed `&&`/`||` expressions as raw CEL text.
+- **`magic_automations_vue`**:
+  - `DescribeBox` renders without a nested `<form>` element, disables its textarea while drafting, exposes a `#busy` slot (`{ busy, cancel }`), accepts an optional external `state`, and `useDescribe` passes `{ signal }` (`DescribeContext`) to `describe` with `cancel()` support.
+  - `WhenStep` exposes `#subject` and `#time-zone` slots (with current value, `update` handler, and `problem`); `DoStep` / `ActionList` / `ActionItem` expose `#email-preview` (`{ subject, text, html, path, update }`) for email text actions at any nesting depth; `RuleEditor` forwards all of them.
+  - `OnlyIfStep` renders condition clauses (with an `All (AND)` / `Any (OR)` toggle when there are two or more clauses) above a collapsible `<details>` calculated-facts section and folds the optional AI yes/no gate inside the step (`AskStep` `embedded` prop) so `RuleEditor` renders four contiguous steps (`when`, `only_if`, `do`, `limits`).
+  - `DoStep` / `ActionItem` render actions as numbered vertical step cards (step index, total count, summary `action.count`, and optional `action.<kind>.detail` subtitle from `messages`) and hide the `document` action option when `catalogue.documents` is an empty list.
+
+Upgrading:
+
+- **Breaking for Rust callers constructing `Content::Text` with struct literal syntax**: add `html: None` (or `html: Some(...)`). Serialized JSON without `"html"` reads back identically with `html: None`.
+- **`RuleEditor` renders four steps instead of five**: the optional AI yes/no gate now lives inside `OnlyIfStep` (`data-part="ask"`), removing the standalone `data-step="ask"` step card; `AskStep` remains exported for standalone use.
+- **`DescribeBox` no longer renders a `<form>` or `button[type="submit"]`**: hosts styling `.ma-describe form` or `.ma-describe button[type='submit']` should target `.ma-describe-body` and `.ma-describe-submit`.
+- Hosts providing custom translations can add `condition.or`, `condition.match`, `condition.match.all`, `condition.match.any`, `describe.cancel`, `action.count`, `action.step`, and `action.<kind>.detail`.
+
 ## 0.16.0 — 2026-12-09
 
 A drafted rule says what it lacks as data, names nothing an application

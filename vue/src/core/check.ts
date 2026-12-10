@@ -7,7 +7,7 @@
 
 import type { Action, Definition, Format, Interval, Invalid, InvalidCode } from './contract/types.js'
 import { factAt, subjectOf, thresholdsOf, type Catalogue } from './catalogue.js'
-import { readCondition, clauseProblem } from './condition.js'
+import { readConditionGroup, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
 import { parseInterval, parseSchedule, parseTimeOfDay } from './durations.js'
 import {
@@ -85,6 +85,7 @@ function texts(action: Action): [string, string][] {
                 ? [['content', content.text.subject] as [string, string]]
                 : []),
               ['content', content.text.text],
+              ...(content.text.html != null ? [['content.html', content.text.html] as [string, string]] : []),
             ]
       return [['to', action.to], ...of]
     }
@@ -235,7 +236,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
   /** The clauses of a condition, each about a fact there is, with a value
    * of its type. */
   const condition = (part: string, cel: string | null | undefined) =>
-    readCondition(cel)?.forEach((clause) => {
+    readConditionGroup(cel)?.clauses.forEach((clause) => {
       const fact = subject ? factAt(listing, definition.subject, clause.fact) : undefined
       if (subject && !fact) add(part, 'unknown_fact', { fact: clause.fact })
       else if (clauseProblem(clause, fact?.valueType)) add(part, 'clause_value', { fact: clause.fact })
@@ -398,7 +399,7 @@ function factProblem(
     } else if (a.window != null || a.function === 'last') return { at: '.time', code: 'missing_time' }
     if (a.filter != null) {
       if (a.filter.trim() === '') return { at: '.filter', code: 'empty' }
-      for (const clause of readCondition(a.filter) ?? []) {
+      for (const clause of readConditionGroup(a.filter)?.clauses ?? []) {
         const of = field(clause.fact)
         if (!of) return { at: '.filter', code: 'unknown_fact', params: { fact: clause.fact } }
         if (clauseProblem(clause, of.valueType))

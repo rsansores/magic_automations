@@ -25,7 +25,8 @@ export default [
               "content": {
                 "text": {
                   "subject": "{{name}}'s statement",
-                  "text": "{{name}} has not ordered in 30 days: {{document.url}}"
+                  "text": "{{name}} has not ordered in 30 days: {{document.url}}",
+                  "html": "<p><strong>{{name}}</strong> has not ordered in 30 days: <a href=\"{{document.url}}\">statement</a></p>"
                 }
               }
             }
@@ -77,7 +78,8 @@ export default [
               "content": {
                 "text": {
                   "subject": "{{name}}'s statement",
-                  "text": "{{name}} has not ordered in 30 days: {{document.url}}"
+                  "text": "{{name}} has not ordered in 30 days: {{document.url}}",
+                  "html": "<p><strong>{{name}}</strong> has not ordered in 30 days: <a href=\"{{document.url}}\">statement</a></p>"
                 }
               }
             }
@@ -133,7 +135,8 @@ export default [
               "content": {
                 "text": {
                   "subject": "{{name}}'s statement",
-                  "text": "{{name}} has not ordered in 30 days: {{document.url}}"
+                  "text": "{{name}} has not ordered in 30 days: {{document.url}}",
+                  "html": "<p><strong>{{name}}</strong> has not ordered in 30 days: <a href=\"{{document.url}}\">statement</a></p>"
                 }
               }
             }

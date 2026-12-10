@@ -1,19 +1,40 @@
 <script setup lang="ts">
 // The actions under one place of the rule — its own, or what runs after an
-// action — each drawn with what runs after it inside it, and a picker that
-// adds one more.
+// action — each drawn as a numbered step card with what runs after it inside
+// it, and a picker that adds one more.
 import { computed } from 'vue'
 import { ACTION_KINDS, actionAt, thenOf, type ActionKind, type ActionPath } from '../core/rule.js'
 import ActionItem from './ActionItem.vue'
 import type { RuleEditor } from './useRuleEditor.js'
 
 const props = defineProps<{ editor: RuleEditor; parent: ActionPath }>()
+defineSlots<{
+  'email-preview'?: (props: {
+    subject: string
+    text: string
+    html: string | null
+    path: ActionPath
+    update: (change: { subject?: string | null; text?: string; html?: string | null }) => void
+  }) => unknown
+}>()
+
 const actions = computed(() => {
   const draft = props.editor.draft.value
   if (props.parent.length === 0) return draft.actions
   const parent = actionAt(draft, props.parent)
   return parent ? thenOf(parent) : []
 })
+
+const availableKinds = computed(() =>
+  ACTION_KINDS.filter(
+    (kind) =>
+      !(
+        kind === 'document' &&
+        props.editor.documentsListed.value &&
+        props.editor.documents.value.length === 0
+      ),
+  ),
+)
 
 function add(event: Event) {
   const select = event.target as HTMLSelectElement
@@ -24,8 +45,12 @@ function add(event: Event) {
 
 <template>
   <ol class="ma-actions" :data-depth="parent.length">
-    <li v-for="(_, index) in actions" :key="`${parent.join('.')}.${index}`">
-      <ActionItem :editor="editor" :path="[...parent, index]" :count="actions.length" />
+    <li v-for="(_, index) in actions" :key="`${parent.join('.')}.${index}`" class="ma-action-step">
+      <ActionItem :editor="editor" :path="[...parent, index]" :count="actions.length">
+        <template v-if="$slots['email-preview']" #email-preview="slotProps">
+          <slot name="email-preview" v-bind="slotProps" />
+        </template>
+      </ActionItem>
     </li>
   </ol>
   <select
@@ -34,6 +59,8 @@ function add(event: Event) {
     @change="add"
   >
     <option value="">{{ editor.t(parent.length === 0 ? 'action.add' : 'action.add_after') }}</option>
-    <option v-for="kind in ACTION_KINDS" :key="kind" :value="kind">{{ editor.t(`action.${kind}`) }}</option>
+    <option v-for="kind in availableKinds" :key="kind" :value="kind">
+      {{ editor.t(`action.${kind}`) }}
+    </option>
   </select>
 </template>

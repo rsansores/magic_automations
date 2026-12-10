@@ -10,7 +10,7 @@ import ProblemList from './ProblemList.vue'
 import TextField from './TextField.vue'
 import type { RuleEditor } from './useRuleEditor.js'
 
-const props = defineProps<{ editor: RuleEditor }>()
+const props = defineProps<{ editor: RuleEditor; embedded?: boolean }>()
 const e = props.editor
 const ask = computed(() => e.draft.value.ask)
 const factName = (path: string) => e.names.value.fact(e.draft.value.subject, path)
@@ -28,8 +28,15 @@ const SHOWN = ['ask.question', 'ask.facts', 'ask.threshold']
 </script>
 
 <template>
-  <section class="ma-step" data-step="ask">
-    <h3 class="ma-step-title">{{ e.t('step.ask') }}</h3>
+  <component
+    :is="embedded ? 'div' : 'section'"
+    :class="embedded ? 'ma-ask-gate' : 'ma-step'"
+    :data-step="embedded ? undefined : 'ask'"
+    :data-part="embedded ? 'ask' : undefined"
+    :data-active="ask ? '' : undefined"
+  >
+    <h4 v-if="embedded" class="ma-ask-title">{{ e.t('step.ask') }}</h4>
+    <h3 v-else class="ma-step-title">{{ e.t('step.ask') }}</h3>
     <template v-if="ask">
       <TextField
         :model-value="ask.question"
@@ -109,5 +116,5 @@ const SHOWN = ['ask.question', 'ask.facts', 'ask.threshold']
     </template>
     <ProblemList :problems="e.problemsLeft('ask', SHOWN)" />
     <slot name="after" />
-  </section>
+  </component>
 </template>

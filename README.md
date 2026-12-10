@@ -884,7 +884,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
         .action(Action::Send {
             channel: Channel::WhatsApp,
             to: "{{phone}}".into(),
-            content: Content::Text { subject: None, text: "{{name}}, your account is overdue.".into() },
+            content: Content::Text { subject: None, text: "{{name}}, your account is overdue.".into(), html: None },
         })
         .action(Action::FollowUp {
             after: Interval::days(3),
@@ -1171,7 +1171,11 @@ async fn restore(engine: &Engine, pool: &sqlx::PgPool, rule: RuleId) -> Result<(
 ### Describing a rule in words
 
 `Engine::describe(owner, description, vocabulary)` drafts a rule from what
-a person writes. The crate builds the instruction itself — the facts, with
+a person writes, and `Engine::describe_with(owner, description, vocabulary, current)`
+refines an existing rule or draft when `current` is `Some(&definition)`
+(handing the current rule's JSON alongside the requested change as data in
+`DraftRequest::description` and on `DraftRequest::current`, so untouched
+parts stay as they are). The crate builds the instruction itself — the facts, with
 their types, descriptions and relations (`Facts::listing`: the schema,
 never a row); the `Vocabulary` only your app knows, which is the editor's
 catalogue without its facts (events, operations and their input's JSON
