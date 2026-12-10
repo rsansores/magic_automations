@@ -491,4 +491,33 @@ mod tests {
         assert_eq!(rule.rename_shared(&facts, &shared, "nothing", "x"), rule);
         assert_eq!(rule.rename_shared(&facts, &[], "spent", "x"), rule);
     }
+
+    #[test]
+    fn html_content_placeholders_are_tracked_and_renamed() {
+        let facts = Facts::new(sample());
+        let shared = [spent()];
+        let rule = Definition::new("customers", Trigger::Manual).action(Action::Send {
+            channel: crate::engine::Channel::Email,
+            to: "a@example.com".into(),
+            content: crate::engine::Content::Text {
+                subject: Some("Summary".into()),
+                text: "Plain text".into(),
+                html: Some("<p>Spent: <strong>{{spent | money}}</strong></p>".into()),
+            },
+        });
+        assert_eq!(rule.shared_uses(&facts, &shared), ["spent"]);
+        let renamed = rule.rename_shared(&facts, &shared, "spent", "spent_total");
+        assert_eq!(
+            renamed.actions[0],
+            Action::Send {
+                channel: crate::engine::Channel::Email,
+                to: "a@example.com".into(),
+                content: crate::engine::Content::Text {
+                    subject: Some("Summary".into()),
+                    text: "Plain text".into(),
+                    html: Some("<p>Spent: <strong>{{spent_total | money}}</strong></p>".into()),
+                },
+            }
+        );
+    }
 }

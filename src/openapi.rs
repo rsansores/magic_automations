@@ -1137,6 +1137,14 @@ fn text_content() -> RefOr<Schema> {
             text_or_null(1, "The subject, for an email. None when absent."),
         )
         .property("text", text(1, "The text."))
+        .property(
+            "html",
+            text_or_null(
+                1,
+                "An HTML version of the message, for an email: each `{{…}}` value is \
+                 HTML-escaped when filled. None when absent.",
+            ),
+        )
         .required("text")
         .into()
 }

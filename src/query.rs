@@ -1709,4 +1709,64 @@ mod tests {
         let (base, _) = sql.split_once(" SELECT ").unwrap();
         assert!(base.contains("WHERE true AND"), "{base}");
     }
+
+    #[test]
+    fn or_conditions_validate_compile_to_parameterized_sql_and_fall_back_to_memory() {
+        let facts = facts();
+        // Parameterized SQL for OR conditions.
+        let sql_or = facts
+            .query("orders")
+            .unwrap()
+            .filter("status == 'open' || total > 100.0")
+            .unwrap();
+        assert_eq!(sql_or.in_database(), ["status == 'open' || total > 100.0"]);
+        assert!(sql_or.in_memory().is_empty());
+        let stmt = sql_or.statement(&Scope::All, &at()).unwrap();
+        assert!(stmt.sql().contains(" OR "), "{}", stmt.sql());
+        assert_eq!(stmt.parameters(), 2);
+        assert!(!stmt.sql().contains("open"), "{}", stmt.sql());
+
+        // Catalogue validation rejects unknown facts and invalid enum values on either side of OR.
+        assert!(facts
+            .check("orders", "status == 'open' || nonexistent > 1")
+            .is_err());
+        assert!(facts
+            .check("orders", "total > 10.0 || status == 'bogus'")
+            .is_err());
+
+        // When one branch of OR cannot run in SQL (e.g. arithmetic), the OR conjunct runs in memory.
+        let mem_or = facts
+            .query("orders")
+            .unwrap()
+            .filter("status == 'open' || total * 2.0 > 500.0")
+            .unwrap();
+        assert!(mem_or.in_database().is_empty());
+        assert_eq!(
+            mem_or.in_memory(),
+            ["status == 'open' || total * 2.0 > 500.0"]
+        );
+        let mut ctx = cel::Context::default();
+        ctx.add_variable_from_value("now", at().cel_now());
+        // Row where first branch holds, second does not -> holds.
+        let row_left = mem_or.evaluate(
+            vec![Value::from("o1")],
+            vec![Value::from("open"), Value::Double(10.0)],
+            &ctx,
+        );
+        assert!(row_left.holds());
+        // Row where first branch is false, second holds -> holds.
+        let row_right = mem_or.evaluate(
+            vec![Value::from("o2")],
+            vec![Value::from("paid"), Value::Double(300.0)],
+            &ctx,
+        );
+        assert!(row_right.holds());
+        // Row where neither holds -> does not hold.
+        let row_neither = mem_or.evaluate(
+            vec![Value::from("o3")],
+            vec![Value::from("paid"), Value::Double(10.0)],
+            &ctx,
+        );
+        assert!(!row_neither.holds());
+    }
 }

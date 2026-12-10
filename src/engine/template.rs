@@ -328,6 +328,33 @@ pub(crate) fn fill(text: &str, variables: &Variables) -> Result<String, String> 
     magic_channels::render(text, variables).map_err(|e| e.to_string())
 }
 
+/// Escapes `&`, `<`, `>`, `"` and `'` for HTML text and quoted attributes.
+pub(crate) fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// `html`, every name filled from `variables` with each interpolated value
+/// HTML-escaped so row data cannot inject markup while the template's own
+/// HTML stays intact.
+pub(crate) fn fill_html(html: &str, variables: &Variables) -> Result<String, String> {
+    let escaped: Variables = variables
+        .iter()
+        .map(|(k, v)| (k.clone(), escape_html(v)))
+        .collect();
+    fill(html, &escaped)
+}
+
 /// `value`, every string in it filled.
 pub(crate) fn fill_json(
     value: &serde_json::Value,
@@ -388,9 +415,14 @@ pub(crate) fn texts(action: &Action) -> Vec<(&'static str, String)> {
                 super::Content::Template { variables, .. } => {
                     out.extend(variables.iter().map(|v| ("content", v.value.clone())));
                 }
-                super::Content::Text { subject, text } => {
+                super::Content::Text {
+                    subject,
+                    text,
+                    html,
+                } => {
                     out.extend(subject.iter().map(|s| ("content", s.clone())));
                     out.push(("content", text.clone()));
+                    out.extend(html.iter().map(|h| ("content.html", h.clone())));
                 }
             }
             out
@@ -441,6 +473,30 @@ mod tests {
         );
         assert_eq!(names("{{a}} {{ b.c }} {{a}}"), ["a", "b.c"]);
         assert!(is_context("ai.answer") && is_context("document.url") && !is_context("aim"));
+    }
+
+    #[test]
+    fn html_is_filled_with_escaped_values_keeping_template_markup() {
+        let variables = Variables::from([
+            (
+                "customer.name".to_owned(),
+                "O'Brien & <script>alert(\"x\")</script>".to_owned(),
+            ),
+            (
+                "document.url".to_owned(),
+                "https://example.com/doc?a=1&b=2".to_owned(),
+            ),
+        ]);
+        let rendered = fill_html(
+            "<p>Hello <strong>{{customer.name}}</strong>, <a href=\"{{document.url}}\">view</a></p>",
+            &variables,
+        )
+        .unwrap();
+        assert_eq!(
+            rendered,
+            "<p>Hello <strong>O&#39;Brien &amp; &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;</strong>, <a href=\"https://example.com/doc?a=1&amp;b=2\">view</a></p>"
+        );
+        assert!(fill_html("<p>{{missing}}</p>", &variables).is_err());
     }
 
     #[test]

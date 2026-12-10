@@ -165,6 +165,7 @@ pub magic_automations::engine::Content::Template::language: core::option::Option
 pub magic_automations::engine::Content::Template::name: alloc::string::String
 pub magic_automations::engine::Content::Template::variables: alloc::vec::Vec<magic_automations::engine::Variable>
 pub magic_automations::engine::Content::Text
+pub magic_automations::engine::Content::Text::html: core::option::Option<alloc::string::String>
 pub magic_automations::engine::Content::Text::subject: core::option::Option<alloc::string::String>
 pub magic_automations::engine::Content::Text::text: alloc::string::String
 impl core::clone::Clone for magic_automations::engine::Content
@@ -1046,6 +1047,7 @@ impl core::marker::UnsafeUnpin for magic_automations::engine::DraftReply
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::DraftReply
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::DraftReply
 #[non_exhaustive] pub struct magic_automations::engine::DraftRequest
+pub magic_automations::engine::DraftRequest::current: core::option::Option<magic_automations::engine::Definition>
 pub magic_automations::engine::DraftRequest::description: alloc::string::String
 pub magic_automations::engine::DraftRequest::instruction: alloc::string::String
 pub magic_automations::engine::DraftRequest::owner: alloc::string::String
@@ -1134,6 +1136,7 @@ pub async fn magic_automations::engine::Engine::start(&self) -> core::result::Re
 pub fn magic_automations::engine::Engine::thresholds(&self) -> magic_automations::Thresholds
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::describe(&self, &str, &str, &magic_automations::engine::Vocabulary) -> core::result::Result<magic_automations::engine::Drafted, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::describe_with(&self, &str, &str, &magic_automations::engine::Vocabulary, core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<magic_automations::engine::Drafted, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::handle(&self, &magic_automations::engine::Event) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RunId>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::run(&self, magic_automations::engine::RuleId, alloc::vec::Vec<alloc::vec::Vec<magic_automations::Value>>, &str, core::option::Option<&str>) -> core::result::Result<magic_automations::engine::RunId, magic_automations::engine::Error>

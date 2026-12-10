@@ -778,10 +778,20 @@ impl Engine {
                         }
                         message
                     }
-                    Content::Text { subject, text } => {
+                    Content::Text {
+                        subject,
+                        text,
+                        html,
+                    } => {
                         let mut body = Body::text(fill(text)?);
                         if let Some(subject) = subject {
                             body = body.subject(fill(subject)?);
+                        }
+                        if let Some(html) = html {
+                            body = body.html(
+                                template::fill_html(html, &variables)
+                                    .map_err(Failure::permanent)?,
+                            );
                         }
                         Message::new(fill(to)?, body)
                     }

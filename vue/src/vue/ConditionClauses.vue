@@ -31,6 +31,28 @@ const isNumber = (clause: Clause) =>
 <template>
   <div class="ma-condition" :data-invalid="problem ? '' : undefined">
     <template v-if="condition.asClauses.value">
+      <div v-if="clauses.length > 1" class="ma-combinator" role="group" :aria-label="t('condition.match')">
+        <button
+          type="button"
+          class="ma-combinator-option"
+          data-combinator="all"
+          :aria-pressed="condition.combinator.value === 'all'"
+          :data-active="condition.combinator.value === 'all' ? '' : undefined"
+          @click="condition.setCombinator('all')"
+        >
+          {{ t('condition.match.all') }}
+        </button>
+        <button
+          type="button"
+          class="ma-combinator-option"
+          data-combinator="any"
+          :aria-pressed="condition.combinator.value === 'any'"
+          :data-active="condition.combinator.value === 'any' ? '' : undefined"
+          @click="condition.setCombinator('any')"
+        >
+          {{ t('condition.match.any') }}
+        </button>
+      </div>
       <p v-if="clauses.length === 0" class="ma-empty">{{ t('condition.none') }}</p>
       <div
         v-for="(clause, index) in clauses"
@@ -38,7 +60,9 @@ const isNumber = (clause: Clause) =>
         class="ma-clause"
         :data-incomplete="condition.incomplete.value.includes(index) ? '' : undefined"
       >
-        <span v-if="index > 0" class="ma-and">{{ t('condition.and') }}</span>
+        <span v-if="index > 0" :class="condition.combinator.value === 'any' ? 'ma-or' : 'ma-and'">
+          {{ t(condition.combinator.value === 'any' ? 'condition.or' : 'condition.and') }}
+        </span>
         <select
           :aria-label="t('condition.fact')"
           :value="clause.fact"

@@ -4,7 +4,14 @@ import ownedListing from './contract/fixtures/owned_listing.js'
 import conditions from './contract/fixtures/conditions.js'
 import rules from './contract/fixtures/rules.js'
 import { factAt } from './catalogue.js'
-import { operatorsOf, readCondition, writeCondition, writeClause, type Clause } from './condition.js'
+import {
+  operatorsOf,
+  readCondition,
+  readConditionGroup,
+  writeCondition,
+  writeClause,
+  type Clause,
+} from './condition.js'
 
 const typeOf = (path: string) => factAt(listing, 'customers', path)?.valueType
 
@@ -56,6 +63,30 @@ describe('a condition', () => {
     ])
     expect(readCondition('')).toEqual([])
     expect(readCondition(null)).toEqual([])
+  })
+
+  it('reads and writes OR condition groups and keeps mixed && / || as raw text', () => {
+    const group = readConditionGroup('vip == true || orders_30d > 2')
+    expect(group).toEqual({
+      match: 'any',
+      clauses: [
+        { fact: 'vip', op: 'is_true' },
+        { fact: 'orders_30d', op: 'gt', value: 2 },
+      ],
+    })
+    expect(writeCondition(group!.clauses, typeOf, group!.match)).toBe('vip == true || orders_30d > 2')
+    expect(readConditionGroup('vip == true && orders_30d > 2')).toEqual({
+      match: 'all',
+      clauses: [
+        { fact: 'vip', op: 'is_true' },
+        { fact: 'orders_30d', op: 'gt', value: 2 },
+      ],
+    })
+    expect(readConditionGroup('')).toEqual({ match: 'all', clauses: [] })
+    expect(readConditionGroup(null)).toEqual({ match: 'all', clauses: [] })
+    // Mixed && and || stays raw so precedence is never altered.
+    expect(readConditionGroup('vip == true && orders_30d > 2 || name == "Ann"')).toBeNull()
+    expect(readConditionGroup('(vip == true || name == "Ann") && orders_30d > 2')).toBeNull()
   })
 
   it('keeps as text what is more than clauses joined by &&', () => {

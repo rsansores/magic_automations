@@ -11,18 +11,21 @@ import drafted from '../core/contract/fixtures/drafted.js'
 import sharedFacts from '../core/contract/fixtures/shared.js'
 import type { Definition, Drafted } from '../core/contract/types.js'
 import CalculatedFacts from './CalculatedFacts.vue'
+import { useDescribe } from './useDescribe.js'
 import { useRuleEditor } from './useRuleEditor.js'
 import type { RuleEditor as Editor } from './useRuleEditor.js'
 import versions from '../core/contract/fixtures/versions.js'
 import type { Catalogue } from '../core/catalogue.js'
 import BacktestPanel from './BacktestPanel.vue'
 import DescribeBox from './DescribeBox.vue'
+import DoStep from './DoStep.vue'
 import FactCatalogue from './FactCatalogue.vue'
 import RuleEditor from './RuleEditor.vue'
 import RuleList from './RuleList.vue'
 import RuleSentence from './RuleSentence.vue'
 import RuleVersions from './RuleVersions.vue'
 import RunLog from './RunLog.vue'
+import WhenStep from './WhenStep.vue'
 
 // Each view rendered as a server renders it: the markup it draws, with no
 // browser.
@@ -50,18 +53,20 @@ const catalogue: Catalogue = {
 }
 
 describe('the rule editor', () => {
-  it('draws its five steps in order, follow-ups inside “Do this”', async () => {
+  it('draws its four contiguous steps in order, with the AI gate folded into “Only if” and follow-ups inside “Do this”', async () => {
     const html = await render(RuleEditor, { definition: rules[0]!.definition, catalogue })
     const steps = [...html.matchAll(/data-step="(\w+)"/g)].map((m) => m[1])
-    expect(steps).toEqual(['when', 'only_if', 'ask', 'do', 'limits'])
+    expect(steps).toEqual(['when', 'only_if', 'do', 'limits'])
     const words = text(html)
     for (const label of ['When', 'Only if', 'Ask the AI', 'Do this', 'Limits']) expect(words).toContain(label)
+    const onlyIf = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('data-step="do"'))
+    expect(onlyIf).toContain('data-part="ask"')
     // The follow-up holds the notice, inside the step's list.
     expect(html).toMatch(/data-action="follow_up".*class="ma-then".*data-action="notify"/s)
     expect(html).not.toMatch(/svg|flow|diagram/i)
   })
 
-  it('has a box that asks the AI to write its steps, before them', async () => {
+  it('has a box that asks the AI to write its steps, with no nested <form>', async () => {
     const html = await render(
       RuleEditor,
       { definition: rules[0]!.definition, catalogue },
@@ -74,11 +79,120 @@ describe('the rule editor', () => {
       },
     )
     expect(html.indexOf('ma-describe')).toBeLessThan(html.indexOf('data-step="when"'))
+    expect(html).not.toMatch(/<form[\s>]/i)
     const words = text(html)
     expect(words).toContain('Describe it')
     expect(words).toContain('What should it do?')
     expect(words).toContain('Draft the steps')
     expect(html).toMatch(/<textarea[^>]*>/)
+  })
+
+  it('disables the DescribeBox textarea while drafting and renders the #busy slot with cancel', async () => {
+    const scope = effectScope()
+    const { editor, state } = scope.run(() => {
+      const editor = useRuleEditor({ definition: rules[0]!.definition, catalogue })
+      const state = useDescribe({
+        describe: () => new Promise<Drafted>(() => {}),
+        fill: editor.fill,
+        current: () => editor.draft.value,
+      })
+      return { editor, state }
+    })!
+    state.text.value = 'Draft an email rule'
+    void state.submit()
+    expect(state.busy.value).toBe(true)
+
+    const html = await render(
+      DescribeBox,
+      { editor, describe: async () => drafted as Drafted, state },
+      {
+        busy: ((slotProps: { busy: boolean; cancel: () => void }) =>
+          h(
+            'div',
+            { class: 'custom-thinking' },
+            `thinking:${String(slotProps.busy)}:${typeof slotProps.cancel}`,
+          )) as unknown as () => unknown,
+      },
+    )
+    expect(html).not.toMatch(/<form[\s>]/i)
+    expect(html).toContain('aria-busy="true"')
+    expect(html).toMatch(/<textarea[^>]*disabled/)
+    expect(html).toContain('class="custom-thinking">thinking:true:function')
+    state.cancel()
+    scope.stop()
+  })
+
+  it('exposes #subject and #time-zone slots on WhenStep and #email-preview on DoStep', async () => {
+    const scope = effectScope()
+    const editor = scope.run(() => useRuleEditor({ definition: rules[0]!.definition, catalogue }))!
+    const whenHtml = await render(
+      WhenStep,
+      { editor },
+      {
+        subject: ((slotProps: { value: string; subjects: unknown[] }) =>
+          h(
+            'div',
+            { class: 'custom-subject' },
+            `${slotProps.value}:${slotProps.subjects.length}`,
+          )) as unknown as () => unknown,
+        'time-zone': ((slotProps: { value: string }) =>
+          h('div', { class: 'custom-tz' }, slotProps.value)) as unknown as () => unknown,
+      },
+    )
+    expect(whenHtml).toContain('class="custom-subject">customers:')
+    expect(whenHtml).toContain('class="custom-tz">America/Mexico_City')
+
+    const doHtml = await render(
+      DoStep,
+      { editor },
+      {
+        'email-preview': ((slotProps: { subject: string; text: string; html: string | null }) =>
+          h(
+            'div',
+            { class: 'custom-preview' },
+            `${slotProps.subject}|${slotProps.html}`,
+          )) as unknown as () => unknown,
+      },
+    )
+    expect(doHtml).toContain('This rule has 2 steps.')
+    expect(doHtml).toContain('data-step-index="1" data-step-count="2"')
+    expect(doHtml).toContain('Step 1 of 2')
+    expect(doHtml).toContain('class="ma-action-subtitle"')
+    expect(doHtml).toContain('class="custom-preview"')
+    expect(doHtml).toContain('{{name}}&#39;s statement|&lt;p&gt;')
+    scope.stop()
+  })
+
+  it('hides the document action option when vocabulary.documents is an empty list', async () => {
+    const scope = effectScope()
+    const emptyDocs = scope.run(() =>
+      useRuleEditor({ definition: rules[2]!.definition, catalogue: { ...catalogue, documents: [] } }),
+    )!
+    const withDocs = scope.run(() =>
+      useRuleEditor({
+        definition: rules[2]!.definition,
+        catalogue: { ...catalogue, documents: [{ name: 'invoice' }] },
+      }),
+    )!
+    const unsaidDocs = scope.run(() =>
+      useRuleEditor({ definition: rules[2]!.definition, catalogue: { ...catalogue, documents: undefined } }),
+    )!
+    expect(await render(DoStep, { editor: emptyDocs })).not.toContain('value="document"')
+    expect(await render(DoStep, { editor: withDocs })).toContain('value="document"')
+    expect(await render(DoStep, { editor: unsaidDocs })).toContain('value="document"')
+    scope.stop()
+  })
+
+  it('renders an AND / OR combinator toggle when a condition has multiple clauses', async () => {
+    const orDef: Definition = {
+      ...rules[2]!.definition,
+      condition: 'vip == true || orders_30d > 2',
+    }
+    const html = await render(RuleEditor, { definition: orDef, catalogue })
+    expect(html).toContain('class="ma-combinator"')
+    expect(html).toContain('data-combinator="any" aria-pressed="true"')
+    expect(html).toContain('class="ma-or"')
+    expect(text(html)).toContain('Any (OR)')
   })
 
   it('picks a template from those listed, none when the list is empty, and types one when none is listed', async () => {
@@ -141,7 +255,7 @@ describe('the rule editor', () => {
       catalogue: { ...catalogue, facts: { ...listing, thresholds: { least: 0.5, most: 0.99 } } },
       names: { fact: (_: string, path: string) => (path === 'customer.name' ? 'Customer' : path) },
     })
-    const step = html.slice(html.indexOf('data-step="ask"'), html.indexOf('data-step="do"'))
+    const step = html.slice(html.indexOf('data-part="ask"'), html.indexOf('data-step="do"'))
     const chips = [...step.matchAll(/class="ma-chip-label">([^<]*)</g)].map((m) => m[1])
     // The facts told, then what a yes extracts.
     expect(chips).toEqual(['total', 'Customer', 'date'])
@@ -174,7 +288,7 @@ describe('the rule editor', () => {
     expect(html).toContain('>express<')
   })
 
-  it('draws a rule’s calculated facts in “Only if”, each term of their formulas, before the conditions', async () => {
+  it('draws conditions above a collapsible calculated-facts section inside “Only if”', async () => {
     const definition = {
       ...rules[2]!.definition,
       facts: [
@@ -203,9 +317,10 @@ describe('the rule editor', () => {
       catalogue,
       names: { list: (_: string, path: string) => (path === 'orders_by_customer' ? 'Their orders' : path) },
     })
-    const step = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('data-step="ask"'))
+    const step = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('data-part="ask"'))
     const words = text(step)
     expect(words).toContain('Calculated facts')
+    expect(step).toContain('<details class="ma-calculated-section" open')
     expect(step).toMatch(/value="open_30d"/)
     expect(step).toContain('>Their orders<')
     expect(step).toContain('<select value="count"><!--[--><option value="count">How many</option>')
@@ -213,9 +328,8 @@ describe('the rule editor', () => {
     expect(step).toMatch(/<select class="ma-operator"[^>]*value="divide">/)
     expect(step).toContain('>placed_at<')
     expect(words).toContain('Only the rows where')
-    expect(step.indexOf('ma-calculated')).toBeLessThan(
-      step.indexOf('class="ma-condition"', step.indexOf('ma-calculated-fact') + 1),
-    )
+    // Conditions come BEFORE the collapsible calculated-facts section.
+    expect(step.indexOf('class="ma-condition"')).toBeLessThan(step.indexOf('ma-calculated-section'))
     expect(step).not.toContain('role="alert"')
   })
 
@@ -231,7 +345,7 @@ describe('the rule editor', () => {
       condition: 'gap > 500.0',
     }
     const html = await render(RuleEditor, { definition, catalogue })
-    const step = html.slice(html.indexOf('data-step="only_if"'), html.indexOf('class="ma-condition"'))
+    const step = html.slice(html.indexOf('ma-calculated-section'), html.indexOf('data-part="ask"'))
     expect(step).toContain('<option value="field">A field of its own</option>')
     expect(step).toMatch(/<select[^>]*value="field">/)
     // Each side offers the numbers of the row: its own, not its relations'.

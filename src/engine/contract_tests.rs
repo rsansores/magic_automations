@@ -89,6 +89,10 @@ fn definitions() -> Vec<(&'static str, Definition)> {
             content: Content::Text {
                 subject: Some("{{name}}'s statement".into()),
                 text: "{{name}} has not ordered in 30 days: {{document.url}}".into(),
+                html: Some(
+                    "<p><strong>{{name}}</strong> has not ordered in 30 days: <a href=\"{{document.url}}\">statement</a></p>"
+                        .into(),
+                ),
             },
         }],
     })
@@ -150,6 +154,7 @@ fn definitions() -> Vec<(&'static str, Definition)> {
         content: Content::Text {
             subject: None,
             text: "Say hello to {{name}}.".into(),
+            html: None,
         },
     });
 

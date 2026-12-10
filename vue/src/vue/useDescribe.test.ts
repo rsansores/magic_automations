@@ -118,4 +118,42 @@ describe('useDescribe', () => {
     expect(calls).toBe(0)
     scope.stop()
   })
+
+  it('cancels an in-flight draft via AbortSignal and ignores its late resolution', async () => {
+    let answer!: (d: Drafted) => void
+    let receivedSignal: AbortSignal | undefined
+    const scope = effectScope()
+    const saved = ref<Definition>(emptyDefinition('orders'))
+    const { editor, box } = scope.run(() => {
+      const editor = useRuleEditor({ definition: saved, catalogue, locale: 'en' })
+      return {
+        editor,
+        box: useDescribe({
+          describe: (_text, { signal }) => {
+            receivedSignal = signal
+            return new Promise<Drafted>((resolve) => {
+              answer = resolve
+            })
+          },
+          fill: editor.fill,
+          current: () => editor.draft.value,
+        }),
+      }
+    })!
+    box.text.value = 'notify sales'
+    const pending = box.submit()
+    expect(box.busy.value).toBe(true)
+    expect(receivedSignal?.aborted).toBe(false)
+
+    box.cancel()
+    expect(box.busy.value).toBe(false)
+    expect(receivedSignal?.aborted).toBe(true)
+
+    answer(drafted as Drafted)
+    await pending
+    expect(box.drafted.value).toBeNull()
+    expect(box.error.value).toBeNull()
+    expect(editor.draft.value.condition).toBeUndefined()
+    scope.stop()
+  })
 })

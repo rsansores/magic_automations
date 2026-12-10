@@ -1,11 +1,12 @@
 // A rule's condition as a person builds it: clauses, each a fact, an
-// operator and a value, every one of which must hold — and the CEL the
-// crate checks and runs, written from them and read back into them.
+// operator and a value, joined by `&&` (all must hold) or `||` (any must
+// hold) — and the CEL the crate checks and runs, written from them and read
+// back into them.
 //
-// Only a condition that is such clauses joined by `&&` reads back; any
-// other (an `||`, an arithmetic, a function) is kept as the CEL it is, and
-// an editor shows it as text. No condition is ever rewritten into another
-// that means something else.
+// Only a condition that is such clauses joined by one combinator (`&&` or
+// `||`) reads back; any other (mixed `&&`/`||`, an arithmetic, a function)
+// is kept as the CEL it is, and an editor shows it as text. No condition is
+// ever rewritten into another that means something else.
 
 import type { FactOption } from './catalogue.js'
 import { intervalOf, parseInterval, secondsOf, type Length } from './durations.js'
@@ -51,6 +52,15 @@ export interface Clause {
   value?: Literal
   /** The values of `in` and `not_in`. */
   values?: Literal[]
+}
+
+/** How a group of clauses combines: every one (`&&`) or any one (`||`). */
+export type Combinator = 'all' | 'any'
+
+/** A condition group read from or written to CEL. */
+export interface ConditionGroup {
+  match: Combinator
+  clauses: Clause[]
 }
 
 /** What an operator takes after the fact. */
@@ -207,14 +217,16 @@ export function writeClause(
   }
 }
 
-/** The clauses as one CEL condition, every one of which must hold; none
- * for no clause. A clause that lacks its value is left out. */
+/** The clauses as one CEL condition, joined by `&&` (`all`, default) or
+ * `||` (`any`); none for no clause. A clause that lacks its value is left
+ * out. */
 export function writeCondition(
   clauses: Clause[],
   typeOf?: (path: string) => string | null | undefined,
+  match: Combinator = 'all',
 ): string | null {
   const written = clauses.map((c) => writeClause(c, typeOf)).filter((c): c is string => c !== undefined)
-  return written.length > 0 ? written.join(' && ') : null
+  return written.length > 0 ? written.join(match === 'any' ? ' || ' : ' && ') : null
 }
 
 // ---------------------------------------------------------------- reading
@@ -451,21 +463,26 @@ function fromCelDuration(text: string): Length | null {
   return null
 }
 
-/** The clauses a CEL condition is, every one of which must hold; none for
- * no condition; null when it is no such clauses joined by `&&` — an `||`,
- * an arithmetic, a function — and is kept as the text it is. */
-export function readCondition(cel: string | null | undefined): Clause[] | null {
-  if (cel == null || cel.trim() === '') return []
+/** The clauses and combinator (`all` for `&&`, `any` for `||`) a CEL
+ * condition is; empty `all` for no condition; null when it mixes `&&` and
+ * `||` or uses constructs beyond simple clauses — kept as the text it is. */
+export function readConditionGroup(cel: string | null | undefined): ConditionGroup | null {
+  if (cel == null || cel.trim() === '') return { match: 'all', clauses: [] }
   const ts = tokens(cel)
   if (!ts) return null
   const parts: Token[][] = [[]]
   let depth = 0
+  let connector: '&&' | '||' | null = null
   for (const tok of ts) {
     if (tok.t === 'op' && (tok.v === '(' || tok.v === '[')) depth++
     if (tok.t === 'op' && (tok.v === ')' || tok.v === ']')) depth--
-    if (tok.t === 'op' && tok.v === '||') return null
-    if (depth === 0 && tok.t === 'op' && tok.v === '&&') parts.push([])
-    else parts[parts.length - 1]!.push(tok)
+    if (depth === 0 && tok.t === 'op' && (tok.v === '&&' || tok.v === '||')) {
+      if (connector !== null && connector !== tok.v) return null
+      connector = tok.v
+      parts.push([])
+    } else {
+      parts[parts.length - 1]!.push(tok)
+    }
   }
   const clauses: Clause[] = []
   for (const part of parts) {
@@ -473,5 +490,13 @@ export function readCondition(cel: string | null | undefined): Clause[] | null {
     if (!c) return null
     clauses.push(c)
   }
-  return clauses
+  return { match: connector === '||' ? 'any' : 'all', clauses }
+}
+
+/** The clauses a CEL condition is, every one of which must hold; none for
+ * no condition; null when it is no such clauses joined by `&&` — an `||`,
+ * an arithmetic, a function — and is kept as the text it is. */
+export function readCondition(cel: string | null | undefined): Clause[] | null {
+  const group = readConditionGroup(cel)
+  return group && group.match === 'all' ? group.clauses : null
 }

@@ -5,7 +5,7 @@
 // every name one it calls things by.
 
 import type { Action, Aggregation, Definition, Formula, Interval, Listing } from './contract/types.js'
-import { readCondition, type Clause, type Literal } from './condition.js'
+import { readConditionGroup, type Clause, type Combinator, type Literal } from './condition.js'
 import { parseInterval, parseSchedule } from './durations.js'
 import { arithmeticOf, parseWindow, sidesOf, walkList } from './formula.js'
 import { count, normalizeLocale } from './format.js'
@@ -124,14 +124,18 @@ function sayAggregation(a: Aggregation, subject: string, say: Say): string {
     ? say
     : { ...say, names: { ...names, fact: (_, path) => path, value: (_, __, value) => String(value) } }
   const of = element ?? subject
-  const clauses = a.filter ? readCondition(a.filter) : []
-  const conditions = clauses === null ? [t('sentence.raw')] : clauses.map((c) => sayClause(c, of, rows))
+  const group = a.filter ? readConditionGroup(a.filter) : { match: 'all' as Combinator, clauses: [] }
+  const conditions = group === null ? [t('sentence.raw')] : group.clauses.map((c) => sayClause(c, of, rows))
   const listed = names.list(subject, a.list)
   const list =
     conditions.length > 0
       ? t('sentence.list.where', {
           list: listed,
-          conditions: listFormat(conditions, say.locale, 'conjunction'),
+          conditions: listFormat(
+            conditions,
+            say.locale,
+            group?.match === 'any' ? 'disjunction' : 'conjunction',
+          ),
         })
       : listed
   const field = a.field ? rows.names.fact(of, a.field) : ''
@@ -160,12 +164,22 @@ export function sayFormula(formula: Formula, subject: string, say: Say): string 
   return say.t(`sentence.arithmetic.${op}`, { left: left!, right: right! })
 }
 
+/** A condition, said as its clauses and combinator, or as one that holds
+ * when it is more than simple clauses. */
+function sayConditionGroup(
+  condition: string | null | undefined,
+  subject: string,
+  say: Say,
+): { clauses: string[]; match: Combinator } {
+  const group = readConditionGroup(condition)
+  if (group === null) return { clauses: [say.t('sentence.raw')], match: 'all' }
+  return { clauses: group.clauses.map((c) => sayClause(c, subject, say)), match: group.match }
+}
+
 /** A condition, said as its clauses, or as one that holds when it is more
  * than clauses. */
 export function sayCondition(condition: string | null | undefined, subject: string, say: Say): string[] {
-  const clauses = readCondition(condition)
-  if (clauses === null) return [say.t('sentence.raw')]
-  return clauses.map((c) => sayClause(c, subject, say))
+  return sayConditionGroup(condition, subject, say).clauses
 }
 
 function sayAction(action: Action, subject: string, say: Say): string {
@@ -193,11 +207,19 @@ function sayAction(action: Action, subject: string, say: Say): string {
         return t('sentence.action.ask')
       case 'follow_up': {
         const after = sayInterval(action.after, say)
-        return action.recheck == null || action.recheck.trim() === ''
+        const recheck =
+          action.recheck == null || action.recheck.trim() === ''
+            ? null
+            : sayConditionGroup(action.recheck, subject, say)
+        return recheck === null
           ? t('sentence.action.follow_up', { after })
           : t('sentence.action.follow_up.recheck', {
               after,
-              recheck: listFormat(sayCondition(action.recheck, subject, say), say.locale, 'conjunction'),
+              recheck: listFormat(
+                recheck.clauses,
+                say.locale,
+                recheck.match === 'any' ? 'disjunction' : 'conjunction',
+              ),
             })
       }
       case 'approval':
@@ -255,7 +277,8 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
           : names.fact(s, path),
     },
   }
-  const conditions = sayCondition(definition.condition, subject, saying)
+  const conditionGroup = sayConditionGroup(definition.condition, subject, saying)
+  const conditions = conditionGroup.clauses
   const facts = [...own].map(([name, formula]) =>
     t('sentence.fact', { fact: names.fact(subject, name), formula }),
   )
@@ -281,7 +304,11 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
   const about =
     conditions.length > 0
       ? `${t('sentence.subject', { subject: names.subject(subject) })} ${t('sentence.where', {
-          conditions: listFormat(conditions, locale, 'conjunction'),
+          conditions: listFormat(
+            conditions,
+            locale,
+            conditionGroup.match === 'any' ? 'disjunction' : 'conjunction',
+          ),
         })}`
       : t('sentence.subject', { subject: names.subject(subject) })
   const opening = [when, about, enters, ask].filter((p): p is string => p !== null).join(', ')

@@ -2464,4 +2464,52 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.part(), "update[0].subject");
     }
+
+    #[test]
+    fn html_email_content_is_checked_for_placeholders_and_bounds() {
+        let facts = facts();
+        let make = |html: Option<&str>| {
+            Definition::new("customers", Trigger::Manual).action(Action::Send {
+                channel: Channel::Email,
+                to: "a@example.com".into(),
+                content: Content::Text {
+                    subject: Some("Hi {{name}}".into()),
+                    text: "Hello {{name}}".into(),
+                    html: html.map(str::to_owned),
+                },
+            })
+        };
+        let (reads, _) = check(
+            &make(Some("<p>Hello <b>{{district.name}}</b></p>")),
+            &facts,
+            &[],
+            Mode::Save(None, Thresholds::ANY),
+            None,
+        )
+        .unwrap();
+        assert!(reads.paths.contains(&"district.name".to_owned()));
+        assert!(reads.paths.contains(&"name".to_owned()));
+
+        let bad = check(
+            &make(Some("<p>{{missing_fact}}</p>")),
+            &facts,
+            &[],
+            Mode::Save(None, Thresholds::ANY),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(bad.part(), "actions[0].content.html");
+        assert_eq!(bad.code(), InvalidCode::Placeholder);
+
+        let empty = check(
+            &make(Some("   ")),
+            &facts,
+            &[],
+            Mode::Save(None, Thresholds::ANY),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(empty.part(), "actions[0].content.html");
+        assert_eq!(empty.code(), InvalidCode::Empty);
+    }
 }

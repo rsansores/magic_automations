@@ -7,7 +7,7 @@
 // the one it was given as it was.
 
 import { factAt, factsOf, subjectOf, type FactOption } from './catalogue.js'
-import { readCondition, writeCondition } from './condition.js'
+import { readConditionGroup, writeCondition } from './condition.js'
 import type {
   Action,
   AggregateFunction,
@@ -475,11 +475,12 @@ export function renameFact(
   const types = withRuleFacts(listing, renamed)
   const typeOf = (path: string) => factAt(types, renamed.subject, path)?.valueType
   const condition = (cel: string | null | undefined) => {
-    const clauses = readCondition(cel)
-    if (!clauses || !clauses.some((c) => c.fact === was)) return cel
+    const group = readConditionGroup(cel)
+    if (!group || !group.clauses.some((c) => c.fact === was)) return cel
     return writeCondition(
-      clauses.map((c) => (c.fact === was ? { ...c, fact: name } : c)),
+      group.clauses.map((c) => (c.fact === was ? { ...c, fact: name } : c)),
       typeOf,
+      group.match,
     )
   }
   const text = (value: string) =>

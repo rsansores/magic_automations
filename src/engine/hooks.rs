@@ -242,6 +242,12 @@ pub struct DraftRequest {
     /// and bounds; a provider that takes less may send a simpler one. The
     /// engine checks the answer whatever the provider enforced.
     pub schema: serde_json::Value,
+    /// The rule on screen to refine, when the person is refining an
+    /// existing rule or draft ([`Engine::describe_with`](super::Engine::describe_with));
+    /// `None` when drafting from scratch. Its JSON is already included in
+    /// `description` as data, so any AI implementation sends it alongside
+    /// the request without extra plumbing.
+    pub current: Option<super::Definition>,
 }
 
 /// The AI's answer to a [`DraftRequest`].

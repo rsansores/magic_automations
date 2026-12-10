@@ -11,9 +11,10 @@ import {
   clauseProblem,
   operandOf,
   operatorsOf,
-  readCondition,
+  readConditionGroup,
   writeCondition,
   type Clause,
+  type Combinator,
   type Operator,
 } from '../core/condition.js'
 import { momentFromInput, momentToInput, parseList, parseLiteral } from '../core/values.js'
@@ -37,7 +38,9 @@ export function useCondition(options: ConditionOptions) {
   const factOf = (path: string) => options.factOf?.(path) ?? facts.value.find((f) => f.path === path)
   const typeOf = (path: string) => factOf(path)?.valueType
   const zone = () => toValue(options.timeZone) ?? 'UTC'
-  const clauses = ref<Clause[] | null>(readCondition(toValue(options.condition)))
+  const initial = readConditionGroup(toValue(options.condition))
+  const clauses = ref<Clause[] | null>(initial ? initial.clauses : null)
+  const combinator = ref<Combinator>(initial?.match ?? 'all')
   let written: string | null | undefined = toValue(options.condition) ?? null
 
   watch(
@@ -45,14 +48,24 @@ export function useCondition(options: ConditionOptions) {
     (condition) => {
       if (condition === written) return
       written = condition
-      clauses.value = readCondition(condition)
+      const group = readConditionGroup(condition)
+      clauses.value = group ? group.clauses : null
+      if (group) combinator.value = group.match
     },
   )
 
-  function write(next: Clause[]) {
+  function write(next: Clause[], match: Combinator = combinator.value) {
     clauses.value = next
-    written = writeCondition(next, typeOf)
+    combinator.value = match
+    written = writeCondition(next, typeOf, match)
     options.set(written)
+  }
+
+  /** Switches how clauses combine (`all` = `&&`, `any` = `||`). */
+  function setCombinator(next: Combinator) {
+    if (combinator.value === next) return
+    combinator.value = next
+    if (clauses.value) write(clauses.value, next)
   }
 
   /** The condition is clauses an editor draws; false while it is text. */
@@ -119,7 +132,9 @@ export function useCondition(options: ConditionOptions) {
   function setText(condition: string) {
     const trimmed = condition.trim() === '' ? null : condition
     written = trimmed
-    clauses.value = readCondition(trimmed)
+    const group = readConditionGroup(trimmed)
+    clauses.value = group ? group.clauses : null
+    if (group) combinator.value = group.match
     options.set(trimmed)
   }
 
@@ -131,6 +146,8 @@ export function useCondition(options: ConditionOptions) {
 
   return {
     clauses,
+    combinator,
+    setCombinator,
     asClauses,
     text,
     factOf,

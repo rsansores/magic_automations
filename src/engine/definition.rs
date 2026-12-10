@@ -935,6 +935,11 @@ pub enum Content {
         subject: Option<String>,
         /// The text.
         text: String,
+        /// An HTML version of the message, for an email: every `{{…}}` fills
+        /// as in `text`, with each interpolated value HTML-escaped so row
+        /// data cannot inject markup.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<String>,
     },
 }
 
@@ -1046,6 +1051,8 @@ mod shapes {
             #[serde(default)]
             subject: Option<String>,
             text: String,
+            #[serde(default)]
+            html: Option<String>,
         },
     }
 
@@ -1206,7 +1213,7 @@ mod tests {
                         ]}
                     ]}
                 ]},
-                {"do": "send", "channel": "email", "to": "a@b.c", "content": {"text": {"text": "hi"}}},
+                {"do": "send", "channel": "email", "to": "a@b.c", "content": {"text": {"text": "hi", "html": "<p>hi</p>"}}},
                 {"do": "execute", "operation": "hold", "input": {"any": "key"}}
             ]
         });

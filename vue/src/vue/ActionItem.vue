@@ -18,6 +18,15 @@ import type { RuleEditor } from './useRuleEditor.js'
 import NumberInput from './NumberInput.vue'
 
 const props = defineProps<{ editor: RuleEditor; path: ActionPath; count: number }>()
+defineSlots<{
+  'email-preview'?: (props: {
+    subject: string
+    text: string
+    html: string | null
+    path: ActionPath
+    update: (change: { subject?: string; text?: string; html?: string | null }) => void
+  }) => unknown
+}>()
 const e = props.editor
 const t = e.t
 const action = computed(() => e.action(props.path)!)
@@ -46,6 +55,25 @@ const jsonText = (value: unknown) =>
       ? value
       : JSON.stringify(value)
 const recheck = computed(() => (action.value.do === 'follow_up' ? e.recheck(props.path) : null))
+const subtitle = computed(() => {
+  const key = `action.${action.value.do}.detail`
+  const value = t(key)
+  return value === key || value.trim() === '' ? null : value
+})
+
+function updateTextContent(change: { subject?: string; text?: string; html?: string | null }) {
+  if (!text.value) return
+  const next: { subject?: string | null; text: string; html?: string | null } = {
+    ...text.value,
+    ...(change.subject !== undefined ? { subject: change.subject } : {}),
+    ...(change.text !== undefined ? { text: change.text } : {}),
+  }
+  if ('html' in change) {
+    if (change.html == null || change.html.trim() === '') delete next.html
+    else next.html = change.html
+  }
+  e.setContent(props.path, { text: next })
+}
 
 /** The fields this action draws, by its kind: what is wrong with each is
  * shown beside it, and the rest of the action's problems are listed. */
@@ -60,6 +88,7 @@ const shown = computed(() => {
       return own([
         'to',
         'content',
+        'content.html',
         'content.name',
         ...(template.value?.variables ?? []).map((_, i) => `content.variables[${i}]`),
       ])
@@ -82,15 +111,26 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
   <article
     class="ma-action"
     :data-action="action.do"
+    :data-step-index="index + 1"
+    :data-step-count="count"
     :data-invalid="e.problemsIn(path).length > 0 ? '' : undefined"
   >
     <header class="ma-action-header">
-      <span class="ma-action-kind">{{ t(`action.${action.do}`) }}</span>
-      <button type="button" :disabled="index === 0" @click="e.move(path, -1)">{{ t('action.up') }}</button>
-      <button type="button" :disabled="index === count - 1" @click="e.move(path, 1)">
-        {{ t('action.down') }}
-      </button>
-      <button type="button" class="ma-remove" @click="e.remove(path)">{{ t('action.remove') }}</button>
+      <span class="ma-action-step-badge" aria-hidden="true">{{ index + 1 }}</span>
+      <div class="ma-action-heading">
+        <span class="ma-action-kind">
+          <span class="ma-action-step-label">{{ t('action.step', { index: index + 1, total: count }) }}</span>
+          {{ t(`action.${action.do}`) }}
+        </span>
+        <span v-if="subtitle" class="ma-action-subtitle">{{ subtitle }}</span>
+      </div>
+      <div class="ma-action-controls">
+        <button type="button" :disabled="index === 0" @click="e.move(path, -1)">{{ t('action.up') }}</button>
+        <button type="button" :disabled="index === count - 1" @click="e.move(path, 1)">
+          {{ t('action.down') }}
+        </button>
+        <button type="button" class="ma-remove" @click="e.remove(path)">{{ t('action.remove') }}</button>
+      </div>
     </header>
 
     <template v-if="action.do === 'notify' || action.do === 'approval'">
@@ -216,6 +256,18 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           :t="t"
           :fact-name="factName"
           @update:model-value="e.setContent(path, { text: { ...text, text: $event } })"
+        />
+        <span v-if="problem('content.html')" class="ma-problem" role="alert">
+          {{ problem('content.html') }}
+        </span>
+        <slot
+          v-if="send.channel === 'email'"
+          name="email-preview"
+          :subject="text.subject ?? ''"
+          :text="text.text"
+          :html="text.html ?? null"
+          :path="path"
+          :update="updateTextContent"
         />
       </template>
       <template v-else-if="template">
@@ -423,7 +475,11 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
 
     <div v-if="holdsThen(action)" class="ma-then">
       <span class="ma-label">{{ thenLabel(action) }}</span>
-      <ActionList :editor="editor" :parent="path" />
+      <ActionList :editor="editor" :parent="path">
+        <template v-if="$slots['email-preview']" #email-preview="slotProps">
+          <slot name="email-preview" v-bind="slotProps" />
+        </template>
+      </ActionList>
     </div>
   </article>
 </template>
