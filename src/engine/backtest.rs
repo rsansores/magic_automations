@@ -296,10 +296,13 @@ impl Engine {
     ///
     /// [`Error::UnknownRule`] when `rule` does not exist; [`Error::Invalid`]
     /// when the rule's definition does not check against the current facts;
-    /// [`Error::Facts`] when the session's role bypasses row-level security or
-    /// the query cannot be compiled; [`Error::Database`] for any other
-    /// database failure; [`Error::Failure`] when reading shared or owner facts
-    /// fails.
+    /// [`Error::Facts`] when the session's role is unknown or bypasses
+    /// row-level security, or when PostgreSQL refuses the `EXPLAIN` query
+    /// (any non-`57014` error from [`Query::explain`](crate::Query::explain));
+    /// [`Error::Database`] for engine-level database operations (loading the
+    /// rule, transaction begin/rollback, [`Session::begin`](super::Session::begin),
+    /// and setting `statement_timeout`); [`Error::Failure`] when reading
+    /// shared or owner facts fails.
     pub async fn explain(
         &self,
         rule: RuleId,

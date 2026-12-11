@@ -5901,3 +5901,90 @@ async fn query_explain_executes_parameterized_statement(pool: PgPool) {
     assert!(root.get("Plan").is_some(), "{plan}");
     assert!(root.get("Execution Time").is_some(), "{plan}");
 }
+
+#[sqlx::test]
+async fn engine_explain_enforces_rls_policy_with_set_config_session(pool: PgPool) {
+    struct DistrictSession;
+    #[async_trait]
+    impl magic_automations::engine::Session for DistrictSession {
+        async fn begin(
+            &self,
+            conn: &mut PgConnection,
+            rule: &magic_automations::engine::Rule,
+        ) -> Result<(), sqlx::Error> {
+            let district = match rule.owner.as_str() {
+                "north" => "1",
+                "south" => "2",
+                other => panic!("unexpected owner: {other}"),
+            };
+            sqlx::query("SET LOCAL ROLE automations_reader")
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("SELECT set_config('app.district_id', $1, true)")
+                .bind(district)
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        }
+    }
+
+    let shop = shop(pool.clone()).await;
+    sqlx::raw_sql(
+        "ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY district_scoped ON customers FOR SELECT TO automations_reader
+             USING (district_id = current_setting('app.district_id', true)::int);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
+    let engine = Engine::builder(pool, Facts::new(catalog))
+        .session(DistrictSession)
+        .build();
+
+    let all_customers = Definition::new(
+        "customers",
+        Trigger::Sweep {
+            schedule: "daily 09:00".parse().unwrap(),
+        },
+    )
+    .action(notify("{{name}}"));
+
+    let north = engine
+        .create("north", "North customers", all_customers.clone(), None)
+        .await
+        .unwrap();
+    let south = engine
+        .create("south", "South customers", all_customers, None)
+        .await
+        .unwrap();
+
+    let north_explain = engine
+        .explain(north.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(!north_explain.timed_out);
+    let north_rows = north_explain
+        .plan
+        .as_ref()
+        .and_then(|p| p.as_array())
+        .and_then(|a| a.first())
+        .and_then(|root| root["Plan"]["Actual Rows"].as_f64());
+    assert_eq!(north_rows, Some(2.0), "Ann and Bob belong to district 1");
+
+    let south_explain = engine
+        .explain(south.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(!south_explain.timed_out);
+    let south_rows = south_explain
+        .plan
+        .as_ref()
+        .and_then(|p| p.as_array())
+        .and_then(|a| a.first())
+        .and_then(|root| root["Plan"]["Actual Rows"].as_f64());
+    assert_eq!(south_rows, Some(1.0), "only Cid belongs to district 2");
+
+    drop(shop);
+}

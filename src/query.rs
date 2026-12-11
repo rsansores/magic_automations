@@ -432,6 +432,7 @@ impl<'f> Query<'f> {
             statement.sql()
         );
         let plan: serde_json::Value = sqlx::query_scalar_with(&sql, statement.arguments()?)
+            .persistent(false)
             .fetch_one(executor)
             .await?;
         Ok(plan)

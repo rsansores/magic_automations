@@ -846,7 +846,10 @@ Which rows the statement reads, of the subject and of every list an
 aggregation runs over, is row-level security's to decide: run it in a
 transaction as the automations' role. `Query::fetch` runs on the executor
 it is given, as whatever role that is: a role that bypasses row-level
-security reads every row ([Security](#security)).
+security reads every row ([Security](#security)). `Query::explain` runs
+`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` over that same compiled,
+parameterized statement and returns PostgreSQL's raw JSON plan array for
+query-cost diagnostics.
 
 ## The engine
 
@@ -1244,6 +1247,11 @@ trigger would have — each tick of a sweep, each event the application's
 answers that owner's events alone) — and returns the rows it would have
 fired for, doing nothing.
 With `History::table_at`, rows are read as they were at each moment.
+`Engine::explain(rule, at, timeout)` runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`
+on the rule's sweep query inside a rolled-back read-only transaction under the
+rule's `Session` (verifying row-level security) with a clamped
+`statement_timeout`, returning an `Explain` carrying PostgreSQL's JSON plan (or
+`timed_out: true` on cancellation) alongside any conjuncts evaluated in memory.
 
 ### A front end
 
