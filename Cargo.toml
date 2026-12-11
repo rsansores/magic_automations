@@ -1,6 +1,6 @@
 [package]
 name = "magic_automations"
-version = "0.17.0"
+version = "0.17.1"
 description = "Let the users of your app write their own automations over its PostgreSQL data: rules checked against the schema, run on events, schedules or demand, with guards, durable once-only actions, a run log and backtests"
 keywords = ["postgres", "automation", "cel", "rules", "sqlx"]
 categories = ["database", "development-tools"]

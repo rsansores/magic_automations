@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.1 — unreleased
+## 0.17.1 — 2026-12-11
 
 PostgreSQL query-plan diagnostics for rules and standalone queries.
 
