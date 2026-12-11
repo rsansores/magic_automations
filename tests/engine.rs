@@ -5760,3 +5760,231 @@ async fn describe_with_refines_an_existing_rule(pool: PgPool) {
     assert!(asked[0].description.contains("overdue_days > 0"));
     assert!(asked[0].instruction.contains("Refine the current rule"));
 }
+
+#[sqlx::test]
+async fn engine_explain_returns_plan_buffers_and_in_memory_conjuncts(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    // A rule with one SQL-pushdown conjunct and one in-memory conjunct (arithmetic).
+    let rule = shop
+        .engine
+        .create(
+            "acme",
+            "Mixed cost rule",
+            Definition::new(
+                "customers",
+                Trigger::Sweep {
+                    schedule: "daily 09:00".parse().unwrap(),
+                },
+            )
+            .condition("overdue_days > 0 && overdue_days * 2 > 4")
+            .action(notify("{{name}}")),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let explained = shop
+        .engine
+        .explain(rule.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(explained.rule, rule.id);
+    assert_eq!(explained.version, 1);
+    assert!(!explained.timed_out);
+    assert_eq!(explained.in_memory, vec!["overdue_days * 2 > 4"]);
+    let plan = explained.plan.expect("EXPLAIN JSON plan");
+    let root = plan.as_array().and_then(|a| a.first()).expect("plan entry");
+    assert!(root.get("Plan").is_some(), "{plan}");
+    assert!(root.get("Execution Time").is_some(), "{plan}");
+    assert!(
+        root["Plan"].get("Shared Hit Blocks").is_some()
+            || root["Plan"].get("Shared Read Blocks").is_some(),
+        "expected BUFFERS output in plan: {plan}"
+    );
+}
+
+#[sqlx::test]
+async fn engine_explain_handles_statement_timeout_cleanly(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = shop
+        .engine
+        .create("acme", "Locked rule", overdue(), None)
+        .await
+        .unwrap();
+
+    // Hold an ACCESS EXCLUSIVE lock on customers so EXPLAIN ANALYZE blocks until
+    // statement_timeout cancels it with SQLSTATE 57014.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE customers IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+    let explained = shop
+        .engine
+        .explain(rule.id, noon().into(), Duration::from_millis(50))
+        .await
+        .unwrap();
+    blocker.rollback().await.unwrap();
+
+    assert_eq!(explained.rule, rule.id);
+    assert_eq!(explained.version, 1);
+    assert!(explained.timed_out);
+    assert!(explained.plan.is_none());
+    assert!(explained.in_memory.is_empty());
+}
+
+#[sqlx::test]
+async fn engine_explain_refuses_role_that_bypasses_rls(pool: PgPool) {
+    struct StaySuperuser;
+    #[async_trait]
+    impl magic_automations::engine::Session for StaySuperuser {
+        async fn begin(
+            &self,
+            _conn: &mut PgConnection,
+            _rule: &magic_automations::engine::Rule,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
+    }
+
+    let shop = shop(pool.clone()).await;
+    let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
+    let engine = Engine::builder(pool, Facts::new(catalog))
+        .session(StaySuperuser)
+        .build();
+    let rule = engine
+        .create("acme", "Superuser", overdue(), None)
+        .await
+        .unwrap();
+    let err = engine
+        .explain(rule.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Facts(magic_automations::Error::BypassesRowSecurity {
+                reason: RlsBypass::Superuser,
+                ..
+            })
+        ),
+        "expected BypassesRowSecurity, got {err:?}"
+    );
+    drop(shop);
+}
+
+#[sqlx::test]
+async fn query_explain_executes_parameterized_statement(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let facts = shop.engine.facts();
+    let query = facts
+        .query("customers")
+        .unwrap()
+        .select("name")
+        .unwrap()
+        .filter("overdue_days > 1 && name == 'Ann'")
+        .unwrap();
+    assert!(query.in_memory().is_empty());
+    let at = magic_automations::At::new(noon().into());
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let plan = query
+        .explain(&mut *tx, &magic_automations::Scope::All, &at)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let root = plan.as_array().and_then(|a| a.first()).expect("plan entry");
+    assert!(root.get("Plan").is_some(), "{plan}");
+    assert!(root.get("Execution Time").is_some(), "{plan}");
+}
+
+#[sqlx::test]
+async fn engine_explain_enforces_rls_policy_with_set_config_session(pool: PgPool) {
+    struct DistrictSession;
+    #[async_trait]
+    impl magic_automations::engine::Session for DistrictSession {
+        async fn begin(
+            &self,
+            conn: &mut PgConnection,
+            rule: &magic_automations::engine::Rule,
+        ) -> Result<(), sqlx::Error> {
+            let district = match rule.owner.as_str() {
+                "north" => "1",
+                "south" => "2",
+                other => panic!("unexpected owner: {other}"),
+            };
+            sqlx::query("SET LOCAL ROLE automations_reader")
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("SELECT set_config('app.district_id', $1, true)")
+                .bind(district)
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        }
+    }
+
+    let shop = shop(pool.clone()).await;
+    sqlx::raw_sql(
+        "ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY district_scoped ON customers FOR SELECT TO automations_reader
+             USING (district_id = current_setting('app.district_id', true)::int);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let catalog = Catalog::introspect(&pool, ROLE).await.unwrap();
+    let engine = Engine::builder(pool, Facts::new(catalog))
+        .session(DistrictSession)
+        .build();
+
+    let all_customers = Definition::new(
+        "customers",
+        Trigger::Sweep {
+            schedule: "daily 09:00".parse().unwrap(),
+        },
+    )
+    .action(notify("{{name}}"));
+
+    let north = engine
+        .create("north", "North customers", all_customers.clone(), None)
+        .await
+        .unwrap();
+    let south = engine
+        .create("south", "South customers", all_customers, None)
+        .await
+        .unwrap();
+
+    let north_explain = engine
+        .explain(north.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(!north_explain.timed_out);
+    let north_rows = north_explain
+        .plan
+        .as_ref()
+        .and_then(|p| p.as_array())
+        .and_then(|a| a.first())
+        .and_then(|root| root["Plan"]["Actual Rows"].as_f64());
+    assert_eq!(north_rows, Some(2.0), "Ann and Bob belong to district 1");
+
+    let south_explain = engine
+        .explain(south.id, noon().into(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(!south_explain.timed_out);
+    let south_rows = south_explain
+        .plan
+        .as_ref()
+        .and_then(|p| p.as_array())
+        .and_then(|a| a.first())
+        .and_then(|root| root["Plan"]["Actual Rows"].as_f64());
+    assert_eq!(south_rows, Some(1.0), "only Cid belongs to district 2");
+
+    drop(shop);
+}

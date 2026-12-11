@@ -402,6 +402,42 @@ impl<'f> Query<'f> {
             .map_err(Error::from)
     }
 
+    /// Runs PostgreSQL's `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` over the
+    /// statement this query runs for `scope` at `at`, and returns the raw
+    /// JSON plan array PostgreSQL produces.
+    ///
+    /// Run it inside a read-only transaction (`SET TRANSACTION READ ONLY`) as
+    /// the automations' role, rolled back after, with a `statement_timeout`
+    /// guarding against expensive plans. The role is not checked here: on an
+    /// executor that is a superuser or has `BYPASSRLS`, the plan reflects
+    /// every row.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`] when the database refuses or cancels the
+    /// statement — a `statement_timeout`, a time zone it does not know, a key
+    /// not of its column's type — and the errors of [`Query::statement`].
+    pub async fn explain<'c, E>(
+        &self,
+        executor: E,
+        scope: &Scope,
+        at: &At,
+    ) -> Result<serde_json::Value, Error>
+    where
+        E: PgExecutor<'c>,
+    {
+        let statement = self.statement(scope, at)?;
+        let sql = format!(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+            statement.sql()
+        );
+        let plan: serde_json::Value = sqlx::query_scalar_with(&sql, statement.arguments()?)
+            .persistent(false)
+            .fetch_one(executor)
+            .await?;
+        Ok(plan)
+    }
+
     fn row(
         &self,
         row: &PgRow,
