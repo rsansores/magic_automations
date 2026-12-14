@@ -19,7 +19,7 @@ Upgrading:
 - **`setEventKey` and `setKeyKind` are removed**: pass `eventKey` to `useRuleEditor` (or `RuleEditor`) instead. The messages `trigger.key`, `trigger.key.subject` and `trigger.key.body` are gone.
 - `ActionList`'s picker values are no longer action kinds; a host that drives it should call `addChoice` with one of `actionChoices`.
 - New messages a host may reword: `intent.communicate`, `intent.change`, `intent.decide`, `action.execute.create`, `action.execute.update`, `sentence.step.when`, `sentence.step.when.enters`, `sentence.step.only_if`, `sentence.step.every_row`, `sentence.step.ask`, `sentence.step.no_ask`, `sentence.step.do`, `sentence.step.action`, `sentence.step.limits`, `sentence.step.no_limits`.
-- The vocabulary the crate reads changed: `Operation.method` (`"create"` | `"update"`) and `Catalogue.groups` are read, where 0.17 refused both as unknown fields; `Vocabulary`'s and `Operation`'s Rust struct literals, if any outside the crate, need the new field (`Operation` is `#[non_exhaustive]`, so `Operation::new` already was the way).
+- The vocabulary the crate reads changed: `Operation.method` (`"create"` | `"update"`) and `Catalogue.groups` are read, where 0.17 refused both as unknown fields; `Operation::method` and `Method` are new.
 - `names.record` defaults to the host's `names.subject`, not the raw subject.
 - The `problem.pointer` message reads "… is no JSON pointer, which starts with /."
 

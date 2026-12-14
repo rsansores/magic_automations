@@ -126,15 +126,15 @@ export interface Sharing {
   previous?: Definition
 }
 
-/** What is wrong with `definition`, as far as the catalogue says, every
- * part once, in the order of the steps. The catalogue's shared facts are
- * facts of their subjects, but those a fact of the rule's own takes the
- * place of; `sharing` says which of its own are to be shared. */
 /** Whether `body` is a JSON pointer: empty (the whole body) or from `/`. */
 export function isPointer(body: string): boolean {
   return body === '' || body.startsWith('/')
 }
 
+/** What is wrong with `definition`, as far as the catalogue says, every
+ * part once, in the order of the steps. The catalogue's shared facts are
+ * facts of their subjects, but those a fact of the rule's own takes the
+ * place of; `sharing` says which of its own are to be shared. */
 export function problemsOf(definition: Definition, catalogue: Catalogue, sharing: Sharing = {}): Problem[] {
   const problems: Problem[] = []
   const add = (part: string, code: ProblemCode, params?: Problem['params']) => {

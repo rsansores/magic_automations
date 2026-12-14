@@ -49,8 +49,8 @@ const LONGEST_QUESTION: usize = 500;
 /// approved says `templates: Some(vec![])`, and a draft that names one has
 /// it taken out.
 ///
-/// It reads the JSON of the Vue package's `Catalogue`, `facts` aside: a
-/// key absent is unsaid, `"templates": []` none.
+/// It reads the JSON of the Vue package's `Catalogue`, `facts` and `groups`
+/// aside: a key absent is unsaid, `"templates": []` none.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
