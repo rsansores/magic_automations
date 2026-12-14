@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Step 1, when: what the rule is about, and what sets it off — an event of
 // the catalogue's, a schedule that fires when the condition becomes true of
-// a row, or only when asked.
+// a row, or only when asked. Where an event names its rows is the
+// application's (the editor's `eventKey`), never asked here.
 import { computed, useId } from 'vue'
 import type { ListedSubject } from '../core/contract/types.js'
 import { UNITS, type Unit } from '../core/durations.js'
@@ -35,13 +36,10 @@ const t = e.t
 const kinds: TriggerKind[] = ['event', 'sweep', 'manual']
 const group = useId()
 /** The parts drawn beside their field; the rest of the step's are listed. */
-const SHOWN = ['subject', 'trigger.types', 'trigger.key', 'trigger.key.body', 'trigger.schedule', 'time_zone']
+const SHOWN = ['subject', 'trigger.types', 'trigger.schedule', 'time_zone']
 
 const trigger = computed(() => e.trigger.value)
 const types = computed(() => (trigger.value.on === 'event' ? trigger.value.types : []))
-const keyBody = computed(() =>
-  trigger.value.on === 'event' && typeof trigger.value.key === 'object' ? trigger.value.key.body : null,
-)
 const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times: [] })
 </script>
 
@@ -103,41 +101,6 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
         <span v-if="e.problemAt('trigger.types')" class="ma-problem" role="alert">
           {{ e.problemAt('trigger.types') }}
         </span>
-      </fieldset>
-      <fieldset class="ma-field" :data-invalid="e.problemAt('trigger.key') ? '' : undefined">
-        <legend class="ma-label">{{ t('trigger.key') }}</legend>
-        <label>
-          <input
-            type="radio"
-            :name="`${group}-key`"
-            :checked="keyBody === null"
-            @change="e.setKeyKind('subject')"
-          />
-          {{ t('trigger.key.subject') }}
-        </label>
-        <label>
-          <input
-            type="radio"
-            :name="`${group}-key`"
-            :checked="keyBody !== null"
-            @change="e.setKeyKind('body')"
-          />
-          {{ t('trigger.key.body') }}
-        </label>
-        <input
-          v-if="keyBody !== null"
-          type="text"
-          :aria-label="t('trigger.key.body')"
-          :data-invalid="e.problemAt('trigger.key.body') ? '' : undefined"
-          :value="keyBody"
-          @input="e.setEventKey({ body: ($event.target as HTMLInputElement).value })"
-        />
-        <span v-if="e.problemAt('trigger.key.body')" class="ma-problem" role="alert">
-          {{ e.problemAt('trigger.key.body') }}
-        </span>
-        <span v-if="e.problemAt('trigger.key')" class="ma-problem" role="alert">{{
-          e.problemAt('trigger.key')
-        }}</span>
       </fieldset>
     </template>
 
@@ -211,6 +174,7 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
         e.problemAt('time_zone')
       }}</span>
     </div>
+    <p class="ma-step-sentence">{{ e.stepSentence.value.when }}</p>
     <ProblemList :problems="e.problemsLeft('when', SHOWN)" />
     <slot name="after" />
   </section>

@@ -52,6 +52,7 @@ watch(
       </summary>
       <slot name="facts" :editor="editor"><CalculatedFacts :editor="editor" embedded /></slot>
     </details>
+    <p class="ma-step-sentence">{{ editor.stepSentence.value.only_if }}</p>
     <slot name="ask" :editor="editor">
       <AskStep :editor="editor" embedded />
     </slot>

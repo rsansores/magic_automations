@@ -113,12 +113,7 @@ describe('useRuleEditor', () => {
     expect(e.schedule.value).toEqual({ kind: 'daily', times: ['9:00'] })
     e.setTrigger('event')
     e.setEvents(['customer.created.v1'])
-    e.setEventKey({ body: '/customer_id' })
-    expect(e.draft.value.trigger).toEqual({
-      on: 'event',
-      types: ['customer.created.v1'],
-      key: { body: '/customer_id' },
-    })
+    expect(e.draft.value.trigger).toEqual({ on: 'event', types: ['customer.created.v1'], key: 'subject' })
     e.startAsk()
     expect(e.problemsByStep.value.ask).toBe(1)
     e.updateAsk({ question: 'Is {{name}} upset?' })
@@ -281,9 +276,6 @@ describe('useRuleEditor', () => {
     e.setScheduleKind('every')
     expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'every 15m' })
     e.setTrigger('event')
-    e.setKeyKind('body')
-    expect(e.draft.value.trigger).toMatchObject({ key: { body: '/id' } })
-    e.setKeyKind('subject')
     expect(e.draft.value.trigger).toMatchObject({ key: 'subject' })
     e.setTrigger('manual')
     e.setDailyTimes('10:00')
@@ -879,6 +871,231 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     expect(e.ownFacts.value).toEqual([])
     expect(e.saving.value).toEqual({ definition: e.draft.value })
     expect(e.sharedNamed.value.map((s) => s.name)).toEqual(['spent_30d', 'orders_ever'])
+    scope.stop()
+  })
+})
+
+describe('useRuleEditor, as logic its host draws', () => {
+  it('gives every event rule the application’s key, never a person’s', async () => {
+    const eventKey = ref<{ body: string } | undefined>({ body: '/ids' })
+    const definition = ref<Definition>({
+      ...(rules[0]!.definition as Definition),
+      trigger: { on: 'event', types: ['customer.created.v1'], key: { body: '/id' } },
+    })
+    const scope = effectScope()
+    const e = scope.run(() => useRuleEditor({ definition, catalogue, eventKey, locale: 'en' }))!
+    // One stored with another key is rewritten, and so needs saving.
+    expect(e.draft.value.trigger).toMatchObject({ key: { body: '/ids' } })
+    expect(e.dirty.value).toBe(true)
+    e.setTrigger('sweep')
+    e.setTrigger('event')
+    expect(e.draft.value.trigger).toEqual({ on: 'event', types: [], key: { body: '/ids' } })
+    eventKey.value = undefined
+    await nextTick()
+    expect(e.draft.value.trigger).toMatchObject({ key: 'subject' })
+    expect('setEventKey' in e || 'setKeyKind' in e).toBe(false)
+    scope.stop()
+  })
+
+  it('says each step, and each action, on its own', () => {
+    const said = (definition: Definition, messages?: Record<string, string>) => {
+      const scope = effectScope()
+      const e = scope.run(() =>
+        useRuleEditor({
+          definition: ref(definition),
+          catalogue: { facts: listing },
+          messages: messages && { en: messages },
+          locale: 'en',
+        }),
+      )!
+      const steps = { ...e.stepSentence.value }
+      const actions = definition.actions.map((_, i) => e.actionSentence([i]))
+      scope.stop()
+      return { steps, actions }
+    }
+    const [sweep, event, manual] = rules.map((r) => r.definition as Definition)
+
+    // A sweep: when, about what, and that it fires as the condition becomes
+    // true; its conditions, actions with what runs after them, its limits.
+    expect(said(sweep!)).toEqual({
+      steps: {
+        when: 'Every day at 09:00, for each row of customers, once each time that becomes true.',
+        only_if: 'Where vip, district.name is North or South, and orders_30d is 0.',
+        ask: 'The AI is not asked.',
+        do: 'Generate statement, and email accounts@example.com; after 3 days, if orders_30d is 0, notify sales.',
+        limits:
+          'Never more than once in 7 days for one row, at most 500 rows a run, and no messages from 21:00 to 08:00.',
+      },
+      actions: [
+        'Generate statement, and email accounts@example.com.',
+        'After 3 days, if orders_30d is 0, notify sales.',
+      ],
+    })
+    // An event, an ask, an approval and what runs once approved.
+    expect(said(event!)).toEqual({
+      steps: {
+        when: 'When order.placed.v1 comes, for each row of orders.',
+        only_if: 'Where total is more than 1,000 and status is open.',
+        ask: 'If the AI answers yes, at least 80% sure, to “Does an order of total look like a mistake?”.',
+        do: 'Ask managers for approval, and once approved run hold_order; ask the AI, and send +5215512345678 a WhatsApp message with the template order_note.',
+        limits: 'At most 20 times an hour.',
+      },
+      actions: [
+        'Ask managers for approval, and once approved run hold_order.',
+        'Ask the AI, and send +5215512345678 a WhatsApp message with the template order_note.',
+      ],
+    })
+    // Nothing to say: every row, no AI, no limits.
+    expect(said(manual!).steps).toMatchObject({
+      only_if: 'For every row.',
+      ask: 'The AI is not asked.',
+      limits: 'No limits.',
+    })
+    // A host words each step apart from the whole sentence.
+    expect(
+      said(event!, {
+        'sentence.step.when': '{when}',
+        'sentence.step.only_if': 'Only if {conditions}.',
+        'sentence.step.limits': 'Limited: {limits}.',
+      }).steps,
+    ).toMatchObject({
+      when: 'When order.placed.v1 comes',
+      only_if: 'Only if total is more than 1,000 and status is open.',
+      limits: 'Limited: at most 20 times an hour.',
+    })
+    expect(said(sweep!, { 'sentence.step.when.enters': '{when} ({enters})' }).steps.when).toBe(
+      'Every day at 09:00 (once each time that becomes true)',
+    )
+  })
+
+  it('refuses an application event key that is no JSON pointer', () => {
+    const scope = effectScope()
+    expect(() =>
+      scope.run(() =>
+        useRuleEditor({
+          definition: ref(rules[1]!.definition as Definition),
+          catalogue,
+          eventKey: { body: 'ids' },
+        }),
+      ),
+    ).toThrow(/eventKey\.body "ids" is no JSON pointer/)
+    scope.stop()
+  })
+
+  it('lists the problems of a step, its actions’ among them', () => {
+    const { e, scope } = editor()
+    e.add([], 'notify')
+    const all = e.problemsInStep('do')
+    expect(all.length).toBeGreaterThan(0)
+    expect(all.every((p) => p.part.startsWith('actions['))).toBe(true)
+    expect(e.problemsLeft('do')).toEqual([])
+    expect(e.problemsInStep('when')).toEqual([])
+    scope.stop()
+  })
+
+  it('offers the subjects in the host’s groups, and one tree of facts from a subject', () => {
+    const groups = ref<Catalogue>({
+      ...catalogue,
+      groups: [{ name: 'sales', label: 'Sales', subjects: ['orders', 'nowhere'] }],
+    })
+    const scope = effectScope()
+    const e = scope.run(() =>
+      useRuleEditor({ definition: ref(rules[0]!.definition as Definition), catalogue: groups, locale: 'en' }),
+    )!
+    const [first, rest] = e.subjectChoices.value
+    expect(first).toEqual({ name: 'sales', label: 'Sales', description: null, subjects: ['orders'] })
+    expect(rest!.name).toBeNull()
+    expect(rest!.subjects).toContain('customers')
+    expect(rest!.subjects).not.toContain('orders')
+    const tree = e.factChoices()
+    expect(tree.subject).toBe('customers')
+    expect(tree.fields.map((f) => f.path)).toEqual(expect.arrayContaining(['name', 'vip']))
+    expect(tree.fields.every((f) => f.via.length === 0)).toBe(true)
+    // The application's calculated fact is one of its facts, made by no one.
+    expect(tree.fields.map((f) => f.path)).toContain('orders_30d')
+    expect(tree.calculated).toEqual([])
+    const district = tree.related.find((b) => b.path === 'district')!
+    expect(district.facts.map((f) => f.path)).toContain('district.name')
+    expect(e.factChoices('orders').related.map((b) => b.path)).toContain('customer.district')
+    e.addFact()
+    const own = e.ownFacts.value.at(-1)!.name
+    expect(e.factChoices().calculated).toContainEqual(
+      expect.objectContaining({ fact: expect.objectContaining({ path: own }), shared: false }),
+    )
+    scope.stop()
+  })
+
+  it('marks the shared calculated facts apart from the rule’s own', () => {
+    const scope = effectScope()
+    const e = scope.run(() =>
+      useRuleEditor({
+        definition: ref(rules[0]!.definition as Definition),
+        catalogue: { ...catalogue, shared: sharedFacts.shared },
+        locale: 'en',
+      }),
+    )!
+    const shared = e.factChoices().calculated.filter((c) => c.shared)
+    expect(shared.length).toBeGreaterThan(0)
+    for (const c of shared) expect(sharedFacts.shared.map((f) => f.name)).toContain(c.fact.name)
+    scope.stop()
+  })
+
+  it('offers the actions by intent, the operations as what they do to a record', () => {
+    const scope = effectScope()
+    const e = scope.run(() =>
+      useRuleEditor({
+        definition: ref(rules[0]!.definition as Definition),
+        catalogue: {
+          ...catalogue,
+          operations: [
+            ...catalogue.operations!,
+            { name: 'open_ticket', subject: 'tickets', method: 'create', label: 'Open a ticket' },
+            { name: 'flag_customer', subject: 'customers', method: 'update' },
+            { name: 'add_note', method: 'create', label: 'Add a note' },
+            { name: 'hold_order', subject: 'orders', method: 'update' },
+          ],
+        },
+        names: { record: (subject: string) => subject.replace(/s$/, '') },
+        locale: 'en',
+      }),
+    )!
+    const groups = e.actionChoices.value
+    expect(groups.map((g) => g.intent)).toEqual(['communicate', 'change', 'decide'])
+    expect(groups.map((g) => g.label)).toEqual(['Tell someone', 'Change data', 'Wait and decide'])
+    expect(groups[0]!.choices.map((c) => c.kind)).toEqual(['notify', 'send', 'document'])
+    expect(groups[0]!.choices[0]!.description).toBe('Send an in-app notice to a team or person.')
+    const change = groups[1]!.choices
+    // A create of another subject is offered on a customer rule, labelled with
+    // what it makes; an update of another subject is not.
+    expect(change.map((c) => [c.operation, c.label, c.subject ?? null])).toEqual([
+      ['tag_customer', 'tag_customer', 'customers'],
+      ['open_ticket', 'Create a ticket', 'tickets'],
+      ['flag_customer', 'Change this customer', 'customers'],
+      ['add_note', 'Add a note', null],
+    ])
+    expect(change[1]!.description).toBe('Open a ticket')
+    expect(change[2]).toMatchObject({ kind: 'execute', method: 'update' })
+    expect(groups[2]!.choices.map((c) => c.kind)).toEqual(['ask', 'follow_up', 'approval'])
+    const before = e.draft.value.actions.length
+    e.addChoice([], change[2]!)
+    expect(e.draft.value.actions[before]).toEqual({ do: 'execute', operation: 'flag_customer', input: {} })
+    e.addChoice([], change[1]!)
+    expect(e.draft.value.actions[before + 1]).toMatchObject({ do: 'execute', operation: 'open_ticket' })
+    scope.stop()
+  })
+
+  it('offers no document when the host lists none, and any operation when it lists none', () => {
+    const scope = effectScope()
+    const e = scope.run(() =>
+      useRuleEditor({
+        definition: ref(rules[0]!.definition as Definition),
+        catalogue: { facts: listing, documents: [] },
+        locale: 'en',
+      }),
+    )!
+    const kinds = e.actionChoices.value.flatMap((g) => g.choices.map((c) => c.kind))
+    expect(kinds).not.toContain('document')
+    expect(kinds).toContain('execute')
     scope.stop()
   })
 })

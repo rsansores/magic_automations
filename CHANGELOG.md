@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.18.0 — unreleased
+
+The Vue editor as logic: everything a host needs to draw each step with its
+own design system, and the event key the application's alone.
+
+- **`Operation::method`** (`Option<Method>`, `Method::Create` | `Method::Update`, builder `.method(…)`): what an operation does to its subject. A `create` makes a record of its subject from a rule about any subject: an AI draft's check accepts it on every rule, and the draft prompt says so. **`Vocabulary`** reads a catalogue's `groups` and leaves them, as its `facts`.
+- **`magic_automations_vue`**:
+  - `useRuleEditor` takes **`eventKey`** (`EventKey`, `'subject'` by default): where the application's events name their rows. Every event rule the editor opens or makes carries it — one stored with another is rewritten, and so is dirty — and `setEventKey` and `setKeyKind` are gone; `WhenStep` no longer draws the key, and `RuleEditor` takes an `eventKey` prop.
+  - Each step said on its own: **`stepSentence`** (`when`, `only_if`, `ask`, `do`, `limits`, each a whole sentence), **`actionSentence(path)`**, and **`problemsInStep(step)`** (an action's problems included); core `stepSentences(sentence, say)`, `actionSentence`, and `Sentence.joined`. Each step has its own message, its parts as parameters, so a host words it apart from the whole sentence. The package's steps show their sentence (`.ma-step-sentence`).
+  - One tree of choices: **`subjectChoices`** (the rule subjects in the host's **`Catalogue.groups`**, the rest last in a group of no name) and **`factChoices(subject?)`** (`fields`, the facts of each record a relation reaches as `related` branches, and the `calculated` facts of the rule and of its owner, `shared` marked); core `subjectGroups`, `factTree`.
+  - The actions by intent: **`actionChoices`** — `communicate` (notify, send, document), `change` (each operation, where the catalogue lists them), `decide` (ask, follow-up, approval) — each with its label and description, an operation with an **`Operation.method`** offered as "Change this {the rule's subject}" (`update`) or "Create a {its subject}" (`create`, offered on every rule: `operationsOf` now includes the creates of other subjects), the record named by the new **`names.record`**; **`addChoice(parent, choice)`** adds one, its operation picked. Core `actionCatalogue`, `INTENTS`, `INTENT_OF`. `ActionList` draws its picker from it, grouped.
+  - `useDescribe` gives **`phase`** (`idle`, `drafting`, `done`, `needs_input`, `failed`) and **`missing`**, what the draft left that is still missing (`gaps`, an editor's, when given), each with its `step`, its action's `path` and, given `t`, its `message`; given **`holds`** (an editor's new **`holdsDraft`**), `idle` once the editor drops the draft.
+  - An `eventKey` whose body is no JSON pointer throws: it is the application's mistake, not a problem the person can fix.
+
+Upgrading:
+
+- **`setEventKey` and `setKeyKind` are removed**: pass `eventKey` to `useRuleEditor` (or `RuleEditor`) instead. The messages `trigger.key`, `trigger.key.subject` and `trigger.key.body` are gone.
+- `ActionList`'s picker values are no longer action kinds; a host that drives it should call `addChoice` with one of `actionChoices`.
+- New messages a host may reword: `intent.communicate`, `intent.change`, `intent.decide`, `action.execute.create`, `action.execute.update`, `sentence.step.when`, `sentence.step.when.enters`, `sentence.step.only_if`, `sentence.step.every_row`, `sentence.step.ask`, `sentence.step.no_ask`, `sentence.step.do`, `sentence.step.action`, `sentence.step.limits`, `sentence.step.no_limits`.
+- The vocabulary the crate reads changed: `Operation.method` (`"create"` | `"update"`) and `Catalogue.groups` are read, where 0.17 refused both as unknown fields; `Operation::method` and `Method` are new.
+- `names.record` defaults to the host's `names.subject`, not the raw subject.
+- The `problem.pointer` message reads "… is no JSON pointer, which starts with /."
+
 ## 0.17.1 — 2026-12-11
 
 PostgreSQL query-plan diagnostics for rules and standalone queries.

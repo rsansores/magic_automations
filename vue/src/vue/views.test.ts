@@ -196,9 +196,9 @@ describe('the rule editor', () => {
     const unsaidDocs = scope.run(() =>
       useRuleEditor({ definition: rules[2]!.definition, catalogue: { ...catalogue, documents: undefined } }),
     )!
-    expect(await render(DoStep, { editor: emptyDocs })).not.toContain('value="document"')
-    expect(await render(DoStep, { editor: withDocs })).toContain('value="document"')
-    expect(await render(DoStep, { editor: unsaidDocs })).toContain('value="document"')
+    expect(await render(DoStep, { editor: emptyDocs })).not.toContain('>Generate a document<')
+    expect(await render(DoStep, { editor: withDocs })).toContain('>Generate a document<')
+    expect(await render(DoStep, { editor: unsaidDocs })).toContain('>Generate a document<')
     scope.stop()
   })
 

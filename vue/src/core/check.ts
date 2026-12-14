@@ -126,6 +126,11 @@ export interface Sharing {
   previous?: Definition
 }
 
+/** Whether `body` is a JSON pointer: empty (the whole body) or from `/`. */
+export function isPointer(body: string): boolean {
+  return body === '' || body.startsWith('/')
+}
+
 /** What is wrong with `definition`, as far as the catalogue says, every
  * part once, in the order of the steps. The catalogue's shared facts are
  * facts of their subjects, but those a fact of the rule's own takes the
@@ -227,7 +232,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
     })
     if (subject?.key && subject.key.length !== 1)
       add('trigger.key', 'composite_key', { subject: subject.name })
-    if (typeof trigger.key === 'object' && trigger.key.body !== '' && !trigger.key.body.startsWith('/'))
+    if (typeof trigger.key === 'object' && !isPointer(trigger.key.body))
       add('trigger.key.body', 'pointer', { pointer: trigger.key.body })
   } else if (trigger.on === 'sweep' && !parseSchedule(trigger.schedule)) {
     add('trigger.schedule', 'schedule', { schedule: trigger.schedule })

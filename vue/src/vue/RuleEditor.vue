@@ -17,7 +17,7 @@
 // refusal back as `invalid`.
 import { watch } from 'vue'
 import type { Catalogue } from '../core/catalogue.js'
-import type { Definition, Invalid, ListedSubject, Saving } from '../core/contract/types.js'
+import type { Definition, EventKey, Invalid, ListedSubject, Saving } from '../core/contract/types.js'
 import type { Messages } from '../core/i18n.js'
 import type { Names } from '../core/names.js'
 import type { ActionPath } from '../core/rule.js'
@@ -34,6 +34,9 @@ const props = defineProps<{
   locale?: string
   messages?: Messages
   names?: Partial<Names>
+  /** Where the application's events name their rows (`useRuleEditor`'s
+   * `eventKey`). */
+  eventKey?: EventKey
 }>()
 const emit = defineEmits<{ change: [draft: Definition]; saving: [saving: Saving] }>()
 
@@ -44,6 +47,7 @@ const editor = useRuleEditor({
   locale: () => props.locale,
   messages: () => props.messages,
   names: () => props.names,
+  eventKey: () => props.eventKey,
 })
 watch(editor.draft, (draft) => emit('change', draft), { deep: true })
 watch(editor.saving, (saving) => emit('saving', saving), { deep: true })

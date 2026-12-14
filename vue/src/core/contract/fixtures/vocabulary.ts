@@ -14,6 +14,7 @@ export default {
     {
       "name": "hold_order",
       "subject": "orders",
+      "method": "update",
       "label": "Hold the order",
       "description": "Stops an order from shipping.",
       "input": {
@@ -27,6 +28,12 @@ export default {
         ],
         "type": "object"
       }
+    },
+    {
+      "name": "add_note",
+      "subject": "notes",
+      "method": "create",
+      "label": "Add a note"
     }
   ],
   "documents": [
