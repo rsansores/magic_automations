@@ -34,9 +34,6 @@ const en: MessageTable = {
   'trigger.manual': 'Only when asked',
   'trigger.subject': 'About',
   'trigger.events': 'Events',
-  'trigger.key': 'The rows it is about',
-  'trigger.key.subject': 'The event’s subject',
-  'trigger.key.body': 'A value of its body',
   'trigger.schedule.every': 'Every',
   'trigger.schedule.daily': 'Every day at',
   'trigger.sweep.detail':
@@ -214,6 +211,11 @@ const en: MessageTable = {
   'action.send.detail': 'Send an email, WhatsApp or chat message.',
   'action.execute': 'Run an operation',
   'action.execute.detail': 'Run an application action on the matching row.',
+  'action.execute.create': 'Create a {subject}',
+  'action.execute.update': 'Change this {subject}',
+  'intent.communicate': 'Tell someone',
+  'intent.change': 'Change data',
+  'intent.decide': 'Wait and decide',
   'action.document': 'Generate a document',
   'action.document.detail': 'Generate a document to use in the steps that follow.',
   'action.ask': 'Ask the AI',
@@ -357,6 +359,9 @@ const en: MessageTable = {
   'sentence.limit.quiet_hours': 'no messages from {from} to {to}',
   'sentence.whole': '{opening}: {actions}.',
   'sentence.limits': '{limits}.',
+  'sentence.step': '{text}.',
+  'sentence.step.every_row': 'For every row.',
+  'sentence.step.no_ask': 'The AI is not asked.',
 
   // The list of rules.
   'list.rule': 'Rule',

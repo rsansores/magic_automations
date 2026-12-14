@@ -11,7 +11,7 @@ import { arithmeticOf, parseWindow, sidesOf, walkList } from './formula.js'
 import { count, normalizeLocale } from './format.js'
 import type { Translate } from './i18n.js'
 import type { Names } from './names.js'
-import { FORMATS, pieceText, pieces, type Piece } from './rule.js'
+import { FORMATS, pieceText, pieces, type Piece, type Step } from './rule.js'
 
 /** How a sentence is said: the words, the locale, and what things are
  * called; and the facts, which say what subject the rows of a list are,
@@ -35,6 +35,9 @@ export interface Sentence {
    * clauses; none for every row. A calculated fact of its own is said with
    * what it is. */
   conditions: string[]
+  /** Its conditions as one phrase — `where vip is true and balance is more
+   * than 100` — joined as the condition joins them; null for every row. */
+  where: string | null
   /** Each of its own calculated facts, and what it is: `open is the number
    * of orders_by_customer`. */
   facts: string[]
@@ -301,16 +304,19 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
   if (guards.max_per_run != null) limits.push(t('sentence.limit.max_per_run', { n: guards.max_per_run }))
   if (guards.quiet_hours != null) limits.push(t('sentence.limit.quiet_hours', { ...guards.quiet_hours }))
 
-  const about =
+  const where =
     conditions.length > 0
-      ? `${t('sentence.subject', { subject: names.subject(subject) })} ${t('sentence.where', {
+      ? t('sentence.where', {
           conditions: listFormat(
             conditions,
             locale,
             conditionGroup.match === 'any' ? 'disjunction' : 'conjunction',
           ),
-        })}`
-      : t('sentence.subject', { subject: names.subject(subject) })
+        })
+      : null
+  const about = [t('sentence.subject', { subject: names.subject(subject) }), where]
+    .filter((p): p is string => p !== null)
+    .join(' ')
   const opening = [when, about, enters, ask].filter((p): p is string => p !== null).join(', ')
   const whole = t('sentence.whole', { opening, actions })
   const text =
@@ -321,6 +327,7 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
     when,
     subject: t('sentence.subject', { subject: names.subject(subject) }),
     conditions,
+    where,
     facts,
     enters,
     ask,
@@ -328,4 +335,37 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
     limits,
     text,
   }
+}
+
+/** Each step of a rule, said on its own as a sentence: what a step's page
+ * shows under its form. */
+export type StepSentences = Record<Step, string>
+
+const whole = (text: string, say: Say) => capital(say.t('sentence.step', { text }), say.locale)
+
+/** Each step of `definition` said on its own, as `sentenceOf` says it in
+ * the whole: when it runs and about what, which rows (every row when it has
+ * no condition), what the AI is asked (that it is not), what it does, its
+ * limits (that it has none). */
+export function stepSentences(definition: Definition, say: Say): StepSentences {
+  const s = sentenceOf(definition, say)
+  return {
+    when: whole([s.when, s.subject, s.enters].filter((p): p is string => p !== null).join(', '), say),
+    only_if: s.where === null ? say.t('sentence.step.every_row') : whole(s.where, say),
+    ask: s.ask === null ? say.t('sentence.step.no_ask') : whole(s.ask, say),
+    do: whole(s.actions, say),
+    limits:
+      s.limits.length === 0
+        ? say.t('guards.none')
+        : capital(
+            say.t('sentence.limits', { limits: listFormat(s.limits, say.locale, 'conjunction') }),
+            say.locale,
+          ),
+  }
+}
+
+/** One action, and what runs after it, said as a sentence of its own:
+ * `Email {{email}}.` */
+export function actionSentence(action: Action, subject: string, say: Say): string {
+  return whole(sayAction(action, subject, say), say)
 }

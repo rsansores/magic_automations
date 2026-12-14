@@ -34,6 +34,7 @@ defineSlots<{
     <span v-if="editor.problemAt('actions')" class="ma-problem" role="alert">{{
       editor.problemAt('actions')
     }}</span>
+    <p class="ma-step-sentence">{{ editor.stepSentence.value.do }}</p>
     <slot name="after" />
   </section>
 </template>

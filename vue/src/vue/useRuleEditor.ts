@@ -111,7 +111,15 @@ import {
   type Step,
   type TriggerKind,
 } from '../core/rule.js'
-import { sentenceOf } from '../core/sentence.js'
+import { actionSentence, sentenceOf, stepSentences } from '../core/sentence.js'
+import {
+  actionCatalogue,
+  factTree,
+  subjectGroups,
+  type ActionChoice,
+  type ActionGroup,
+  type FactTree,
+} from '../core/choices.js'
 import { renameUses, sharedUses, withSharedFacts } from '../core/shared.js'
 import { lengthText, readWhen } from '../core/values.js'
 import { useCondition, type ConditionEditor } from './useCondition.js'
@@ -127,6 +135,11 @@ export interface RuleEditorOptions extends Speech {
   invalid?: MaybeRefOrGetter<Invalid | null | undefined>
   /** How many relations a fact's path walks, at most. Default 2. */
   depth?: MaybeRefOrGetter<number | undefined>
+  /** Where the application's events name the rows they are about: their
+   * subject (the default), or a JSON pointer into their body. It is the
+   * application's, never a person's: every event rule the editor makes or
+   * opens carries it. */
+  eventKey?: MaybeRefOrGetter<EventKey | undefined>
 }
 
 /** A problem, said, and the part it is about. */
@@ -147,13 +160,20 @@ export interface FactScope {
   subject?: string
 }
 
+/** `definition`, an event rule's key `key`. */
+const keyed = (definition: Definition, key: EventKey): Definition =>
+  definition.trigger.on === 'event' && !same(definition.trigger.key, key)
+    ? { ...definition, trigger: { ...definition.trigger, key } }
+    : definition
+
 const privateScopes = (definition: Definition): FactScope[] =>
   (definition.facts ?? []).map(() => ({ shared: false }))
 
 export function useRuleEditor(options: RuleEditorOptions) {
   const catalogue = computed(() => toValue(options.catalogue))
   const { t, locale, names, say } = useSpeech(options, catalogue)
-  const work = ref<Definition>(clone(toValue(options.definition)))
+  const eventKey = computed<EventKey>(() => toValue(options.eventKey) ?? 'subject')
+  const work = ref<Definition>(keyed(clone(toValue(options.definition)), eventKey.value))
   /** For each of `work`'s own facts, by index: whether it is to be shared,
    * and the catalogue's shared fact it changes, if it changes one. A fact
    * to be shared is one of the rule's while it is edited, and leaves it
@@ -241,7 +261,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     forgetRechecks()
     forgetFilters()
     drafted.value = null
-    work.value = clone(definition)
+    work.value = keyed(clone(definition), eventKey.value)
     scopes.value = privateScopes(definition)
     changing.value = null
   }
@@ -252,6 +272,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     },
     { deep: true },
   )
+  watch(eventKey, (key) => (work.value = keyed(work.value, key)), { deep: true })
   // A shared fact made or changed here that the catalogue comes to have as
   // it is here was saved: it is the catalogue's, and leaves the rule's
   // facts. One opened and not changed, which the catalogue had already as
@@ -338,7 +359,8 @@ export function useRuleEditor(options: RuleEditorOptions) {
 
   const trigger = computed(() => work.value.trigger)
   const setTrigger = (kind: TriggerKind) => {
-    if (kind !== work.value.trigger.on) change({ trigger: newTrigger(kind) })
+    if (kind !== work.value.trigger.on)
+      change({ trigger: keyed({ ...work.value, trigger: newTrigger(kind) }, eventKey.value).trigger })
   }
   /** Whether an event can name a row of the subject: its key is one column. */
   const canListen = computed(() => eventsName(listing.value, work.value.subject))
@@ -354,14 +376,6 @@ export function useRuleEditor(options: RuleEditorOptions) {
     if (now.on !== 'event') return
     const rest = now.types.filter((x) => x !== type)
     setEvents(on ? [...rest, type] : rest)
-  }
-  /** Where an event names its rows: its subject, or a JSON pointer into its
-   * body, which starts at the key's column (`/customer_id`). */
-  const setKeyKind = (kind: 'subject' | 'body') =>
-    setEventKey(kind === 'subject' ? 'subject' : { body: `/${subject.value?.key?.[0] ?? 'id'}` })
-  const setEventKey = (key: EventKey) => {
-    const now = work.value.trigger
-    if (now.on === 'event') change({ trigger: { ...now, key } })
   }
   /** A sweep's schedule as its fields show it, as typed; null for another
    * trigger. */
@@ -1020,12 +1034,58 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** Whether the draft can be sent: nothing found wrong here. */
   const ready = computed(() => problems.value.length === 0)
 
-  const sentence = computed(() =>
-    sentenceOf(
-      { ...work.value, facts: (work.value.facts ?? []).filter((_, i) => scopes.value[i]?.subject == null) },
-      say.value,
-    ),
+  /** The draft as it reads: its own facts, but a shared fact of another
+   * subject changed here. */
+  const readable = computed<Definition>(() => ({
+    ...work.value,
+    facts: (work.value.facts ?? []).filter((_, i) => scopes.value[i]?.subject == null),
+  }))
+  const sentence = computed(() => sentenceOf(readable.value, say.value))
+  /** Each step, said on its own. */
+  const stepSentence = computed(() => stepSentences(readable.value, say.value))
+  /** The action at `path`, and what runs after it, said on its own; null
+   * where there is none. */
+  const actionSaid = (path: ActionPath): string | null => {
+    const at = action(path)
+    return at ? actionSentence(at, work.value.subject, say.value) : null
+  }
+  /** What is wrong in `step`, its actions' included, said. */
+  const problemsInStep = (step: Step): Said[] => said.value.filter((p) => stepOf(p.part) === step)
+
+  // ------------------------------------------------------------ choices
+  /** The subjects a rule can be about, in the host's groups. */
+  const subjectChoices = computed(() => subjectGroups(catalogue.value))
+  /** What a picker offers from `subject` (the rule's by default): its
+   * fields, the related records' and its calculated facts, the rule's own
+   * and the shared marked apart. */
+  const factChoices = (of?: string): FactTree => {
+    const at = of ?? work.value.subject
+    const made = (shared: boolean) =>
+      ownFacts.value
+        .filter((_, i) => subjectAt(i) === at && (scopes.value[i]?.shared === true) === shared)
+        .map((f) => f.name)
+    return factTree(ruleListing.value, at, {
+      depth: depth(),
+      own: made(false),
+      shared: [...catalogueShared.value.filter((s) => s.subject === at).map((s) => s.name), ...made(true)],
+    })
+  }
+  /** The actions that can be added, grouped by intent; a document only
+   * when the host lists some, or lists none at all. */
+  const actionChoices = computed<ActionGroup[]>(() =>
+    actionCatalogue(catalogue.value, work.value.subject, {
+      t,
+      names: names.value,
+      without: documentsListed.value && documents.value.length === 0 ? ['document'] : [],
+    }),
   )
+  /** Adds the action `choice` offers under `parent`, at `index` or last:
+   * an operation's with its operation picked. */
+  const addChoice = (parent: ActionPath, choice: ActionChoice, index?: number) => {
+    const at = index ?? under(parent).length
+    add(parent, choice.kind, at)
+    if (choice.operation != null) setOperation([...parent, at], choice.operation)
+  }
 
   return {
     draft,
@@ -1052,8 +1112,6 @@ export function useRuleEditor(options: RuleEditorOptions) {
     events,
     setEvents,
     toggleEvent,
-    setEventKey,
-    setKeyKind,
     schedule,
     setScheduleKind,
     setSchedule,
@@ -1154,6 +1212,15 @@ export function useRuleEditor(options: RuleEditorOptions) {
     problemsByStep,
     ready,
     sentence,
+    stepSentence,
+    actionSentence: actionSaid,
+    problemsInStep,
+    // choices
+    eventKey,
+    subjectChoices,
+    factChoices,
+    actionChoices,
+    addChoice,
   }
 }
 

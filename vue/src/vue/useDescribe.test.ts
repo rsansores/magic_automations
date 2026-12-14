@@ -156,4 +156,47 @@ describe('useDescribe', () => {
     expect(editor.draft.value.condition).toBeUndefined()
     scope.stop()
   })
+
+  it('says where it stands, and what is left with the step and action it is in', async () => {
+    const scope = effectScope()
+    const saved = ref<Definition>(emptyDefinition('orders'))
+    let answer: (d: Drafted) => void = () => {}
+    let fail: (e: Error) => void = () => {}
+    const { editor, box } = scope.run(() => {
+      const editor = useRuleEditor({ definition: saved, catalogue, locale: 'en' })
+      const box = useDescribe({
+        describe: () =>
+          new Promise<Drafted>((resolve, reject) => {
+            answer = resolve
+            fail = reject
+          }),
+        fill: editor.fill,
+        current: () => editor.draft.value,
+        gaps: () => editor.gaps.value,
+        t: editor.t,
+      })
+      return { editor, box }
+    })!
+    expect(box.phase.value).toBe('idle')
+    box.text.value = 'tell sales about odd orders'
+    const failing = box.submit()
+    expect(box.phase.value).toBe('drafting')
+    fail(new Error('down'))
+    await failing
+    expect(box.phase.value).toBe('failed')
+
+    const asking = box.submit()
+    answer(drafted as Drafted)
+    await asking
+    expect(box.phase.value).toBe('needs_input')
+    expect(box.missing.value.map((m) => [m.part, m.step, m.path])).toEqual([
+      ['actions[0].audience', 'do', [0]],
+      ['actions[0].body', 'do', [0]],
+    ])
+    expect(box.missing.value[0]!.message).toBe('To say: Who should be told?')
+    editor.patch([0], { audience: 'managers', body: 'Look at {{total}}' })
+    expect(box.missing.value).toEqual([])
+    expect(box.phase.value).toBe('done')
+    scope.stop()
+  })
 })

@@ -114,6 +114,7 @@ const SHOWN = ['ask.question', 'ask.facts', 'ask.threshold']
       <p class="ma-empty">{{ e.t('ask.none') }}</p>
       <button type="button" class="ma-add" @click="e.startAsk()">{{ e.t('ask.add') }}</button>
     </template>
+    <p v-if="e.draft.value.ask" class="ma-step-sentence">{{ e.stepSentence.value.ask }}</p>
     <ProblemList :problems="e.problemsLeft('ask', SHOWN)" />
     <slot name="after" />
   </component>

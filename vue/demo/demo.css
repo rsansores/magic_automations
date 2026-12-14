@@ -497,6 +497,11 @@ input[type='checkbox'] {
   font-size: 12px;
   color: var(--muted);
 }
+.ma-step-sentence {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
 .ma-empty {
   margin: 0;
   color: var(--muted);

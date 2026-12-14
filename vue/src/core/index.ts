@@ -29,7 +29,21 @@ export type {
   FactOption,
   FactsOptions,
   InputField,
+  ListedGroup,
+  Method,
 } from './catalogue.js'
+export { subjectGroups, factTree, actionCatalogue, INTENTS, INTENT_OF } from './choices.js'
+export type {
+  SubjectGroup,
+  RelatedBranch,
+  CalculatedChoice,
+  FactTree,
+  FactTreeOptions,
+  Intent,
+  ActionChoice,
+  ActionGroup,
+  ActionCatalogueOptions,
+} from './choices.js'
 export {
   operandOf,
   operatorsOf,
@@ -139,8 +153,16 @@ export type { Problem, ProblemCode, Sharing } from './check.js'
 export { withSharedFacts, sharedUses, renameShared, renameUses } from './shared.js'
 export { namesOf } from './names.js'
 export type { Names } from './names.js'
-export { sentenceOf, sayClause, sayCondition, sayInterval, sayFormula } from './sentence.js'
-export type { Say, Sentence } from './sentence.js'
+export {
+  sentenceOf,
+  stepSentences,
+  actionSentence,
+  sayClause,
+  sayCondition,
+  sayInterval,
+  sayFormula,
+} from './sentence.js'
+export type { Say, Sentence, StepSentences } from './sentence.js'
 export { backtestSummary, keyId } from './backtest.js'
 export type { BacktestRow, BacktestSummary, ActionCount } from './backtest.js'
 export { runsOf, runOf, jobStateOf } from './log.js'

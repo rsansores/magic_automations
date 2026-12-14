@@ -45,6 +45,10 @@ export interface JsonSchema {
   default?: unknown
 }
 
+/** What an operation does to a record, as its host says: makes one, or
+ * changes the rule's. */
+export type Method = 'create' | 'update'
+
 /** A write of the application an `execute` action runs, as its
  * `ActionExecutor` knows it. */
 export interface Operation {
@@ -53,10 +57,22 @@ export interface Operation {
   /** The subject it acts on, if the host knows: offered on that subject's
    * rules alone. None offers it on every subject. */
   subject?: string
+  /** What it does to a record of its subject, if the host says: an editor
+   * offers it as "Create a …" or "Change this …". */
+  method?: Method
   label?: string
   description?: string
   /** What its input is. */
   input?: JsonSchema
+}
+
+/** Subjects a host groups under one heading, for a picker of subjects. */
+export interface ListedGroup {
+  name: string
+  label?: string
+  description?: string
+  /** The subjects it holds, by name, in order. */
+  subjects: string[]
 }
 
 /** Something named the host knows: a document kind, an audience. */
@@ -97,6 +113,9 @@ export interface Catalogue {
    * the fields of their subject in every rule, and changed or made from
    * inside one. */
   shared?: SharedFact[]
+  /** The subjects in the host's groups, for a picker of subjects; those no
+   * group holds are offered apart. */
+  groups?: ListedGroup[]
 }
 
 /** A fact a path reaches from a subject. */

@@ -5,8 +5,10 @@
 // nobody: the person completes it, and the host saves it as any other.
 
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, type Ref } from 'vue'
-import type { Drafted } from '../core/contract/types.js'
-import { LONGEST_DESCRIPTION } from '../core/describe.js'
+import type { Drafted, Missing } from '../core/contract/types.js'
+import { LONGEST_DESCRIPTION, gapMessage } from '../core/describe.js'
+import type { Translate } from '../core/i18n.js'
+import { pathOf, stepOf, type Step } from '../core/rule.js'
 
 /** Context handed to a host's `describe` handler alongside the prompt text. */
 export interface DescribeContext {
@@ -25,6 +27,25 @@ export interface DescribeOptions {
   current?: () => unknown
   /** The text, when the host holds it. */
   text?: Ref<string>
+  /** What the draft filled still lacks — an editor's `gaps` — once filled:
+   * without it, all the last draft left missing. */
+  gaps?: () => readonly Missing[]
+  /** How a gap is said — an editor's `t` — for `missing[].message`. */
+  t?: Translate
+}
+
+/** Where a drafting stands: nothing asked yet, the AI drafting, the draft
+ * filled whole, filled with something still to say (or waiting to be
+ * filled over a change), or the AI failed. */
+export type DescribePhase = 'idle' | 'drafting' | 'done' | 'needs_input' | 'failed'
+
+/** Something a draft left for the person, and where it is: the step, and
+ * the action's path for a part of an action. */
+export interface MissingItem extends Missing {
+  step: Step
+  path: number[] | null
+  /** What it is, said; null without `t`. */
+  message: string | null
 }
 
 export function useDescribe(options: DescribeOptions) {
@@ -88,7 +109,38 @@ export function useDescribe(options: DescribeOptions) {
     options.fill?.(drafted.value)
   }
 
-  return { text, busy, error, drafted, stale, tooLong, canDescribe, submit, cancel, fillAnyway }
+  /** What the last draft left that is still missing, each with its step. */
+  const missing = computed<MissingItem[]>(() => {
+    if (!drafted.value) return []
+    const gaps = !stale.value && options.gaps ? options.gaps() : drafted.value.missing
+    return gaps.map((m) => ({
+      ...m,
+      step: stepOf(m.part),
+      path: pathOf(m.part),
+      message: options.t ? gapMessage(options.t, m) : null,
+    }))
+  })
+  const phase = computed<DescribePhase>(() => {
+    if (busy.value) return 'drafting'
+    if (error.value !== null) return 'failed'
+    if (!drafted.value) return 'idle'
+    return stale.value || missing.value.length > 0 ? 'needs_input' : 'done'
+  })
+
+  return {
+    text,
+    busy,
+    error,
+    drafted,
+    stale,
+    tooLong,
+    canDescribe,
+    phase,
+    missing,
+    submit,
+    cancel,
+    fillAnyway,
+  }
 }
 
 export type Describe = ReturnType<typeof useDescribe>

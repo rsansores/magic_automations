@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // The actions under one place of the rule — its own, or what runs after an
 // action — each drawn as a numbered step card with what runs after it inside
-// it, and a picker that adds one more.
+// it, and a picker that adds one more, its choices grouped by what they are
+// for (the editor's `actionChoices`).
 import { computed } from 'vue'
-import { ACTION_KINDS, actionAt, thenOf, type ActionKind, type ActionPath } from '../core/rule.js'
+import { actionAt, thenOf, type ActionPath } from '../core/rule.js'
 import ActionItem from './ActionItem.vue'
 import type { RuleEditor } from './useRuleEditor.js'
 
@@ -25,20 +26,14 @@ const actions = computed(() => {
   return parent ? thenOf(parent) : []
 })
 
-const availableKinds = computed(() =>
-  ACTION_KINDS.filter(
-    (kind) =>
-      !(
-        kind === 'document' &&
-        props.editor.documentsListed.value &&
-        props.editor.documents.value.length === 0
-      ),
-  ),
-)
+const groups = computed(() => props.editor.actionChoices.value)
 
+/** Adds the choice the option's value names: `group.choice`. */
 function add(event: Event) {
   const select = event.target as HTMLSelectElement
-  if (select.value) props.editor.add(props.parent, select.value as ActionKind)
+  const [g, c] = select.value.split('.').map(Number)
+  const choice = groups.value[g!]?.choices[c!]
+  if (choice) props.editor.addChoice(props.parent, choice)
   select.value = ''
 }
 </script>
@@ -59,8 +54,15 @@ function add(event: Event) {
     @change="add"
   >
     <option value="">{{ editor.t(parent.length === 0 ? 'action.add' : 'action.add_after') }}</option>
-    <option v-for="kind in availableKinds" :key="kind" :value="kind">
-      {{ editor.t(`action.${kind}`) }}
-    </option>
+    <optgroup v-for="(group, g) in groups" :key="group.intent" :label="group.label">
+      <option
+        v-for="(choice, c) in group.choices"
+        :key="`${choice.kind}.${choice.operation ?? ''}`"
+        :value="`${g}.${c}`"
+        :title="choice.description ?? undefined"
+      >
+        {{ choice.label }}
+      </option>
+    </optgroup>
   </select>
 </template>

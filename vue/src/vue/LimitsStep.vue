@@ -76,6 +76,7 @@ const SHOWN = ['guards.cooldown', 'guards.max_per_hour', 'guards.max_per_run', '
         {{ e.problemAt('guards.quiet_hours') }}
       </span>
     </div>
+    <p class="ma-step-sentence">{{ e.stepSentence.value.limits }}</p>
     <ProblemList :problems="e.problemsLeft('limits', SHOWN)" />
     <slot name="runs-as" />
   </section>
