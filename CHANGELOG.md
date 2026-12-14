@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.0 — unreleased
+## 0.18.0 — 2026-12-14
 
 The Vue editor as logic: everything a host needs to draw each step with its
 own design system, and the event key the application's alone.
