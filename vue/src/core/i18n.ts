@@ -492,7 +492,7 @@ const en: MessageTable = {
   'problem.composite_key':
     'An event names one row by one value, and the key of {subject} has several columns.',
   'problem.event_type': '“{type}” is no event type.',
-  'problem.pointer': '“{pointer}” is no JSON pointer: it starts with /.',
+  'problem.pointer': '“{pointer}” is no JSON pointer, which starts with /.',
   'problem.schedule': '“{schedule}” is no schedule.',
   'problem.unknown_fact': 'There is no fact {fact}.',
   'problem.clause_value': 'Give {fact} a value of its type.',

@@ -130,6 +130,11 @@ export interface Sharing {
  * part once, in the order of the steps. The catalogue's shared facts are
  * facts of their subjects, but those a fact of the rule's own takes the
  * place of; `sharing` says which of its own are to be shared. */
+/** Whether `body` is a JSON pointer: empty (the whole body) or from `/`. */
+export function isPointer(body: string): boolean {
+  return body === '' || body.startsWith('/')
+}
+
 export function problemsOf(definition: Definition, catalogue: Catalogue, sharing: Sharing = {}): Problem[] {
   const problems: Problem[] = []
   const add = (part: string, code: ProblemCode, params?: Problem['params']) => {
@@ -227,7 +232,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
     })
     if (subject?.key && subject.key.length !== 1)
       add('trigger.key', 'composite_key', { subject: subject.name })
-    if (typeof trigger.key === 'object' && trigger.key.body !== '' && !trigger.key.body.startsWith('/'))
+    if (typeof trigger.key === 'object' && !isPointer(trigger.key.body))
       add('trigger.key.body', 'pointer', { pointer: trigger.key.body })
   } else if (trigger.on === 'sweep' && !parseSchedule(trigger.schedule)) {
     add('trigger.schedule', 'schedule', { schedule: trigger.schedule })

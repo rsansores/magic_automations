@@ -234,7 +234,9 @@ describe('the catalogue', () => {
   it('read a host’s vocabulary as the crate serializes it', () => {
     const catalogue = { facts: listing as Listing, ...vocabulary }
     expect(eventsOf(catalogue, 'orders').map((e) => e.type)).toEqual(['order.placed.v1'])
-    expect(operationsOf(catalogue, 'orders').map((o) => o.name)).toEqual(['hold_order'])
+    expect(operationsOf(catalogue, 'orders').map((o) => o.name)).toEqual(['hold_order', 'add_note'])
+    // A create makes a record of its subject from a rule about any other.
+    expect(operationsOf(catalogue, 'customers').map((o) => o.name)).toEqual(['add_note'])
     expect(channelsOf(catalogue)).toEqual(['email', 'whatsapp'])
   })
 })

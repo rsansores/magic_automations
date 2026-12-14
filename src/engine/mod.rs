@@ -79,8 +79,8 @@ pub use definition::{
 };
 pub use delivery::Delivery;
 pub use describe::{
-    DraftDefinition, Drafted, EventType, MessageTemplate, Missing, MissingKind, Named, Operation,
-    Vocabulary,
+    DraftDefinition, Drafted, EventType, MessageTemplate, Method, Missing, MissingKind, Named,
+    Operation, Vocabulary,
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,

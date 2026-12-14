@@ -40,7 +40,7 @@ import {
   type FactOption,
   type InputField,
 } from '../core/catalogue.js'
-import { problemsOf, refusalMessage, type Problem } from '../core/check.js'
+import { isPointer, problemsOf, refusalMessage, type Problem } from '../core/check.js'
 import type {
   Action,
   AggregateFunction,
@@ -177,8 +177,8 @@ export function useRuleEditor(options: RuleEditorOptions) {
     // The key is the application's, not the person's: a malformed one is the
     // application's mistake, refused here rather than shown as a problem no
     // field can fix.
-    if (typeof key === 'object' && key.body !== '' && !key.body.startsWith('/'))
-      throw new Error(`useRuleEditor: eventKey.body "${key.body}" is no JSON pointer: it starts with /`)
+    if (typeof key === 'object' && !isPointer(key.body))
+      throw new Error(`useRuleEditor: eventKey.body "${key.body}" is no JSON pointer, which starts with /`)
     return key
   })
   const work = ref<Definition>(keyed(clone(toValue(options.definition)), eventKey.value))
@@ -318,10 +318,10 @@ export function useRuleEditor(options: RuleEditorOptions) {
     start(definition)
     drafted.value = { definition: clone(definition), missing: made.missing }
   }
-  /** What the AI's draft left missing that the draft still lacks. */
   /** Whether the draft is still one the AI made: a reset or another rule
    * drops it. */
   const holdsDraft = computed(() => drafted.value !== null)
+  /** What the AI's draft left missing that the draft still lacks. */
   const gaps = computed<Missing[]>(() =>
     drafted.value ? gapsLeft(drafted.value.missing, drafted.value.definition, work.value) : [],
   )

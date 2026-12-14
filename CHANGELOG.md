@@ -5,6 +5,7 @@
 The Vue editor as logic: everything a host needs to draw each step with its
 own design system, and the event key the application's alone.
 
+- **`Operation::method`** (`Option<Method>`, `Method::Create` | `Method::Update`, builder `.method(…)`): what an operation does to its subject. A `create` makes a record of its subject from a rule about any subject: an AI draft's check accepts it on every rule, and the draft prompt says so. **`Vocabulary`** reads a catalogue's `groups` and leaves them, as its `facts`.
 - **`magic_automations_vue`**:
   - `useRuleEditor` takes **`eventKey`** (`EventKey`, `'subject'` by default): where the application's events name their rows. Every event rule the editor opens or makes carries it — one stored with another is rewritten, and so is dirty — and `setEventKey` and `setKeyKind` are gone; `WhenStep` no longer draws the key, and `RuleEditor` takes an `eventKey` prop.
   - Each step said on its own: **`stepSentence`** (`when`, `only_if`, `ask`, `do`, `limits`, each a whole sentence), **`actionSentence(path)`**, and **`problemsInStep(step)`** (an action's problems included); core `stepSentences(sentence, say)`, `actionSentence`, and `Sentence.joined`. Each step has its own message, its parts as parameters, so a host words it apart from the whole sentence. The package's steps show their sentence (`.ma-step-sentence`).
@@ -18,7 +19,9 @@ Upgrading:
 - **`setEventKey` and `setKeyKind` are removed**: pass `eventKey` to `useRuleEditor` (or `RuleEditor`) instead. The messages `trigger.key`, `trigger.key.subject` and `trigger.key.body` are gone.
 - `ActionList`'s picker values are no longer action kinds; a host that drives it should call `addChoice` with one of `actionChoices`.
 - New messages a host may reword: `intent.communicate`, `intent.change`, `intent.decide`, `action.execute.create`, `action.execute.update`, `sentence.step.when`, `sentence.step.when.enters`, `sentence.step.only_if`, `sentence.step.every_row`, `sentence.step.ask`, `sentence.step.no_ask`, `sentence.step.do`, `sentence.step.action`, `sentence.step.limits`, `sentence.step.no_limits`.
-- Nothing the crate serializes changed.
+- The vocabulary the crate reads changed: `Operation.method` (`"create"` | `"update"`) and `Catalogue.groups` are read, where 0.17 refused both as unknown fields; `Vocabulary`'s and `Operation`'s Rust struct literals, if any outside the crate, need the new field (`Operation` is `#[non_exhaustive]`, so `Operation::new` already was the way).
+- `names.record` defaults to the host's `names.subject`, not the raw subject.
+- The `problem.pointer` message reads "… is no JSON pointer, which starts with /."
 
 ## 0.17.1 — 2026-12-11
 

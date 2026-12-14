@@ -86,6 +86,9 @@ pub struct Vocabulary {
     /// The catalogue's facts, which the vocabulary leaves to the listing.
     #[serde(default, rename = "facts", skip_serializing)]
     catalogue_facts: serde::de::IgnoredAny,
+    /// The catalogue's groups of subjects, which only a picker reads.
+    #[serde(default, rename = "groups", skip_serializing)]
+    catalogue_groups: serde::de::IgnoredAny,
 }
 
 impl Vocabulary {
@@ -214,9 +217,14 @@ impl EventType {
 pub struct Operation {
     /// The name the executor knows it by.
     pub name: String,
-    /// The subject it acts on; none for every subject.
+    /// The subject it acts on: a rule about that subject alone may ask for
+    /// it — but a [`Method::Create`], which makes a record of it from a rule
+    /// about any subject. None, every subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// What it does to its subject, if the application says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<Method>,
     /// What a person calls it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -234,10 +242,23 @@ impl Operation {
         Operation {
             name: name.into(),
             subject: subject.map(str::to_owned),
+            method: None,
             label: None,
             description: None,
             input,
         }
+    }
+
+    /// Doing `method` to its subject.
+    #[must_use]
+    pub fn method(mut self, method: Method) -> Self {
+        self.method = Some(method);
+        self
+    }
+
+    /// Whether a rule about `subject` may ask for it.
+    fn fits(&self, subject: &str) -> bool {
+        self.method == Some(Method::Create) || self.subject.as_deref().is_none_or(|s| s == subject)
     }
 
     /// Called `label` by a person.
@@ -253,6 +274,17 @@ impl Operation {
         self.description = Some(description.into());
         self
     }
+}
+
+/// What an [`Operation`] does to its subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Method {
+    /// Makes a record of it.
+    Create,
+    /// Changes the rule's record.
+    Update,
 }
 
 /// Something the application names: a document, an audience.
@@ -587,7 +619,7 @@ A rule is about one subject, a table of the application; each run is about rows 
 2. `condition`, a CEL expression over the subject's facts, or null for every row. Write clauses joined by `&&` (all must hold) or `||` (any must hold): `status == "sent"`, `days_overdue >= 3`, `customer.balance > 500.0` (a decimal fact compares with a decimal: `500.0`), `district.name in ["North", "South"]`, `name.contains("x")`, `placed_at < now - duration("72h")`, `note != null`. A fact whose `kind` is `keyed` is one the owner keeps of its own: name it as a field of its `value_type`, and where it lists `values`, compare it with those alone.
    When the condition needs what no listed fact is — how many, how much, the average, least, greatest or latest of the rows of a list (a relation whose `many` is true) — add a calculated fact to `facts` and name it in the condition as any fact: `{{"name": "events_24h", "formula": {{"aggregate": {{"function": "count", "list": "events_by_device", "filter": "type in [\"A\", \"B\"]", "window": "24h", "time": "recorded_at"}}}}}}`. `function` is `count` (no `field`), `sum` or `avg` (a number field), `min`, `max` or `last` (any field; `last` needs `time`); `list` is a path of relations to the rows; `field`, `time` and `filter`'s facts are fields of a row of the list (and of the rows its many-to-one relations reach); `filter` is clauses as a condition's; `window` is `<n>h`, `<n>d` (days, from midnight) or `<n>sw` (the same weekday of the last n weeks) and needs `time`, a timestamp or date field. A formula may also be a field of the subject's own row, `{{"field": "credit_limit"}}` (one of its fields, no path; a number where arithmetic takes it), `{{"number": 4}}` or arithmetic of two formulas: `{{"divide": [a, b]}}`, `add`, `subtract`, `multiply`. A name is letters, digits and `_`, no word CEL reserves and not `now`, and no fact of the subject or shared fact has it. The vocabulary's `shared` facts are calculated facts the owner has already, listed among the facts of their subject: where one says what the description needs, name it rather than add a fact that computes the same. At most {MOST_FACTS} facts, each of {MOST_TERMS} aggregations, fields and numbers at most.
 3. `ask`, a yes-or-no question to an AI, asked only of the rows the condition holds of, or null. Only when the description needs judgement in words that no condition can make. `facts` lists every fact the question quotes as `{{{{path}}}}`: a fact it does not list it never sees, and quoting one is an error. `fields` names what a yes extracts, used later as `{{{{ai.<field>}}}}`. `threshold` is the least confidence that fires, from {least} to {most}.
-4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or written `text` with optional `subject` and `html` for email), `execute` (one of the operations, its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.
+4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or written `text` with optional `subject` and `html` for email), `execute` (one of the operations: one with a `subject` on a rule about that subject alone, but one whose `method` is `create`, which makes a record of its subject, on any rule; its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.
 5. `guards`, its limits: `cooldown` (an interval in which it does not fire for a row again), `max_per_hour`, `max_per_run` (1 or more), `quiet_hours` (`{{"from": "21:00", "to": "08:00"}}`, when a message waits). Leave `guards` out when the description states no limit, and write `{{}}` only when it says there is none.
 6. `time_zone`, of its schedule and quiet hours: leave it out unless the description states one.
 
@@ -1734,7 +1766,7 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<Invalid> {
                         && !vocabulary
                             .operations
                             .iter()
-                            .any(|o| o.name == *operation && fits(&o.subject)) =>
+                            .any(|o| o.name == *operation && o.fits(subject)) =>
                 {
                     refuse(
                         "operation",
@@ -2665,6 +2697,34 @@ mod tests {
         assert!(any["$defs"]["action"]["anyOf"][2]["properties"]["kind"]
             .get("enum")
             .is_none());
+    }
+
+    #[test]
+    fn a_create_of_another_subject_fits_every_rule_and_a_change_its_own() {
+        let vocabulary = vocabulary()
+            .operation(Operation::new("open_ticket", Some("tickets"), None).method(Method::Create))
+            .operation(
+                Operation::new("close_ticket", Some("tickets"), None).method(Method::Update),
+            );
+        let rule = |operation: &str| {
+            Definition::new("orders", Trigger::Manual).action(Action::Execute {
+                operation: operation.into(),
+                input: json!({}),
+            })
+        };
+        assert!(foreign(&rule("open_ticket"), &vocabulary).is_empty());
+        assert!(foreign(&rule("hold_order"), &vocabulary).is_empty());
+        let refused = foreign(&rule("close_ticket"), &vocabulary);
+        assert_eq!(
+            refused
+                .iter()
+                .map(|i| (i.part(), i.unlisted().cloned()))
+                .collect::<Vec<_>>(),
+            [(
+                "actions[0].operation",
+                Some(Unlisted::new(UnlistedKind::Operation, "close_ticket"))
+            )]
+        );
     }
 
     #[test]

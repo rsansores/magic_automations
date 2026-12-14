@@ -31,9 +31,10 @@ export interface Names {
 export function namesOf(catalogue: Catalogue | undefined, over: Partial<Names> = {}): Names {
   const label = (list: { name: string; label?: string }[] | undefined, name: string) =>
     list?.find((x) => x.name === name)?.label ?? name
+  const subject = over.subject ?? ((name: string) => name)
   return {
-    subject: (name) => name,
-    record: (subject) => subject,
+    subject,
+    record: subject,
     fact: (_, path) => path,
     list: (_, path) => path,
     value: (_, __, value) => String(value),

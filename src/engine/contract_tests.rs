@@ -927,8 +927,14 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
                     "properties": { "order": { "type": "string" } },
                 })),
             )
+            .method(Method::Update)
             .label("Hold the order")
             .description("Stops an order from shipping."),
+        )
+        .operation(
+            Operation::new("add_note", Some("notes"), None)
+                .method(Method::Create)
+                .label("Add a note"),
         )
         .document(Named::new("statement").label("Statement"))
         .audience(Named::new("sales").description("The sales team."))
@@ -946,7 +952,12 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
     let mut catalogue = serde_json::to_value(&vocabulary).unwrap();
     catalogue["templates"][0]["language"] = "es_MX".into();
     catalogue["facts"] = serde_json::to_value(facts().listing()).unwrap();
+    // What only a picker reads, a vocabulary takes and leaves.
+    catalogue["groups"] = serde_json::json!([
+        { "name": "sales", "label": "Sales", "subjects": ["orders", "customers"] },
+    ]);
     let read: Vocabulary = serde_json::from_value(catalogue.clone()).unwrap();
+    assert_eq!(read.operations, vocabulary.operations);
     let mut typo = catalogue.clone();
     typo["templates"][0]["langauge"] = "es_MX".into();
     let refused = serde_json::from_value::<Vocabulary>(typo).unwrap_err();
