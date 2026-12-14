@@ -359,9 +359,16 @@ const en: MessageTable = {
   'sentence.limit.quiet_hours': 'no messages from {from} to {to}',
   'sentence.whole': '{opening}: {actions}.',
   'sentence.limits': '{limits}.',
-  'sentence.step': '{text}.',
+  'sentence.step.when': '{when}, {subject}.',
+  'sentence.step.when.enters': '{when}, {subject}, {enters}.',
+  'sentence.step.only_if': 'Where {conditions}.',
   'sentence.step.every_row': 'For every row.',
+  'sentence.step.ask': '{ask}.',
   'sentence.step.no_ask': 'The AI is not asked.',
+  'sentence.step.do': '{actions}.',
+  'sentence.step.action': '{action}.',
+  'sentence.step.limits': '{limits}.',
+  'sentence.step.no_limits': 'No limits.',
 
   // The list of rules.
   'list.rule': 'Rule',

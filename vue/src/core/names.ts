@@ -10,6 +10,9 @@ import type { Literal } from './condition.js'
 export interface Names {
   /** A subject: `customers`. */
   subject(name: string): string
+  /** One record of a subject, as "Change this …" says it: `customer`. By
+   * default, the subject's name. */
+  record(subject: string): string
   /** A fact of a rule's subject, by its path: `district.name`. */
   fact(subject: string, path: string): string
   /** A list of rows a calculated fact aggregates, by its path from the
@@ -30,6 +33,7 @@ export function namesOf(catalogue: Catalogue | undefined, over: Partial<Names> =
     list?.find((x) => x.name === name)?.label ?? name
   return {
     subject: (name) => name,
+    record: (subject) => subject,
     fact: (_, path) => path,
     list: (_, path) => path,
     value: (_, __, value) => String(value),

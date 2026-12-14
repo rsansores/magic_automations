@@ -173,6 +173,7 @@ describe('useDescribe', () => {
         fill: editor.fill,
         current: () => editor.draft.value,
         gaps: () => editor.gaps.value,
+        holds: () => editor.holdsDraft.value,
         t: editor.t,
       })
       return { editor, box }
@@ -197,6 +198,16 @@ describe('useDescribe', () => {
     editor.patch([0], { audience: 'managers', body: 'Look at {{total}}' })
     expect(box.missing.value).toEqual([])
     expect(box.phase.value).toBe('done')
+
+    // A draft the editor drops is no longer the drafting's: not done, idle.
+    box.text.value = 'tell sales about odd orders, again'
+    const again = box.submit()
+    answer(drafted as Drafted)
+    await again
+    expect(box.phase.value).toBe('needs_input')
+    editor.reset()
+    expect(box.missing.value).toEqual([])
+    expect(box.phase.value).toBe('idle')
     scope.stop()
   })
 })

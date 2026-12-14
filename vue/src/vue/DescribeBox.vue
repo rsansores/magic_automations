@@ -44,6 +44,7 @@ const box =
     },
     fill: e.fill,
     current: () => e.draft.value,
+    holds: () => e.holdsDraft.value,
     text: model,
   })
 const { text, busy, error, drafted, stale, tooLong, canDescribe, submit, cancel, fillAnyway } = box

@@ -30,6 +30,10 @@ export interface DescribeOptions {
   /** What the draft filled still lacks — an editor's `gaps` — once filled:
    * without it, all the last draft left missing. */
   gaps?: () => readonly Missing[]
+  /** Whether what was filled still holds the draft — an editor's
+   * `holdsDraft`: once it drops it (a reset, another rule opened), the
+   * drafting is over and its phase is `idle`. */
+  holds?: () => boolean
   /** How a gap is said — an editor's `t` — for `missing[].message`. */
   t?: Translate
 }
@@ -109,10 +113,15 @@ export function useDescribe(options: DescribeOptions) {
     options.fill?.(drafted.value)
   }
 
+  /** The last draft, while what it filled still holds it. */
+  const held = computed(() =>
+    drafted.value && (stale.value || options.holds == null || options.holds()) ? drafted.value : null,
+  )
+
   /** What the last draft left that is still missing, each with its step. */
   const missing = computed<MissingItem[]>(() => {
-    if (!drafted.value) return []
-    const gaps = !stale.value && options.gaps ? options.gaps() : drafted.value.missing
+    if (!held.value) return []
+    const gaps = !stale.value && options.gaps ? options.gaps() : held.value.missing
     return gaps.map((m) => ({
       ...m,
       step: stepOf(m.part),
@@ -123,7 +132,7 @@ export function useDescribe(options: DescribeOptions) {
   const phase = computed<DescribePhase>(() => {
     if (busy.value) return 'drafting'
     if (error.value !== null) return 'failed'
-    if (!drafted.value) return 'idle'
+    if (!held.value) return 'idle'
     return stale.value || missing.value.length > 0 ? 'needs_input' : 'done'
   })
 

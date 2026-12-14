@@ -159,20 +159,21 @@ export interface ActionCatalogueOptions {
   without?: readonly ActionKind[]
 }
 
-/** An operation, offered: "Create a {subject}" or "Change this {subject}"
- * by its method, its own label otherwise. */
+/** An operation, offered by its method: a `create` that names its subject
+ * as "Create a {that subject}", an `update` as "Change this {the rule's
+ * subject}"; its own label otherwise. */
 function operationChoice(op: Operation, subject: string, { t, names }: ActionCatalogueOptions): ActionChoice {
-  const of = op.subject ?? subject
-  const label = op.method
-    ? t(`action.execute.${op.method}`, { subject: names.subject(of) })
-    : (op.label ?? names.operation(op.name))
+  const own = op.label ?? names.operation(op.name)
+  const of = op.method === 'update' ? subject : op.subject
+  const label =
+    op.method != null && of != null ? t(`action.execute.${op.method}`, { subject: names.record(of) }) : own
   return {
     kind: 'execute',
     operation: op.name,
     ...(op.method ? { method: op.method } : {}),
-    subject: of,
+    ...(of != null ? { subject: of } : {}),
     label,
-    description: op.description ?? (op.method ? (op.label ?? names.operation(op.name)) : null),
+    description: op.description ?? (label === own ? null : own),
   }
 }
 

@@ -138,7 +138,7 @@ export interface RuleEditorOptions extends Speech {
   /** Where the application's events name the rows they are about: their
    * subject (the default), or a JSON pointer into their body. It is the
    * application's, never a person's: every event rule the editor makes or
-   * opens carries it. */
+   * opens carries it, and a body that is no JSON pointer throws. */
   eventKey?: MaybeRefOrGetter<EventKey | undefined>
 }
 
@@ -172,7 +172,15 @@ const privateScopes = (definition: Definition): FactScope[] =>
 export function useRuleEditor(options: RuleEditorOptions) {
   const catalogue = computed(() => toValue(options.catalogue))
   const { t, locale, names, say } = useSpeech(options, catalogue)
-  const eventKey = computed<EventKey>(() => toValue(options.eventKey) ?? 'subject')
+  const eventKey = computed<EventKey>(() => {
+    const key = toValue(options.eventKey) ?? 'subject'
+    // The key is the application's, not the person's: a malformed one is the
+    // application's mistake, refused here rather than shown as a problem no
+    // field can fix.
+    if (typeof key === 'object' && key.body !== '' && !key.body.startsWith('/'))
+      throw new Error(`useRuleEditor: eventKey.body "${key.body}" is no JSON pointer: it starts with /`)
+    return key
+  })
   const work = ref<Definition>(keyed(clone(toValue(options.definition)), eventKey.value))
   /** For each of `work`'s own facts, by index: whether it is to be shared,
    * and the catalogue's shared fact it changes, if it changes one. A fact
@@ -311,6 +319,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
     drafted.value = { definition: clone(definition), missing: made.missing }
   }
   /** What the AI's draft left missing that the draft still lacks. */
+  /** Whether the draft is still one the AI made: a reset or another rule
+   * drops it. */
+  const holdsDraft = computed(() => drafted.value !== null)
   const gaps = computed<Missing[]>(() =>
     drafted.value ? gapsLeft(drafted.value.missing, drafted.value.definition, work.value) : [],
   )
@@ -1042,7 +1053,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
   }))
   const sentence = computed(() => sentenceOf(readable.value, say.value))
   /** Each step, said on its own. */
-  const stepSentence = computed(() => stepSentences(readable.value, say.value))
+  const stepSentence = computed(() => stepSentences(sentence.value, say.value))
   /** The action at `path`, and what runs after it, said on its own; null
    * where there is none. */
   const actionSaid = (path: ActionPath): string | null => {
@@ -1058,8 +1069,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
   /** What a picker offers from `subject` (the rule's by default): its
    * fields, the related records' and its calculated facts, the rule's own
    * and the shared marked apart. */
-  const factChoices = (of?: string): FactTree => {
-    const at = of ?? work.value.subject
+  const factTreeOf = (at: string): FactTree => {
     const made = (shared: boolean) =>
       ownFacts.value
         .filter((_, i) => subjectAt(i) === at && (scopes.value[i]?.shared === true) === shared)
@@ -1070,6 +1080,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
       shared: [...catalogueShared.value.filter((s) => s.subject === at).map((s) => s.name), ...made(true)],
     })
   }
+  const ruleFactTree = computed(() => factTreeOf(work.value.subject))
+  const factChoices = (of?: string): FactTree =>
+    of == null || of === work.value.subject ? ruleFactTree.value : factTreeOf(of)
   /** The actions that can be added, grouped by intent; a document only
    * when the host lists some, or lists none at all. */
   const actionChoices = computed<ActionGroup[]>(() =>
@@ -1094,6 +1107,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     reset,
     fill,
     gaps,
+    holdsDraft,
     t,
     locale,
     names,

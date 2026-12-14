@@ -45,8 +45,9 @@ export interface JsonSchema {
   default?: unknown
 }
 
-/** What an operation does to a record, as its host says: makes one, or
- * changes the rule's. */
+/** What an operation does, as its host says: makes a record of its
+ * subject, from a rule about any subject; or changes the record the rule is
+ * about. */
 export type Method = 'create' | 'update'
 
 /** A write of the application an `execute` action runs, as its
@@ -55,10 +56,12 @@ export interface Operation {
   /** The name the executor knows it by. */
   name: string
   /** The subject it acts on, if the host knows: offered on that subject's
-   * rules alone. None offers it on every subject. */
+   * rules alone — but a `create`, which makes a record of it from a rule
+   * about any subject. None offers it on every subject. */
   subject?: string
-  /** What it does to a record of its subject, if the host says: an editor
-   * offers it as "Create a …" or "Change this …". */
+  /** What it does, if the host says: an editor offers a `create` as
+   * "Create a {its subject}", an `update` as "Change this {the rule's
+   * subject}". */
   method?: Method
   label?: string
   description?: string
@@ -278,9 +281,12 @@ export function eventsOf(catalogue: Catalogue, subject: string): EventType[] {
   return (catalogue.events ?? []).filter((e) => e.subject == null || e.subject === subject)
 }
 
-/** The operations a rule about `subject` can run. */
+/** The operations a rule about `subject` can run: those of its subject, of
+ * none, and those that create a record of another. */
 export function operationsOf(catalogue: Catalogue, subject: string): Operation[] {
-  return (catalogue.operations ?? []).filter((o) => o.subject == null || o.subject === subject)
+  return (catalogue.operations ?? []).filter(
+    (o) => o.subject == null || o.subject === subject || o.method === 'create',
+  )
 }
 
 /** The templates of `channel`. */
