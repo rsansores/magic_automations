@@ -332,6 +332,9 @@ pub(crate) struct Conjunct {
     pub(crate) expr: IdedExpr,
     pub(crate) node: Node,
     pub(crate) text: String,
+    /// Whether an error evaluating it in memory means it does not hold, as
+    /// it would computed in the database, where an error is a null.
+    pub(crate) error_does_not_hold: bool,
 }
 
 /// An expression checked against the facts of a subject.
@@ -412,6 +415,7 @@ pub(crate) fn check(
             expr: part.clone(),
             node,
             text,
+            error_does_not_hold: false,
         });
     }
     Ok(Checked {

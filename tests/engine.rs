@@ -1457,6 +1457,68 @@ async fn an_event_says_which_rows_it_could_not_read_apart_from_those_that_do_not
     assert_eq!(bob.2, None);
 }
 
+/// An event's rows are read with their whole condition evaluated in memory,
+/// and it decides as the database would have: a calculated fact, arithmetic
+/// and a nullable field together; a null compared does not hold, with no
+/// error, as a sweep would leave the row out.
+#[sqlx::test]
+async fn an_event_decides_a_condition_the_database_would_have_computed_as_it_would(pool: PgPool) {
+    let shop = shop(pool).await;
+    // Ann and Cid: two open orders in the last 30 days, owing; Ann born in
+    // 1990, Cid's birthday unknown. Bob: one open order.
+    sqlx::raw_sql(
+        "INSERT INTO orders (id, customer_id, status, total, placed_at) VALUES
+             (gen_random_uuid(), 1, 'open', 10, '2026-11-20 08:00Z'),
+             (gen_random_uuid(), 1, 'open', 10, '2026-11-25 08:00Z'),
+             (gen_random_uuid(), 2, 'open', 10, '2026-11-25 08:00Z'),
+             (gen_random_uuid(), 3, 'open', 10, '2026-11-20 08:00Z'),
+             (gen_random_uuid(), 3, 'open', 10, '2026-11-25 08:00Z');
+         UPDATE customers SET overdue_days = 3;
+         UPDATE customers SET birthday = '1990-05-01' WHERE name IN ('Ann', 'Bob');",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+    let definition = on(
+        open_orders(),
+        Trigger::Event {
+            types: vec!["customer.paid.v1".into()],
+            key: EventKey::Body("/id".into()),
+        },
+    )
+    .condition(
+        "open_30d >= 2 && overdue_days * 2 > 5 \
+         && birthday < timestamp('2000-01-01T00:00:00Z')",
+    );
+    active(&shop, "Open orders", definition).await;
+
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": [1, 2, 3]}));
+    let run = shop.engine.handle(&event).await.unwrap()[0];
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (3, 1, RunOutcome::Completed));
+    assert_eq!(not_readable(&log), (vec![], 0));
+    let not_held: Vec<_> = log
+        .iter()
+        .filter_map(|e| match &e.entry {
+            Entry::Evaluated {
+                holds: false,
+                facts,
+                error,
+            } => Some((e.key.clone(), facts["open_30d"].clone(), error.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        not_held,
+        [
+            (Some(vec![Value::Int(2)]), json!(1), None),
+            (Some(vec![Value::Int(3)]), json!(2), None),
+        ]
+    );
+    shop.work().await;
+    assert_eq!(shop.notices.titles(), ["Ann has 2 open orders"]);
+}
+
 /// A follow-up whose row its reader can no longer see says so, rather than
 /// that its condition no longer holds; nothing more runs.
 #[sqlx::test]
