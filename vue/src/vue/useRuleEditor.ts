@@ -88,7 +88,14 @@ import {
   type Arithmetic,
   type TermPath,
 } from '../core/formula.js'
-import { parseSchedule, parseTimeOfDay, scheduleOf, type Unit, type Weekday } from '../core/durations.js'
+import {
+  parseSchedule,
+  parseTimeOfDay,
+  scheduleOf,
+  WEEKDAYS,
+  type Unit,
+  type Weekday,
+} from '../core/durations.js'
 import {
   STEPS,
   actionAt,
@@ -433,7 +440,11 @@ export function useRuleEditor(options: RuleEditorOptions) {
       change({
         trigger: {
           ...now,
-          schedule: ['daily', ...(days.length === 7 ? [] : days), ...when.times].join(' '),
+          schedule: [
+            'daily',
+            ...(days.length === WEEKDAYS.length ? [] : WEEKDAYS.filter((d) => days.includes(d))),
+            ...when.times,
+          ].join(' '),
         },
       })
   }

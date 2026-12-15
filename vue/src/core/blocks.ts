@@ -206,7 +206,7 @@ function percentEncode(value: string): string {
 }
 
 /** `text`, every `{{…}}` `values` names filled with its value, the others
- * as written; each value passed through `encode`. */
+ * written back as `{{name}}`; each value passed through `encode`. */
 function fill(text: string, values: Readonly<Record<string, string>>, encode = (v: string) => v): string {
   return pieces(text)
     .map((piece) =>
@@ -230,8 +230,8 @@ function fillLink(url: string, values: Readonly<Record<string, string>>): string
  * inline, tables as wide as the screen and no wider, no image and no
  * script, every text escaped: a fragment a host puts in its own frame, so
  * its preview is what is sent. Each `{{…}}` `values` names is filled with
- * its value as given (a format it names is not applied), the rest left as
- * written. */
+ * its value as given (a format it names is not applied), the rest written
+ * back without spaces inside the braces (`{{ total }}` reads `{{total}}`). */
 export function blocksHtml(body: readonly Block[], values: Readonly<Record<string, string>> = {}): string {
   const text = (t: string) => escapeHtml(fill(t, values))
   return body

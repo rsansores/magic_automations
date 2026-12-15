@@ -5,7 +5,7 @@
 //! documents, the past — is played by recorders.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as Days, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration as Days, TimeZone, Utc};
 use magic_automations::engine::{
     self, Action, ActionExecutor, Ai, AiCondition, Block, CalculatedFact, CancelCause, Cause,
     Channel, Channels, Content, Cost, Decision, Definition, Delivery, Document, DocumentRequest,
@@ -939,7 +939,9 @@ async fn the_guards_hold_a_sweep_that_fires_at_every_run(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn a_message_of_a_sweep_that_fires_at_every_run_waits_for_quiet_hours_to_end(pool: PgPool) {
+async fn a_message_of_a_sweep_that_fires_at_every_run_waits_for_quiet_hours_to_end_once(
+    pool: PgPool,
+) {
     let shop = shop(pool).await;
     let rule = active(
         &shop,
@@ -969,6 +971,26 @@ async fn a_message_of_a_sweep_that_fires_at_every_run_waits_for_quiet_hours_to_e
     assert!(log
         .iter()
         .any(|e| matches!(e.entry, Entry::Quiet { until, .. } if until == eight)));
+
+    // The sweeps of the night find her message waiting: they queue no other.
+    for minute in [15, 30, 45] {
+        shop.clock
+            .set(Utc.with_ymd_and_hms(2026, 12, 3, 3, minute, 0).unwrap());
+        let run = shop.engine.sweep(rule.id).await.unwrap();
+        let log = shop.engine.log(run).await.unwrap();
+        assert_eq!(fired(&log), 0, "at 03:{minute}");
+        assert!(log.iter().any(|e| matches!(
+            &e.entry,
+            Entry::Repeated { window } if window.starts_with("sweep:")
+        )));
+    }
+    shop.clock.set(eight.into());
+    shop.work().await;
+    assert_eq!(
+        shop.outbox.sent("whatsapp").len(),
+        1,
+        "one message at 08:00"
+    );
 }
 
 // Events and requests.
@@ -3504,6 +3526,35 @@ async fn a_backtest_says_what_would_have_fired_as_the_rows_were_and_does_nothing
     assert_eq!(events.moments, 30);
     // Bob owed nothing up to the 5th, and from the 9th to the 20th.
     assert_eq!(events.firings.len(), 15);
+
+    // At every run, he fires each morning he owes, from the 6th to the 9th
+    // and from the 21st; a cooldown of three days holds him between.
+    let every_run = || {
+        on(
+            overdue(),
+            Trigger::sweep_every_run("daily 09:00".parse().unwrap()),
+        )
+    };
+    let daily = active(&shop, "Daily", every_run()).await;
+    let test = shop.engine.backtest(daily.id, from, to).await.unwrap();
+    let days = |test: &engine::Backtest| -> Vec<u32> {
+        test.firings
+            .iter()
+            .map(|f| DateTime::<Utc>::from(f.at).day())
+            .collect()
+    };
+    assert_eq!(
+        days(&test),
+        [6, 7, 8, 9, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    );
+    let cooled = active(
+        &shop,
+        "Cooled",
+        every_run().guards(Guards::default().cooldown(Interval::days(3))),
+    )
+    .await;
+    let test = shop.engine.backtest(cooled.id, from, to).await.unwrap();
+    assert_eq!(days(&test), [6, 9, 21, 24, 27, 30]);
 
     for (from, to) in [
         (to, from),

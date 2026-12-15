@@ -5,7 +5,7 @@
 
 import type { Literal } from './condition.js'
 import type { Schedule } from './contract/types.js'
-import { WEEKDAYS, type Unit, type Weekday } from './durations.js'
+import { splitDays, WEEKDAYS, type Unit, type Weekday } from './durations.js'
 import { parseMoment } from './time.js'
 
 /** What a person typed for a fact of `type` (`int`, `double`, `string`…):
@@ -120,11 +120,11 @@ export function readWhen(
 ): { kind: 'every'; n: number; unit: Unit } | { kind: 'daily'; days: Weekday[]; times: string[] } {
   const [word, ...rest] = schedule.trim().split(/\s+/)
   if (word === 'every') return { kind: 'every', ...readLength(rest.join('')) }
-  const named = rest.filter((w): w is Weekday => (WEEKDAYS as readonly string[]).includes(w))
+  const { named, rest: times } = splitDays(rest)
   return {
     kind: 'daily',
     days: named.length === 0 ? [...WEEKDAYS] : WEEKDAYS.filter((d) => named.includes(d)),
-    times: rest.filter((w) => !named.includes(w as Weekday)),
+    times,
   }
 }
 

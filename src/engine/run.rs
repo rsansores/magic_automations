@@ -1018,7 +1018,8 @@ impl Gate {
 }
 
 /// Why `firing` does not fire, if it does not: it fired in its window
-/// already, another sweep found it entered, or a guard holds it back.
+/// already, another sweep found it entered, its message of an earlier run
+/// still waits for quiet hours to end, or a guard holds it back.
 async fn gate(
     conn: &mut PgConnection,
     definition: &Definition,
@@ -1027,30 +1028,44 @@ async fn gate(
     sweep: bool,
 ) -> Result<Option<Gate>, sqlx::Error> {
     let guards = &definition.guards;
-    let (fired, holding, last, in_last_hour): (bool, bool, Option<DateTime<Utc>>, i64) =
-        sqlx::query_as(
-            "SELECT EXISTS (SELECT 1 FROM magic_automations.fired \
-                            WHERE rule_id = $1 AND version = $2 AND subject = $3 \
-                              AND window_key = $4), \
-                    $5 AND EXISTS (SELECT 1 FROM magic_automations.holding \
-                                   WHERE rule_id = $1 AND subject = $3), \
-                    CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
-                                       WHERE rule_id = $1 AND subject = $3) END, \
-                    (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \
-                                           WHERE rule_id = $1 AND at > $7 LIMIT $8) f)",
-        )
-        .bind(firing.rule.0)
-        .bind(firing.version)
-        .bind(firing.subject)
-        .bind(firing.window)
-        .bind(sweep && definition.trigger.fires_on_entering())
-        .bind(guards.cooldown.is_some())
-        .bind(clamped(now - Duration::from_secs(60 * 60)))
-        .bind(guards.max_per_hour.map_or(0, i64::from))
-        .fetch_one(conn)
-        .await?;
+    let every_run = sweep && !definition.trigger.fires_on_entering();
+    let (fired, holding, waiting, last, in_last_hour): (
+        bool,
+        bool,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM magic_automations.fired \
+                        WHERE rule_id = $1 AND version = $2 AND subject = $3 \
+                          AND window_key = $4), \
+                $5 AND EXISTS (SELECT 1 FROM magic_automations.holding \
+                               WHERE rule_id = $1 AND subject = $3), \
+                CASE WHEN $9 THEN (SELECT window_key FROM magic_automations.jobs \
+                                   WHERE rule_id = $1 AND subject = $3 AND kind = 'send' \
+                                     AND state = 'pending' AND run_at > $10 LIMIT 1) END, \
+                CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
+                                   WHERE rule_id = $1 AND subject = $3) END, \
+                (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \
+                                       WHERE rule_id = $1 AND at > $7 LIMIT $8) f)",
+    )
+    .bind(firing.rule.0)
+    .bind(firing.version)
+    .bind(firing.subject)
+    .bind(firing.window)
+    .bind(sweep && definition.trigger.fires_on_entering())
+    .bind(guards.cooldown.is_some())
+    .bind(clamped(now - Duration::from_secs(60 * 60)))
+    .bind(guards.max_per_hour.map_or(0, i64::from))
+    .bind(every_run)
+    .bind(clamped(now))
+    .fetch_one(conn)
+    .await?;
     if fired {
         return Ok(Some(Gate::Repeated(firing.window.to_owned())));
+    }
+    if let Some(window) = waiting {
+        return Ok(Some(Gate::Repeated(window)));
     }
     if holding {
         return Ok(Some(Gate::Holding));

@@ -81,8 +81,10 @@ The two are released together, at one version.
    (`daily 09:00`, `every 15m`), or a request from your app.
 2. **It reads the facts** of the rows concerned, in one SQL statement, as
    the automations' role.
-3. **The condition decides.** On a schedule, a rule fires when its
-   condition *becomes* true of a row, not at every sweep it stays true.
+3. **The condition decides.** On a schedule, a rule fires by default when
+   its condition *becomes* true of a row, not at every sweep it stays true;
+   one that fires at every run (`fires: EveryRun`) fires at every sweep the
+   condition holds of the row.
 4. **The limits apply**: the cooldown, the most per hour and per run. A row
    they hold back costs no call to the AI.
 5. **The AI is asked**, if the rule says so — only about the rows left.
