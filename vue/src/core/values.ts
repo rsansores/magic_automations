@@ -5,7 +5,7 @@
 
 import type { Literal } from './condition.js'
 import type { Schedule } from './contract/types.js'
-import type { Unit } from './durations.js'
+import { splitDays, WEEKDAYS, type Unit, type Weekday } from './durations.js'
 import { parseMoment } from './time.js'
 
 /** What a person typed for a fact of `type` (`int`, `double`, `string`…):
@@ -117,9 +117,15 @@ export function lengthText(n: number, unit: Unit): string {
  * holds, whether or not it is one the crate takes. */
 export function readWhen(
   schedule: Schedule,
-): { kind: 'every'; n: number; unit: Unit } | { kind: 'daily'; times: string[] } {
+): { kind: 'every'; n: number; unit: Unit } | { kind: 'daily'; days: Weekday[]; times: string[] } {
   const [word, ...rest] = schedule.trim().split(/\s+/)
-  return word === 'every' ? { kind: 'every', ...readLength(rest.join('')) } : { kind: 'daily', times: rest }
+  if (word === 'every') return { kind: 'every', ...readLength(rest.join('')) }
+  const { named, rest: times } = splitDays(rest)
+  return {
+    kind: 'daily',
+    days: named.length === 0 ? [...WEEKDAYS] : WEEKDAYS.filter((d) => named.includes(d)),
+    times,
+  }
 }
 
 /** Whether a number field showing `text` already shows `value`, so it is

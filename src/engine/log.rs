@@ -147,9 +147,12 @@ pub enum Entry {
     /// Another sweep, at the same time, found the row entered the state: it
     /// fires there, not here.
     Entered,
-    /// The row fired already in this window: nothing runs again.
+    /// The row fired already in this window, or — a sweep that fires at
+    /// every run — what an earlier firing queued has not finished yet (a
+    /// message in quiet hours, a retry, a wait, an approval): nothing runs
+    /// again.
     Repeated {
-        /// The window.
+        /// The window that fired: this one, or the earlier firing's.
         window: String,
     },
     /// A message waits for the rule's quiet hours to end.

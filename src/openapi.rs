@@ -25,8 +25,8 @@ use crate::engine::interval::LONGEST;
 use crate::engine::{
     Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, DraftDefinition,
     EventKey, Guards, Interval, Invalid, InvalidCode, NoticeContent, QuietHours, Renamed, Rule,
-    RuleId, RuleStatus, Saving, Schedule, SharedFact, TimeOfDay, Trigger, Unlisted, UnlistedKind,
-    Variable, Version, WaitingApproval,
+    RuleId, RuleStatus, Saving, Schedule, SharedFact, SweepFires, TimeOfDay, Trigger, Unlisted,
+    UnlistedKind, Variable, Version, WaitingApproval,
 };
 use crate::{Aggregation, Formula, Function, Thresholds, Window};
 use std::borrow::Cow;
@@ -547,7 +547,10 @@ fn draft_definition() -> RefOr<Schema> {
 
 component!(Trigger, "AutomationTrigger", trigger, |s: &mut Schemas| {
     add(s, TRIGGER_EVENT, event_trigger, add_type::<EventKey>);
-    add(s, TRIGGER_SWEEP, sweep_trigger, add_type::<Schedule>);
+    add(s, TRIGGER_SWEEP, sweep_trigger, |s| {
+        add_type::<Schedule>(s);
+        add_type::<SweepFires>(s);
+    });
     add(s, TRIGGER_MANUAL, manual_trigger, none);
 });
 
@@ -603,8 +606,8 @@ fn sweep_trigger() -> RefOr<Schema> {
     tag(
         object(
             "A sweep of every row of the subject on a schedule, which fires for a row when the \
-             condition becomes true of it: once each time it does, not at every sweep it stays \
-             true.",
+             condition becomes true of it — once each time it does, not at every sweep it stays \
+             true — or, as `fires` says, at every sweep it is true.",
         ),
         "on",
         "sweep",
@@ -612,6 +615,10 @@ fn sweep_trigger() -> RefOr<Schema> {
     )
     .property("schedule", of::<Schedule>("When it sweeps."))
     .required("schedule")
+    .property(
+        "fires",
+        of::<SweepFires>("Which rows it fires for; `entering` when left out."),
+    )
     .into()
 }
 
@@ -650,20 +657,37 @@ fn event_key() -> RefOr<Schema> {
         .into()
 }
 
+component!(SweepFires, "AutomationSweepFires", sweep_fires, none);
+
+fn sweep_fires() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(["entering", "every_run"]))
+        .description(Some(
+            "Which rows a sweep fires for: `entering`, each row the condition became true of \
+             since the last sweep, once each time it does; `every_run`, each row it is true of, \
+             at every sweep, except a row whose earlier firing has not finished yet (a message \
+             waiting for quiet hours, a wait, an approval): it fires again once that has, and \
+             its run logs `repeated`.",
+        ))
+        .into()
+}
+
 component!(Schedule, "AutomationSchedule", schedule, none);
 
 fn schedule() -> RefOr<Schema> {
     let most = Schedule::MOST_TIMES;
     patterned(
         &format!(
-            r"^\s*(?:every\s+{}|daily(?:\s+{TIME}){{1,{most}}})\s*$",
+            r"^\s*(?:every\s+{}|daily(?:\s+(?:mon|tue|wed|thu|fri|sat|sun)){{0,7}}(?:\s+{TIME}){{1,{most}}})\s*$",
             interval_of(60)
         ),
         &format!(
             "When a sweep runs: `every` and an interval of one minute to 10 years, counted from \
              midnight UTC of 1 January 1970 whatever the rule's time zone (`every 15m`); or \
-             `daily` and from 1 to {most} different times of day, in the rule's time zone \
-             (`daily 09:00 18:30`)."
+             `daily`, the days of the week it runs on when not every one (`mon`, `tue`, `wed`, \
+             `thu`, `fri`, `sat`, `sun`, each once), and from 1 to {most} different times of \
+             day, in the rule's time zone (`daily 09:00 18:30`, `daily mon wed fri 09:00`)."
         ),
     )
     .into()

@@ -71,7 +71,7 @@ pub use check::{Invalid, InvalidCode, Unlisted, UnlistedKind, LONGEST_NAME};
 pub use definition::{
     Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
     NoticeContent, OwnerFact, QuietHours, Row, Saving, Schedule, ScheduleError, SharedFact,
-    TimeOfDay, TimeOfDayError, Trigger, Variable,
+    SweepFires, TimeOfDay, TimeOfDayError, Trigger, Variable, Weekday, Weekdays,
 };
 pub use delivery::Delivery;
 pub use describe::{

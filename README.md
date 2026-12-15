@@ -81,8 +81,10 @@ The two are released together, at one version.
    (`daily 09:00`, `every 15m`), or a request from your app.
 2. **It reads the facts** of the rows concerned, in one SQL statement, as
    the automations' role.
-3. **The condition decides.** On a schedule, a rule fires when its
-   condition *becomes* true of a row, not at every sweep it stays true.
+3. **The condition decides.** On a schedule, a rule fires by default when
+   its condition *becomes* true of a row, not at every sweep it stays true;
+   one that fires at every run (`fires: EveryRun`) fires at every sweep the
+   condition holds of the row.
 4. **The limits apply**: the cooldown, the most per hour and per run. A row
    they hold back costs no call to the AI.
 5. **The AI is asked**, if the rule says so — only about the rows left.
@@ -872,7 +874,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     let facts = Facts::new(Catalog::introspect(&pool, "automations_reader").await?);
     let engine = Engine::builder(pool, facts).build();
 
-    let overdue = Definition::new("customers", Trigger::Sweep { schedule: "daily 09:00".parse()? })
+    let overdue = Definition::new("customers", Trigger::sweep("daily 09:00".parse()?))
         .condition("days_overdue > 0")
         .guards(
             Guards::default()
@@ -906,7 +908,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 | Trigger | Runs | Fires for |
 |---|---|---|
 | `Event { types, key }` | each event of those types of the rule's owner (`Event::owner`), handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
-| `Sweep { schedule }` | at each tick: `every 15m`, `daily 09:00 18:30`, in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it |
+| `Sweep { schedule, fires }` | at each tick: `every 15m`, `daily 09:00 18:30`, `daily mon wed fri 09:00` (on those days alone), in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it; with `fires: EveryRun` (`"fires": "every_run"`), every row it holds of, at every sweep, except a row whose earlier firing has not finished yet (a message waiting for quiet hours, a wait, an approval): it fires again once that has (its run logs `repeated`). `Trigger::sweep(schedule)` and `Trigger::sweep_every_run(schedule)` make one |
 | `Manual` | only when asked | — |
 
 Any active rule runs when asked, too: `Engine::run(rule, keys, request,

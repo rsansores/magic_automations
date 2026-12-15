@@ -374,7 +374,7 @@ impl Engine {
                     continue;
                 }
             };
-            let Trigger::Sweep { schedule } = &rule.definition.trigger else {
+            let Trigger::Sweep { schedule, .. } = &rule.definition.trigger else {
                 continue;
             };
             let zone = &rule.definition.time_zone;
@@ -1018,7 +1018,9 @@ impl Gate {
 }
 
 /// Why `firing` does not fire, if it does not: it fired in its window
-/// already, another sweep found it entered, or a guard holds it back.
+/// already, another sweep found it entered, a job of an earlier run has not
+/// finished yet (a message in quiet hours, a retry, a wait, an approval, the
+/// worker's queue), or a guard holds it back.
 async fn gate(
     conn: &mut PgConnection,
     definition: &Definition,
@@ -1027,30 +1029,44 @@ async fn gate(
     sweep: bool,
 ) -> Result<Option<Gate>, sqlx::Error> {
     let guards = &definition.guards;
-    let (fired, holding, last, in_last_hour): (bool, bool, Option<DateTime<Utc>>, i64) =
-        sqlx::query_as(
-            "SELECT EXISTS (SELECT 1 FROM magic_automations.fired \
-                            WHERE rule_id = $1 AND version = $2 AND subject = $3 \
-                              AND window_key = $4), \
-                    $5 AND EXISTS (SELECT 1 FROM magic_automations.holding \
-                                   WHERE rule_id = $1 AND subject = $3), \
-                    CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
-                                       WHERE rule_id = $1 AND subject = $3) END, \
-                    (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \
-                                           WHERE rule_id = $1 AND at > $7 LIMIT $8) f)",
-        )
-        .bind(firing.rule.0)
-        .bind(firing.version)
-        .bind(firing.subject)
-        .bind(firing.window)
-        .bind(sweep)
-        .bind(guards.cooldown.is_some())
-        .bind(clamped(now - Duration::from_secs(60 * 60)))
-        .bind(guards.max_per_hour.map_or(0, i64::from))
-        .fetch_one(conn)
-        .await?;
+    let every_run = sweep && !definition.trigger.fires_on_entering();
+    let (fired, holding, waiting, last, in_last_hour): (
+        bool,
+        bool,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM magic_automations.fired \
+                        WHERE rule_id = $1 AND version = $2 AND subject = $3 \
+                          AND window_key = $4), \
+                $5 AND EXISTS (SELECT 1 FROM magic_automations.holding \
+                               WHERE rule_id = $1 AND subject = $3), \
+                CASE WHEN $9 THEN (SELECT window_key FROM magic_automations.jobs \
+                                   WHERE rule_id = $1 AND subject = $3 \
+                                     AND state IN ('pending', 'running', 'waiting') \
+                                   LIMIT 1) END, \
+                CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
+                                   WHERE rule_id = $1 AND subject = $3) END, \
+                (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \
+                                       WHERE rule_id = $1 AND at > $7 LIMIT $8) f)",
+    )
+    .bind(firing.rule.0)
+    .bind(firing.version)
+    .bind(firing.subject)
+    .bind(firing.window)
+    .bind(sweep && definition.trigger.fires_on_entering())
+    .bind(guards.cooldown.is_some())
+    .bind(clamped(now - Duration::from_secs(60 * 60)))
+    .bind(guards.max_per_hour.map_or(0, i64::from))
+    .bind(every_run)
+    .fetch_one(conn)
+    .await?;
     if fired {
         return Ok(Some(Gate::Repeated(firing.window.to_owned())));
+    }
+    if let Some(window) = waiting {
+        return Ok(Some(Gate::Repeated(window)));
     }
     if holding {
         return Ok(Some(Gate::Holding));
@@ -1077,8 +1093,10 @@ pub(crate) fn worth_retrying(error: &Error) -> bool {
     }
 }
 
-/// What a sweep found changed: the rows that entered the state since the
-/// last sweep; those that left it are no longer held.
+/// What a sweep fires for: the rows that entered the state since the last
+/// sweep, or, for one that fires at every run, every row in it. Those that
+/// left it are no longer held either way, so that an edit back to firing
+/// on entering finds which rows are in the state.
 async fn transitions(
     conn: &mut PgConnection,
     rule: &Rule,
@@ -1101,6 +1119,9 @@ async fn transitions(
         .bind(left)
         .execute(&mut *conn)
         .await?;
+    }
+    if !rule.definition.trigger.fires_on_entering() {
+        return Ok(holds);
     }
     Ok(holds
         .into_iter()

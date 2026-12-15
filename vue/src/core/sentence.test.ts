@@ -41,6 +41,24 @@ describe('the sentence a rule reads as', () => {
     expect(sentence.limits).toHaveLength(3)
   })
 
+  it('says the days of a daily sweep, and that it fires at every run', () => {
+    const swept = (schedule: string, fires?: 'every_run'): Definition => ({
+      ...lapsed,
+      trigger: { on: 'sweep', schedule, ...(fires ? { fires } : {}) },
+    })
+    expect(sentenceOf(swept('daily mon wed fri 09:00 18:00'), english).when).toBe(
+      'Every Monday, Wednesday, and Friday at 09:00 and 18:00',
+    )
+    expect(sentenceOf(swept('daily mon tue wed thu fri sat sun 09:00'), english).when).toBe(
+      'Every day at 09:00',
+    )
+    const every = sentenceOf(swept('daily sat 09:00', 'every_run'), english)
+    expect(every.when).toBe('Every Saturday at 09:00')
+    expect(every.enters).toBe('at every run while that holds')
+    expect(every.text).toContain('orders_30d is 0, at every run while that holds:')
+    expect(sentenceOf({ ...swept('every 15m', 'every_run'), condition: null }, english).enters).toBeNull()
+  })
+
   it('says any text, whatever its braces hold, each fact by its name', () => {
     const send = (to: string): Definition => ({
       ...welcome,

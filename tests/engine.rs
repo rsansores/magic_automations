@@ -5,7 +5,7 @@
 //! documents, the past — is played by recorders.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as Days, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration as Days, TimeZone, Utc};
 use magic_automations::engine::{
     self, Action, ActionExecutor, Ai, AiCondition, Block, CalculatedFact, CancelCause, Cause,
     Channel, Channels, Content, Cost, Decision, Definition, Delivery, Document, DocumentRequest,
@@ -465,14 +465,15 @@ fn email(text: &str) -> Action {
 
 /// Overdue customers, swept every morning.
 fn overdue() -> Definition {
-    Definition::new(
-        "customers",
-        Trigger::Sweep {
-            schedule: "daily 09:00".parse().unwrap(),
-        },
-    )
-    .condition("overdue_days > 0")
-    .action(notify("{{name}} is overdue"))
+    Definition::new("customers", Trigger::sweep("daily 09:00".parse().unwrap()))
+        .condition("overdue_days > 0")
+        .action(notify("{{name}} is overdue"))
+}
+
+/// `definition` set off by `trigger`.
+fn on(mut definition: Definition, trigger: Trigger) -> Definition {
+    definition.trigger = trigger;
+    definition
 }
 
 /// A customer who paid, by the event that says so.
@@ -738,6 +739,328 @@ async fn a_sweep_fires_its_most_per_run_and_the_rest_at_the_next(pool: PgPool) {
     assert_eq!(
         outcome(&shop.engine.log(second).await.unwrap()),
         (1, 1, RunOutcome::Completed)
+    );
+}
+
+#[sqlx::test]
+async fn a_daily_schedule_runs_only_on_its_weekdays_in_its_zone_across_a_dst_change(pool: PgPool) {
+    let shop = shop(pool).await;
+    // Thursday, 11 March 2027; New York moves its clocks on Sunday the 14th.
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2027, 3, 11, 12, 0, 0).unwrap());
+    let rule = active(
+        &shop,
+        "Overdue",
+        on(
+            overdue().time_zone("America/New_York"),
+            Trigger::sweep("daily mon fri 09:00".parse().unwrap()),
+        ),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    let swept_at = |runs: Vec<engine::RunId>| {
+        let shop = &shop;
+        async move {
+            let mut ticks = Vec::new();
+            for run in runs {
+                if let Entry::Triggered {
+                    by: Cause::Sweep { tick },
+                } = &shop.engine.log(run).await.unwrap()[0].entry
+                {
+                    ticks.push(DateTime::<Utc>::from(*tick));
+                }
+            }
+            ticks
+        }
+    };
+    // Thursday at 09:00 in New York, 14:00 UTC: not one of its days.
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2027, 3, 11, 14, 0, 0).unwrap());
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty());
+    // Friday at 09:00 EST.
+    let friday = Utc.with_ymd_and_hms(2027, 3, 12, 14, 0, 0).unwrap();
+    shop.clock.set(friday);
+    assert_eq!(
+        swept_at(shop.engine.sweep_due().await.unwrap()).await,
+        [friday]
+    );
+    // The weekend: nothing, the Sunday of the change included.
+    for day in [13, 14] {
+        shop.clock
+            .set(Utc.with_ymd_and_hms(2027, 3, day, 14, 0, 0).unwrap());
+        assert!(shop.engine.sweep_due().await.unwrap().is_empty(), "{day}");
+    }
+    // Monday at 09:00 EDT is 13:00 UTC, an hour earlier than Friday's.
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2027, 3, 15, 12, 59, 0).unwrap());
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty());
+    let monday = Utc.with_ymd_and_hms(2027, 3, 15, 13, 0, 0).unwrap();
+    shop.clock.set(monday);
+    assert_eq!(
+        swept_at(shop.engine.sweep_due().await.unwrap()).await,
+        [monday]
+    );
+
+    // A backtest runs it at the same ticks.
+    let backtest = shop
+        .engine
+        .backtest(rule.id, friday.into(), monday.into())
+        .await
+        .unwrap();
+    assert_eq!(backtest.moments, 1, "Monday's; Friday's is the start");
+}
+
+#[sqlx::test]
+async fn a_sweep_that_fires_at_every_run_fires_for_every_row_in_the_state(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        on(
+            overdue(),
+            Trigger::sweep_every_run("daily 09:00".parse().unwrap()),
+        ),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    let first = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(outcome(&shop.engine.log(first).await.unwrap()).1, 1);
+    // A row fires again once what it started has run.
+    shop.work().await;
+
+    shop.clock.advance(Duration::from_secs(60));
+    shop.owes("Bob", 3).await;
+    let second = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(second).await.unwrap()),
+        (2, 2, RunOutcome::Completed),
+        "Ann again, and Bob"
+    );
+    shop.work().await;
+
+    shop.clock.advance(Duration::from_secs(60));
+    shop.owes("Ann", 0).await;
+    let third = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(outcome(&shop.engine.log(third).await.unwrap()).1, 1, "Bob");
+    shop.work().await;
+
+    // Edited back to firing on entering, it fires for no row already in
+    // the state.
+    shop.engine
+        .edit(rule.id, overdue(), Some("ann"))
+        .await
+        .unwrap();
+    shop.clock.advance(Duration::from_secs(60));
+    shop.owes("Cid", 2).await;
+    let fourth = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(fourth).await.unwrap()),
+        (1, 1, RunOutcome::Completed),
+        "Cid alone: Bob still owes"
+    );
+
+    shop.work().await;
+    assert_eq!(
+        shop.notices.sorted(),
+        [
+            "Ann is overdue",
+            "Ann is overdue",
+            "Bob is overdue",
+            "Bob is overdue",
+            "Cid is overdue"
+        ]
+    );
+}
+
+#[sqlx::test]
+async fn the_guards_hold_a_sweep_that_fires_at_every_run(pool: PgPool) {
+    let shop = shop(pool).await;
+    let every_run = || {
+        on(
+            overdue(),
+            Trigger::sweep_every_run("every 15m".parse().unwrap()),
+        )
+    };
+    let cooled = active(
+        &shop,
+        "Cooled",
+        every_run().guards(Guards::default().cooldown(Interval::days(1))),
+    )
+    .await;
+    let hourly = active(
+        &shop,
+        "Hourly",
+        every_run().guards(Guards::default().max_per_hour(1)),
+    )
+    .await;
+    let per_run = active(
+        &shop,
+        "Per run",
+        every_run().guards(Guards::default().max_per_run(1)),
+    )
+    .await;
+    for name in ["Ann", "Bob"] {
+        shop.owes(name, 1).await;
+    }
+    let held = |log: &[engine::LogEntry]| {
+        log.iter()
+            .filter_map(|e| match &e.entry {
+                Entry::Held { guard } => Some(guard.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let first = shop.engine.sweep(cooled.id).await.unwrap();
+    assert_eq!(outcome(&shop.engine.log(first).await.unwrap()).1, 2);
+    shop.work().await;
+    shop.clock.advance(Duration::from_secs(15 * 60));
+    let second = shop.engine.sweep(cooled.id).await.unwrap();
+    let log = shop.engine.log(second).await.unwrap();
+    assert_eq!(outcome(&log).1, 0);
+    let until: SystemTime = (noon() + Days::days(1)).into();
+    assert_eq!(
+        held(&log),
+        [Guard::Cooldown { until }, Guard::Cooldown { until }]
+    );
+
+    let first = shop.engine.sweep(hourly.id).await.unwrap();
+    let log = shop.engine.log(first).await.unwrap();
+    assert_eq!(outcome(&log).1, 1);
+    assert_eq!(held(&log), [Guard::MaxPerHour { most: 1 }]);
+
+    let first = shop.engine.sweep(per_run.id).await.unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(first).await.unwrap()),
+        (2, 1, RunOutcome::LimitReached)
+    );
+    shop.work().await;
+    shop.clock.advance(Duration::from_secs(60));
+    let second = shop.engine.sweep(per_run.id).await.unwrap();
+    assert_eq!(
+        outcome(&shop.engine.log(second).await.unwrap()),
+        (2, 1, RunOutcome::LimitReached),
+        "the first row again: every row in the state is a candidate"
+    );
+}
+
+#[sqlx::test]
+async fn a_message_of_a_sweep_that_fires_at_every_run_waits_for_quiet_hours_to_end_once(
+    pool: PgPool,
+) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        Definition::new(
+            "customers",
+            Trigger::sweep_every_run("every 15m".parse().unwrap()),
+        )
+        .condition("overdue_days > 0")
+        .guards(Guards::default().quiet_hours(QuietHours {
+            from: "21:00".parse().unwrap(),
+            to: "08:00".parse().unwrap(),
+        }))
+        .action(whatsapp("You owe us, {{name}}"))
+        .time_zone("America/Mexico_City"),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    // 21:00 in Mexico City is 03:00 UTC.
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2026, 12, 3, 3, 0, 0).unwrap());
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    shop.work().await;
+    assert!(shop.outbox.sent("whatsapp").is_empty(), "it waits");
+    let eight: SystemTime = Utc.with_ymd_and_hms(2026, 12, 3, 14, 0, 0).unwrap().into();
+    let log = shop.engine.log(run).await.unwrap();
+    assert!(log
+        .iter()
+        .any(|e| matches!(e.entry, Entry::Quiet { until, .. } if until == eight)));
+
+    // The sweeps of the night find her message waiting: they queue no other.
+    for minute in [15, 30, 45] {
+        shop.clock
+            .set(Utc.with_ymd_and_hms(2026, 12, 3, 3, minute, 0).unwrap());
+        let run = shop.engine.sweep(rule.id).await.unwrap();
+        let log = shop.engine.log(run).await.unwrap();
+        assert_eq!(fired(&log), 0, "at 03:{minute}");
+        assert!(log.iter().any(|e| matches!(
+            &e.entry,
+            Entry::Repeated { window } if window.starts_with("sweep:")
+        )));
+    }
+    // The 08:00 sweep comes before the worker sends it: still one message.
+    shop.clock.set(eight.into());
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 0, "at 08:00");
+    shop.work().await;
+    assert_eq!(
+        shop.outbox.sent("whatsapp").len(),
+        1,
+        "one message at 08:00"
+    );
+
+    // Once it went out, the next sweep fires for her again.
+    shop.clock.advance(Duration::from_secs(15 * 60));
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 1, "at 08:15");
+    shop.work().await;
+    assert_eq!(shop.outbox.sent("whatsapp").len(), 2, "the next at 08:15");
+}
+
+#[sqlx::test]
+async fn a_sweep_that_fires_at_every_run_waits_for_a_follow_up_it_started(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        Definition::new(
+            "customers",
+            Trigger::sweep_every_run("every 15m".parse().unwrap()),
+        )
+        .condition("overdue_days > 0")
+        .guards(Guards::default().quiet_hours(QuietHours {
+            from: "21:00".parse().unwrap(),
+            to: "08:00".parse().unwrap(),
+        }))
+        .action(Action::FollowUp {
+            after: Interval::hours(1),
+            recheck: None,
+            then: vec![whatsapp("You owe us, {{name}}")],
+        })
+        .time_zone("America/Mexico_City"),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    // 21:00 in Mexico City is 03:00 UTC: the follow-up waits until 22:00.
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2026, 12, 3, 3, 0, 0).unwrap());
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 1, "at 21:00");
+    shop.work().await;
+
+    // The sweeps before the follow-up runs, and after it queued her message
+    // for the morning, start no other chain.
+    for (hour, minute) in [(3, 15), (3, 30), (3, 45), (4, 0), (4, 15)] {
+        shop.clock
+            .set(Utc.with_ymd_and_hms(2026, 12, 3, hour, minute, 0).unwrap());
+        let run = shop.engine.sweep(rule.id).await.unwrap();
+        assert_eq!(
+            fired(&shop.engine.log(run).await.unwrap()),
+            0,
+            "at {hour}:{minute} UTC"
+        );
+        shop.work().await;
+    }
+    assert!(shop.outbox.sent("whatsapp").is_empty(), "it waits");
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2026, 12, 3, 14, 0, 0).unwrap());
+    shop.work().await;
+    assert_eq!(
+        shop.outbox.sent("whatsapp").len(),
+        1,
+        "one message at 08:00"
     );
 }
 
@@ -1360,18 +1683,13 @@ async fn a_follow_up_runs_only_if_its_condition_still_holds(pool: PgPool) {
     let rule = active(
         &shop,
         "Overdue",
-        Definition::new(
-            "customers",
-            Trigger::Sweep {
-                schedule: "daily 09:00".parse().unwrap(),
-            },
-        )
-        .condition("overdue_days > 0")
-        .action(Action::FollowUp {
-            after: Interval::days(3),
-            recheck: None,
-            then: vec![notify("{{name}} still owes, {{overdue_days}} days")],
-        }),
+        Definition::new("customers", Trigger::sweep("daily 09:00".parse().unwrap()))
+            .condition("overdue_days > 0")
+            .action(Action::FollowUp {
+                after: Interval::days(3),
+                recheck: None,
+                then: vec![notify("{{name}} still owes, {{overdue_days}} days")],
+            }),
     )
     .await;
     shop.owes("Ann", 1).await;
@@ -3280,6 +3598,35 @@ async fn a_backtest_says_what_would_have_fired_as_the_rows_were_and_does_nothing
     // Bob owed nothing up to the 5th, and from the 9th to the 20th.
     assert_eq!(events.firings.len(), 15);
 
+    // At every run, he fires each morning he owes, from the 6th to the 9th
+    // and from the 21st; a cooldown of three days holds him between.
+    let every_run = || {
+        on(
+            overdue(),
+            Trigger::sweep_every_run("daily 09:00".parse().unwrap()),
+        )
+    };
+    let daily = active(&shop, "Daily", every_run()).await;
+    let test = shop.engine.backtest(daily.id, from, to).await.unwrap();
+    let days = |test: &engine::Backtest| -> Vec<u32> {
+        test.firings
+            .iter()
+            .map(|f| DateTime::<Utc>::from(f.at).day())
+            .collect()
+    };
+    assert_eq!(
+        days(&test),
+        [6, 7, 8, 9, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    );
+    let cooled = active(
+        &shop,
+        "Cooled",
+        every_run().guards(Guards::default().cooldown(Interval::days(3))),
+    )
+    .await;
+    let test = shop.engine.backtest(cooled.id, from, to).await.unwrap();
+    assert_eq!(days(&test), [6, 9, 21, 24, 27, 30]);
+
     for (from, to) in [
         (to, from),
         (from, shop.clock.now() + Duration::from_secs(1)),
@@ -3425,9 +3772,7 @@ async fn a_rules_own_calculated_fact_is_read_as_any_other_fact(pool: PgPool) {
     // Swept every morning of November, Ann enters on the 25th; Bob never
     // has two in the window.
     let mut sweep = open_orders();
-    sweep.trigger = Trigger::Sweep {
-        schedule: "daily 09:00".parse().unwrap(),
-    };
+    sweep.trigger = Trigger::sweep("daily 09:00".parse().unwrap());
     let swept = shop.engine.edit(rule.id, sweep, None).await.unwrap();
     let from = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
     let to = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().into();
@@ -4903,9 +5248,7 @@ impl engine::Session for Panics {
 async fn the_engine_sweeps_on_after_a_sweep_panics(pool: PgPool) {
     let shop = shop(pool.clone()).await;
     let mut every = overdue();
-    every.trigger = Trigger::Sweep {
-        schedule: "every 1m".parse().unwrap(),
-    };
+    every.trigger = Trigger::sweep("every 1m".parse().unwrap());
     active(&shop, "Overdue", every).await;
     shop.owes("Ann", 1).await;
     let clock = Clock(Arc::new(Mutex::new(
@@ -5891,14 +6234,9 @@ async fn engine_explain_returns_plan_buffers_and_in_memory_conjuncts(pool: PgPoo
         .create(
             "acme",
             "Mixed cost rule",
-            Definition::new(
-                "customers",
-                Trigger::Sweep {
-                    schedule: "daily 09:00".parse().unwrap(),
-                },
-            )
-            .condition("overdue_days > 0 && overdue_days * 2 > 4")
-            .action(notify("{{name}}")),
+            Definition::new("customers", Trigger::sweep("daily 09:00".parse().unwrap()))
+                .condition("overdue_days > 0 && overdue_days * 2 > 4")
+                .action(notify("{{name}}")),
             None,
         )
         .await
@@ -6064,13 +6402,9 @@ async fn engine_explain_enforces_rls_policy_with_set_config_session(pool: PgPool
         .session(DistrictSession)
         .build();
 
-    let all_customers = Definition::new(
-        "customers",
-        Trigger::Sweep {
-            schedule: "daily 09:00".parse().unwrap(),
-        },
-    )
-    .action(notify("{{name}}"));
+    let all_customers =
+        Definition::new("customers", Trigger::sweep("daily 09:00".parse().unwrap()))
+            .action(notify("{{name}}"));
 
     let north = engine
         .create("north", "North customers", all_customers.clone(), None)

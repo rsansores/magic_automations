@@ -59,8 +59,8 @@ import type {
   NoticeContent,
   Saving,
   SharedFact,
+  SweepFires,
   TimeWindow,
-  Trigger,
 } from '../core/contract/types.js'
 import { draftedRule, gapMessage, gapsLeft } from '../core/describe.js'
 import {
@@ -88,7 +88,14 @@ import {
   type Arithmetic,
   type TermPath,
 } from '../core/formula.js'
-import { parseSchedule, parseTimeOfDay, scheduleOf, type Unit } from '../core/durations.js'
+import {
+  parseSchedule,
+  parseTimeOfDay,
+  scheduleOf,
+  WEEKDAYS,
+  type Unit,
+  type Weekday,
+} from '../core/durations.js'
 import {
   STEPS,
   actionAt,
@@ -395,22 +402,68 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const schedule = computed(() =>
     work.value.trigger.on === 'sweep' ? readWhen(work.value.trigger.schedule) : null,
   )
+  /** A sweep's schedule `text`, written as the crate writes it when it
+   * reads; which rows it fires for kept. */
   const setSchedule = (text: string) => {
-    if (work.value.trigger.on !== 'sweep') return
+    const now = work.value.trigger
+    if (now.on !== 'sweep') return
     const read = parseSchedule(text)
-    change({ trigger: { on: 'sweep', schedule: read ? scheduleOf(read) : text } as Trigger })
+    change({ trigger: { ...now, schedule: read ? scheduleOf(read) : text } })
   }
-  /** A daily sweep at the times typed, by spaces or commas: in order when
-   * they read, as typed when they do not. */
+  /** The days of the week a daily schedule names, Monday first: none when
+   * it runs on all of them. */
+  const dayWords = () => {
+    const when = schedule.value
+    return when?.kind === 'daily' && when.days.length < 7 ? when.days : []
+  }
+  /** A daily sweep at the times typed, by spaces or commas, on its days:
+   * in order when they read, as typed when they do not. */
   const setDailyTimes = (text: string) => {
-    if (work.value.trigger.on !== 'sweep') return
+    const now = work.value.trigger
+    if (now.on !== 'sweep') return
     const times = text.split(/[\s,]+/).filter(Boolean)
-    if (times.every((x) => parseTimeOfDay(x) != null)) setSchedule(['daily', ...times].join(' '))
-    else change({ trigger: { on: 'sweep', schedule: ['daily', ...times].join(' ') } })
+    const written = ['daily', ...dayWords(), ...times].join(' ')
+    if (times.every((x) => parseTimeOfDay(x) != null)) setSchedule(written)
+    else change({ trigger: { ...now, schedule: written } })
+  }
+  /** A daily sweep on `day` too, or no longer: the last day is never taken
+   * away, since a schedule runs on one at least. */
+  const toggleWeekday = (day: Weekday, on: boolean) => {
+    const now = work.value.trigger
+    const when = schedule.value
+    if (now.on !== 'sweep' || when?.kind !== 'daily') return
+    const days = on ? [...new Set([...when.days, day])] : when.days.filter((d) => d !== day)
+    if (days.length === 0) return
+    const read = parseSchedule(['daily', ...when.times].join(' '))
+    if (read?.kind === 'daily') setSchedule(scheduleOf({ ...read, days }))
+    else
+      change({
+        trigger: {
+          ...now,
+          schedule: [
+            'daily',
+            ...(days.length === WEEKDAYS.length ? [] : WEEKDAYS.filter((d) => days.includes(d))),
+            ...when.times,
+          ].join(' '),
+        },
+      })
   }
   /** A sweep of `kind`, as it starts: daily at 09:00, or every 15 minutes. */
   const setScheduleKind = (kind: 'daily' | 'every') =>
     setSchedule(kind === 'daily' ? 'daily 09:00' : 'every 15m')
+  /** Which rows a sweep fires for; null for another trigger. */
+  const fires = computed<SweepFires | null>(() =>
+    work.value.trigger.on === 'sweep' ? (work.value.trigger.fires ?? 'entering') : null,
+  )
+  /** A sweep that fires for the rows that entered the state, or for every
+   * row in it at every run. A rule that fires on entering does not say so,
+   * as the crate writes it. */
+  const setFires = (to: SweepFires) => {
+    const now = work.value.trigger
+    if (now.on !== 'sweep') return
+    const rest = { on: now.on, schedule: now.schedule }
+    change({ trigger: to === 'entering' ? rest : { ...rest, fires: to } })
+  }
   /** A sweep every `n` `unit`s; the unit kept when there is no number. */
   const setEvery = (n: number, unit: Unit) => setSchedule(`every ${lengthText(n, unit)}`)
   const setTimeZone = (zone: string) => change({ time_zone: zone })
@@ -1157,6 +1210,9 @@ export function useRuleEditor(options: RuleEditorOptions) {
     toggleEvent,
     schedule,
     setScheduleKind,
+    toggleWeekday,
+    fires,
+    setFires,
     setSchedule,
     setDailyTimes,
     setEvery,

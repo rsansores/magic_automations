@@ -5,7 +5,7 @@
 // application's (the editor's `eventKey`), never asked here.
 import { computed, useId } from 'vue'
 import type { ListedSubject } from '../core/contract/types.js'
-import { UNITS, type Unit } from '../core/durations.js'
+import { UNITS, WEEKDAYS, type Unit } from '../core/durations.js'
 import type { Names } from '../core/names.js'
 import type { TriggerKind } from '../core/rule.js'
 import { numberOf } from '../core/values.js'
@@ -40,7 +40,7 @@ const SHOWN = ['subject', 'trigger.types', 'trigger.schedule', 'time_zone']
 
 const trigger = computed(() => e.trigger.value)
 const types = computed(() => (trigger.value.on === 'event' ? trigger.value.types : []))
-const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times: [] })
+const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, days: [...WEEKDAYS], times: [] })
 </script>
 
 <template>
@@ -125,13 +125,26 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
           {{ t('trigger.schedule.every') }}
         </label>
       </fieldset>
-      <input
-        v-if="when.kind === 'daily'"
-        type="text"
-        :aria-label="t('trigger.schedule.daily')"
-        :value="when.times.join(' ')"
-        @change="e.setDailyTimes(($event.target as HTMLInputElement).value)"
-      />
+      <template v-if="when.kind === 'daily'">
+        <fieldset class="ma-choices">
+          <legend class="ma-label">{{ t('trigger.schedule.days') }}</legend>
+          <label v-for="day in WEEKDAYS" :key="day">
+            <input
+              type="checkbox"
+              :checked="when.days.includes(day)"
+              :disabled="when.days.length === 1 && when.days.includes(day)"
+              @change="e.toggleWeekday(day, ($event.target as HTMLInputElement).checked)"
+            />
+            {{ t(`weekday.${day}`) }}
+          </label>
+        </fieldset>
+        <input
+          type="text"
+          :aria-label="t('trigger.schedule.daily')"
+          :value="when.times.join(' ')"
+          @change="e.setDailyTimes(($event.target as HTMLInputElement).value)"
+        />
+      </template>
       <span v-else class="ma-interval">
         <NumberInput
           min="1"
@@ -151,7 +164,19 @@ const when = computed(() => e.schedule.value ?? { kind: 'daily' as const, times:
       <span v-if="e.problemAt('trigger.schedule')" class="ma-problem" role="alert">
         {{ e.problemAt('trigger.schedule') }}
       </span>
-      <p class="ma-hint">{{ t('trigger.sweep.detail') }}</p>
+      <fieldset class="ma-choices">
+        <legend class="ma-label">{{ t('trigger.sweep.fires') }}</legend>
+        <label v-for="fires in ['entering', 'every_run'] as const" :key="fires">
+          <input
+            type="radio"
+            :name="`${group}-fires`"
+            :checked="e.fires.value === fires"
+            @change="e.setFires(fires)"
+          />
+          {{ t(`trigger.sweep.${fires}`) }}
+        </label>
+      </fieldset>
+      <p v-if="e.fires.value === 'entering'" class="ma-hint">{{ t('trigger.sweep.detail') }}</p>
     </template>
 
     <div class="ma-field" :data-invalid="e.problemAt('time_zone') ? '' : undefined">

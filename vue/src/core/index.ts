@@ -17,6 +17,7 @@ export {
   blocksOf,
   asBlocks,
   blocksText,
+  blocksHtml,
 } from './blocks.js'
 export type { BlockKind } from './blocks.js'
 export {
@@ -82,8 +83,9 @@ export {
   timeOfDayOf,
   parseSchedule,
   scheduleOf,
+  WEEKDAYS,
 } from './durations.js'
-export type { Unit, Length, When } from './durations.js'
+export type { Unit, Length, When, Weekday } from './durations.js'
 export {
   STEPS,
   ACTION_KINDS,

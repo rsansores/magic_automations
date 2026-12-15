@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.20.0 — unreleased
+
+Schedules on some days of the week, and a sweep that fires at every run.
+
+- **`Schedule::Daily { days: Weekdays, times }`**: a daily schedule runs on the days of the week it names, in the rule's time zone — `daily mon wed fri 09:00` — and on every day when it names none, as `daily 09:00` always has. **`Weekday`** (`Monday` … `Sunday`, `word()`: `mon` … `sun`) and **`Weekdays`** (`ALL`, `of(days)`, `contains`, `iter`, `is_empty`) are new; a schedule writes its days Monday first and leaves them out when it runs on all seven. A day named twice, a day after a time, or a `Schedule::Daily` whose `Weekdays` are empty is no schedule. The ticks of a sweep, its backtest's moments and its next tick skip the other days, across a change of the zone's clocks as before.
+- **`Trigger::Sweep { schedule, fires: SweepFires }`**: which rows a sweep fires for — **`SweepFires::Entering`** (the default: those the condition became true of since the last sweep, as every sweep did until now) or **`SweepFires::EveryRun`** (every row the condition holds of, at every sweep). The cooldown, the most per hour, the most per run and quiet hours hold either; a row for which an earlier firing (a sweep's or a run's) has not finished yet — a message held by quiet hours, retried or not yet taken by the worker, a follow-up still waiting, an approval not answered — does not fire again until it has (its run logs `Entry::Repeated` with that firing's window): one chain per row at a time, so a night of sweeps sends one message in the morning, not one per sweep, and asks an approval once. The JSON is `"fires": "every_run"`; a sweep that fires on entering does not write it, and one stored without it reads as entering. **`Trigger::sweep(schedule)`** and **`Trigger::sweep_every_run(schedule)`** make one. A sweep that fires at every run keeps which rows are in the state all the same, so an edit back to entering does not fire again for the rows already in it. The published schemas (`AutomationSchedule`, `AutomationSweepTrigger`, the new `AutomationSweepFires`) and the AI's draft schema and prompt say both.
+- **`magic_automations_vue`**:
+  - `parseSchedule` and `scheduleOf` read and write a daily schedule's **`days`** (`When` of kind `daily` has `days: Weekday[]`, Monday first, all seven when it names none); **`WEEKDAYS`** and the type **`Weekday`** are exported, and `readWhen` gives `days` too.
+  - `useRuleEditor` keeps a sweep's `fires` as its schedule changes, and gives **`fires`** and **`setFires(fires)`** (entering is not written) and **`toggleWeekday(day, on)`** (the last day is never taken away); `setDailyTimes` keeps the days. `WhenStep` draws the days and the choice.
+  - The sentence says the days — "Every Monday, Wednesday, and Friday at 09:00" — and, for a sweep that fires at every run, "at every run while that holds" where one that fires on entering says "once each time that becomes true".
+  - **`blocksHtml(body, values?)`**: a message's blocks as the HTML the crate sends by email, byte for byte (held to the crate's `src/engine/snapshots/blocks.html` by a test of the package), so a host previews what is sent rather than a copy of it. Each `{{…}}` `values` names is filled with its value as given — escaped, and in a button's link percent-encoded unless the link starts with it, as the crate does — and the rest is written back without spaces inside its braces (`{{ total }}` reads `{{total}}`).
+
+Upgrading:
+
+- **Breaking: the schema's version 5** (`sql/postgres/5.sql`): an index on `magic_automations.jobs` of the jobs not finished yet, by rule and row — no table is rewritten, though the index's build locks `jobs` against writes while it lasts. `engine::install` brings a database there; an application with migrations of its own runs `engine::migration(5)`. A build of 0.20 refuses a database at version 4.
+- **`Schedule::Daily(times)` is `Schedule::Daily { days, times }`**, and **`Trigger::Sweep { schedule }` has a `fires` field**: match with `Trigger::Sweep { schedule, .. }`, and make one with `Trigger::sweep(schedule)`.
+- The JSON of a rule may carry `trigger.fires` and a schedule with days: a reader of 0.19 refuses both. Stored rules read unchanged.
+- The package's `When` of kind `daily` has `days`; one built by hand needs them (`[...WEEKDAYS]` for every day).
+- New messages a host may reword: `sentence.when.weekdays`, `sentence.every_run`, `trigger.sweep.fires`, `trigger.sweep.entering`, `trigger.sweep.every_run`, `trigger.schedule.days`, `weekday.mon` … `weekday.sun`.
+
 ## 0.19.0 — 2026-12-15
 
 A message written as blocks, delivered as HTML that reads on a phone, and

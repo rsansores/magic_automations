@@ -467,20 +467,15 @@ async fn an_owners_fact_is_read_in_aggregations_their_filters_sweeps_and_backtes
     let shop = shop(pool).await;
     // The orders that go the same day, a rule's own fact: Ann's first, and
     // Bob's `yes`.
-    let express = Definition::new(
-        "customers",
-        Trigger::Sweep {
-            schedule: "every 15m".parse().unwrap(),
-        },
-    )
-    .fact(CalculatedFact::new(
-        "same_day",
-        Aggregation::count("orders_by_customer")
-            .filter("express")
-            .into(),
-    ))
-    .condition("same_day >= 1 && joined < now")
-    .action(notify("{{name}} since {{joined}}"));
+    let express = Definition::new("customers", Trigger::sweep("every 15m".parse().unwrap()))
+        .fact(CalculatedFact::new(
+            "same_day",
+            Aggregation::count("orders_by_customer")
+                .filter("express")
+                .into(),
+        ))
+        .condition("same_day >= 1 && joined < now")
+        .action(notify("{{name}} since {{joined}}"));
     let rule = active(&shop, "a", express).await;
     // Bob joined on a day no calendar has: null, which no `<` holds of.
     assert_eq!(
