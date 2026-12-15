@@ -61,10 +61,11 @@ impl Definition {
     /// (`company.region`), the value a method is called on included
     /// (`company.region.startsWith('N')`); and in the field and the filter
     /// of an aggregation, from a row of its list, of a fact of the rule's
-    /// own or of a shared fact it names. An owner's fact that one of
+    /// own the rule names or of a shared fact the rule names. An owner's fact that one of
     /// `shared` or a fact of the rule's own takes the place of is not named,
     /// nor is a name in a quoted text, nor anything a text that does not
-    /// parse names. Of two of `owned` of one subject and name, the first. `facts` are those the owner's rules are read with,
+    /// parse names. Of two of `owned` of one subject and name, the first.
+    /// `facts` are those the owner's rules are read with,
     /// [`Engine::facts_for`](super::Engine::facts_for)`(owned)`.
     ///
     /// What an application asks to say which of its own values a rule
@@ -89,7 +90,8 @@ impl Definition {
     ) -> Vec<&'o OwnerFact> {
         let mut named = Vec::new();
         let mut calculated = Vec::new();
-        rewrite(self, facts, shared, |target, subject, name| {
+        let context = check::context(self, facts, shared);
+        rewrite_in(self, &context, |target, subject, name| {
             let at = (subject.to_owned(), name.to_owned());
             match target {
                 Target::Keyed(k) if k.owned => named.push(at),
@@ -98,19 +100,19 @@ impl Definition {
             }
             None
         });
-        let context = check::context(self, facts, shared);
+        let names = |subject: &str, name: &str| {
+            calculated
+                .iter()
+                .any(|(sub, n)| sub == subject && n == name)
+        };
         let own = self
             .facts
             .iter()
+            .filter(|f| names(&self.subject, &f.name))
             .map(|f| (self.subject.as_str(), &f.formula));
         let shared = shared
             .iter()
-            .filter(|s| {
-                !self.owns(&s.subject, &s.name)
-                    && calculated
-                        .iter()
-                        .any(|(sub, n)| *sub == s.subject && *n == s.name)
-            })
+            .filter(|s| !self.owns(&s.subject, &s.name) && names(&s.subject, &s.name))
             .map(|s| (s.subject.as_str(), &s.formula));
         for (anchor, formula) in own.chain(shared) {
             owners_in(&context, anchor, formula, &mut named);
@@ -196,18 +198,30 @@ fn owners_in(context: &Facts, anchor: &str, formula: &Formula, named: &mut Vec<(
             .map(|segments| segments.into_iter().map(|(n, _)| n).collect());
         for path in field.into_iter().chain(filter) {
             let names: Vec<&str> = path.iter().map(String::as_str).collect();
-            if names.iter().any(|n| n.is_empty()) {
-                continue;
-            }
-            let Ok(resolved) = context.resolve_fact(walk.subject(), &names, true) else {
-                continue;
-            };
-            if matches!(resolved.target, Target::Keyed(k) if k.owned) {
-                let last = names[names.len() - 1];
-                named.push((resolved.subject.name().to_owned(), last.to_owned()));
+            match resolve(context, walk.subject(), &names, true) {
+                Some((Target::Keyed(k), subject, last)) if k.owned => {
+                    named.push((subject.to_owned(), last.to_owned()));
+                }
+                _ => {}
             }
         }
     }
+}
+
+/// What the path `names`, from `root`, ends on, the subject it is of and
+/// its last name; `None` for a path with an empty name or that does not
+/// resolve. `fields` as [`Facts::resolve_fact`] takes it.
+fn resolve<'c, 'n>(
+    context: &'c Facts,
+    root: &Subject,
+    names: &[&'n str],
+    fields: bool,
+) -> Option<(Target<'c>, &'c str, &'n str)> {
+    if names.iter().any(|n| n.is_empty()) {
+        return None;
+    }
+    let resolved = context.resolve_fact(root, names, fields).ok()?;
+    Some((resolved.target, resolved.subject.name(), names.last()?))
 }
 
 /// Whether a path ends on a calculated fact.
@@ -224,12 +238,24 @@ pub(crate) fn rewrite(
     shared: &[SharedFact],
     rename: impl FnMut(Target<'_>, &str, &str) -> Option<String>,
 ) -> Definition {
-    let context = check::context(definition, facts, shared);
+    rewrite_in(
+        definition,
+        &check::context(definition, facts, shared),
+        rename,
+    )
+}
+
+/// [`rewrite`] in `context`, the facts `definition` is checked against.
+fn rewrite_in(
+    definition: &Definition,
+    context: &Facts,
+    rename: impl FnMut(Target<'_>, &str, &str) -> Option<String>,
+) -> Definition {
     let Some(root) = context.catalog().subject(&definition.subject) else {
         return definition.clone();
     };
     let mut rewriter = Rewriter {
-        context: &context,
+        context,
         root,
         rename,
     };
@@ -322,12 +348,8 @@ impl<F: FnMut(Target<'_>, &str, &str) -> Option<String>> Rewriter<'_, F> {
     /// The new name of what `path` ends on, when `rename` renames it.
     fn renamed(&mut self, path: &str) -> Option<String> {
         let names: Vec<&str> = path.split('.').collect();
-        if names.iter().any(|n| n.is_empty()) {
-            return None;
-        }
-        let resolved = self.context.resolve_fact(self.root, &names, false).ok()?;
-        let last = names[names.len() - 1];
-        (self.rename)(resolved.target, resolved.subject.name(), last)
+        let (target, subject, last) = resolve(self.context, self.root, &names, false)?;
+        (self.rename)(target, subject, last)
     }
 
     /// Every string under `value`, a part of a rule: a list of facts told
@@ -698,11 +720,35 @@ mod tests {
             ["customers.tier", "customers.visits"]
         );
         assert_eq!(names(&same_day, &[most]), ["orders.express"]);
+        // Not of a fact of the rule's own the rule does not name.
+        let unnamed = Definition::new("customers", Trigger::Manual)
+            .fact(CalculatedFact::new(
+                "same_day",
+                Aggregation::count("orders_by_customer")
+                    .filter("express")
+                    .into(),
+            ))
+            .condition("tier == 'gold'");
+        assert_eq!(names(&unnamed, &[]), ["customers.tier"]);
         // Of two of one subject and name, the first.
         let twice = [owned[2].clone(), owned[2].clone()];
         let uses = same_day.owner_uses(&facts, &[], &twice);
         assert_eq!(uses.len(), 1);
         assert!(std::ptr::eq(uses[0], &twice[0]));
+        // An application-wide keyed value of the same name is not the owner's.
+        let mut wide = Facts::new(with_values());
+        wide.define_keyed(
+            "customers",
+            "tier",
+            value("customer_values_by_customer", KeyedType::Text),
+        )
+        .unwrap();
+        let wide = check::owned(&wide, &owned);
+        let rule =
+            Definition::new("customers", Trigger::Manual).condition("tier == 'gold' && visits > 2");
+        let uses = rule.owner_uses(&wide, &[], &owned);
+        assert_eq!(uses.len(), 1);
+        assert!(std::ptr::eq(uses[0], &owned[1]));
     }
 
     #[test]
