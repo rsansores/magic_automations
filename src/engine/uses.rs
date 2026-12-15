@@ -10,7 +10,7 @@ use super::{Action, Definition, OwnerFact, SharedFact};
 use crate::expr;
 use crate::facts::Target;
 use crate::model::Subject;
-use crate::Facts;
+use crate::{Facts, Formula};
 use serde_json::Value;
 
 impl Definition {
@@ -59,10 +59,12 @@ impl Definition {
     /// order of `owned`, wherever [`Definition::shared_uses`] looks: a path
     /// from its subject (`region`) or through its relations
     /// (`company.region`), the value a method is called on included
-    /// (`company.region.startsWith('N')`). An owner's fact that one of
+    /// (`company.region.startsWith('N')`); and in the field and the filter
+    /// of an aggregation, from a row of its list, of a fact of the rule's
+    /// own or of a shared fact it names. An owner's fact that one of
     /// `shared` or a fact of the rule's own takes the place of is not named,
     /// nor is a name in a quoted text, nor anything a text that does not
-    /// parse names. `facts` are those the owner's rules are read with,
+    /// parse names. Of two of `owned` of one subject and name, the first. `facts` are those the owner's rules are read with,
     /// [`Engine::facts_for`](super::Engine::facts_for)`(owned)`.
     ///
     /// What an application asks to say which of its own values a rule
@@ -86,19 +88,45 @@ impl Definition {
         owned: &'o [OwnerFact],
     ) -> Vec<&'o OwnerFact> {
         let mut named = Vec::new();
+        let mut calculated = Vec::new();
         rewrite(self, facts, shared, |target, subject, name| {
-            if matches!(target, Target::Keyed(_)) {
-                named.push((subject.to_owned(), name.to_owned()));
+            let at = (subject.to_owned(), name.to_owned());
+            match target {
+                Target::Keyed(k) if k.owned => named.push(at),
+                Target::Calculated(_) => calculated.push(at),
+                _ => {}
             }
             None
         });
+        let context = check::context(self, facts, shared);
+        let own = self
+            .facts
+            .iter()
+            .map(|f| (self.subject.as_str(), &f.formula));
+        let shared = shared
+            .iter()
+            .filter(|s| {
+                !self.owns(&s.subject, &s.name)
+                    && calculated
+                        .iter()
+                        .any(|(sub, n)| *sub == s.subject && *n == s.name)
+            })
+            .map(|s| (s.subject.as_str(), &s.formula));
+        for (anchor, formula) in own.chain(shared) {
+            owners_in(&context, anchor, formula, &mut named);
+        }
         owned
             .iter()
-            .filter(|o| {
-                named
+            .enumerate()
+            .filter(|(i, o)| {
+                !owned[..*i]
                     .iter()
-                    .any(|(sub, n)| *sub == o.subject && *n == o.name)
+                    .any(|p| p.subject == o.subject && p.name == o.name)
+                    && named
+                        .iter()
+                        .any(|(sub, n)| *sub == o.subject && *n == o.name)
             })
+            .map(|(_, o)| o)
             .collect()
     }
 
@@ -149,6 +177,39 @@ impl Definition {
     }
 }
 
+/// The owner's facts — subject and name — that `formula`, a fact of
+/// `anchor`, reads: those its aggregations' fields and filters name, from a
+/// row of the list. A path that does not resolve names nothing.
+fn owners_in(context: &Facts, anchor: &str, formula: &Formula, named: &mut Vec<(String, String)>) {
+    for aggregation in formula.aggregations() {
+        let Ok(walk) = context.catalog().walk(anchor, aggregation.list()) else {
+            continue;
+        };
+        let field = aggregation
+            .field()
+            .map(|path| path.split('.').map(str::to_owned).collect::<Vec<_>>());
+        let filter = aggregation
+            .condition()
+            .and_then(expr::paths_written)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|segments| segments.into_iter().map(|(n, _)| n).collect());
+        for path in field.into_iter().chain(filter) {
+            let names: Vec<&str> = path.iter().map(String::as_str).collect();
+            if names.iter().any(|n| n.is_empty()) {
+                continue;
+            }
+            let Ok(resolved) = context.resolve_fact(walk.subject(), &names, true) else {
+                continue;
+            };
+            if matches!(resolved.target, Target::Keyed(k) if k.owned) {
+                let last = names[names.len() - 1];
+                named.push((resolved.subject.name().to_owned(), last.to_owned()));
+            }
+        }
+    }
+}
+
 /// Whether a path ends on a calculated fact.
 pub(crate) fn is_calculated(target: Target<'_>) -> bool {
     matches!(target, Target::Calculated(_))
@@ -176,7 +237,8 @@ pub(crate) fn rewrite(
     if let Value::Object(parts) = &mut json {
         for (key, value) in parts.iter_mut() {
             match key.as_str() {
-                // A calculated fact's formula reads fields, never facts.
+                // A formula names no defined fact; the keyed values it
+                // reads, `Definition::owner_uses` reads off the formula.
                 "facts" | "subject" | "trigger" | "guards" | "time_zone" => {}
                 "condition" => rewriter.condition(value),
                 _ => rewriter.walk(value),
@@ -612,6 +674,35 @@ mod tests {
         // A text that does not parse names nothing.
         let broken = Definition::new("customers", Trigger::Manual).condition("tier ==");
         assert!(names(&broken, &[]).is_empty());
+        // In an aggregation's filter or field, of a fact of the rule's own…
+        let same_day = Definition::new("customers", Trigger::Manual)
+            .fact(CalculatedFact::new(
+                "same_day",
+                Aggregation::count("orders_by_customer")
+                    .filter("express")
+                    .into(),
+            ))
+            .condition("same_day >= 1");
+        assert_eq!(names(&same_day, &[]), ["orders.express"]);
+        let rule = Definition::new("orders", Trigger::Manual).condition("customer.most > 1");
+        let most = SharedFact::new(
+            "customers",
+            "most",
+            Aggregation::max("orders_by_customer", "customer.visits")
+                .filter("customer.tier == 'gold'")
+                .into(),
+        );
+        // …or of a shared fact the rule names, and not of one it does not.
+        assert_eq!(
+            names(&rule, std::slice::from_ref(&most)),
+            ["customers.tier", "customers.visits"]
+        );
+        assert_eq!(names(&same_day, &[most]), ["orders.express"]);
+        // Of two of one subject and name, the first.
+        let twice = [owned[2].clone(), owned[2].clone()];
+        let uses = same_day.owner_uses(&facts, &[], &twice);
+        assert_eq!(uses.len(), 1);
+        assert!(std::ptr::eq(uses[0], &twice[0]));
     }
 
     #[test]
