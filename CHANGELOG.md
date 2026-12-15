@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.21.0 — unreleased
+## 0.21.0 — 2026-12-15
 
 Business events from more than one stream, registered by the application
 with the subject they are about, where they name its rows and their owner.
