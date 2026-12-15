@@ -931,6 +931,13 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
                 .label("An order is placed")
                 .description("A customer placed an order."),
         )
+        .event(
+            EventType::new("order.delivered.v1", Some("orders"))
+                .label("An order is delivered")
+                .key(EventKey::Body("/ids".into()))
+                .owner(OwnerAt::Body("/tenant".into())),
+        )
+        .event(EventType::new("order.paid.v1", Some("orders")).owner(OwnerAt::Attribute))
         .operation(
             Operation::new(
                 "hold_order",

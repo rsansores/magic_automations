@@ -8,6 +8,22 @@ export default {
       "subject": "orders",
       "label": "An order is placed",
       "description": "A customer placed an order."
+    },
+    {
+      "type": "order.delivered.v1",
+      "subject": "orders",
+      "label": "An order is delivered",
+      "key": {
+        "body": "/ids"
+      },
+      "owner": {
+        "body": "/tenant"
+      }
+    },
+    {
+      "type": "order.paid.v1",
+      "subject": "orders",
+      "owner": "attribute"
     }
   ],
   "operations": [

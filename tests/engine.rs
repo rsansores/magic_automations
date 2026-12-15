@@ -1115,6 +1115,81 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
     assert!(shop.engine.handle(&later).await.unwrap().is_empty());
 }
 
+/// A registered event type names the rows of its subject where it says,
+/// whatever key a rule listening to it stored; a rule about another subject
+/// is refused it.
+#[sqlx::test]
+async fn a_registered_event_names_its_rows_where_its_type_says(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    let engine = Engine::builder(pool, facts)
+        .notifier(shop.notices.clone())
+        .event(
+            EventType::new("customers.settled.v1", Some("customers"))
+                .label("Customers settled")
+                .key(EventKey::Body("/ids".into())),
+        )
+        .event(
+            EventType::new("districts.closed.v1", Some("districts"))
+                .key(EventKey::Body("/ids".into())),
+        )
+        .build();
+    assert_eq!(engine.events().len(), 2);
+    assert_eq!(
+        engine
+            .event_type("customers.settled.v1")
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("Customers settled")
+    );
+    let listening = |ty: &str| {
+        Definition::new(
+            "customers",
+            Trigger::Event {
+                types: vec![ty.into()],
+                key: EventKey::Subject,
+            },
+        )
+        .action(notify("{{name}} settled"))
+    };
+    for ty in ["customers.settled.v1", "districts.closed.v1"] {
+        let rule = engine
+            .create("acme", ty, listening(ty), None)
+            .await
+            .unwrap();
+        engine.activate(rule.id).await.unwrap();
+    }
+
+    let settled = Event::new(
+        "acme",
+        "e-1",
+        "customers.settled.v1",
+        json!({"ids": [1, 3]}),
+    )
+    .subject("2");
+    let run = engine.handle(&settled).await.unwrap()[0];
+    let log = engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (2, 2, RunOutcome::Completed));
+
+    let closed = Event::new("acme", "e-2", "districts.closed.v1", json!({"ids": [1]}));
+    let run = engine.handle(&closed).await.unwrap()[0];
+    assert!(matches!(
+        outcome(&engine.log(run).await.unwrap()).2,
+        RunOutcome::Failed { .. }
+    ));
+}
+
+#[sqlx::test]
+#[should_panic(expected = "registered twice")]
+async fn an_event_type_is_registered_once(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let facts = Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap());
+    let _ = Engine::builder(pool, facts)
+        .event(EventType::new("a.v1", None))
+        .event(EventType::new("a.v1", Some("customers")));
+}
+
 /// An event runs its owner's rules and no other owner's, which neither run
 /// for it nor log it.
 #[sqlx::test]

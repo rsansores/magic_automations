@@ -963,6 +963,46 @@ describe('useRuleEditor, as logic its host draws', () => {
     scope.stop()
   })
 
+  it('keys a rule listening to a registered business event where its type says', async () => {
+    const registered = {
+      ...catalogue,
+      events: [
+        ...(catalogue.events ?? []),
+        {
+          type: 'customer.promoted.v1',
+          subject: 'customers',
+          label: 'Promoted',
+          key: { body: '/ids' },
+          owner: { body: '/tenant' },
+        },
+      ],
+    }
+    const definition = ref<Definition>({
+      ...(rules[0]!.definition as Definition),
+      trigger: { on: 'event', types: ['customer.created.v1'], key: 'subject' },
+    })
+    const scope = effectScope()
+    const e = scope.run(() => useRuleEditor({ definition, catalogue: registered, locale: 'en' }))!
+    expect(e.events.value.map((x) => x.type)).toContain('customer.promoted.v1')
+    expect(e.draft.value.trigger).toMatchObject({ key: 'subject' })
+    e.setEvents(['customer.promoted.v1'])
+    expect(e.draft.value.trigger).toEqual({
+      on: 'event',
+      types: ['customer.promoted.v1'],
+      key: { body: '/ids' },
+    })
+    e.toggleEvent('customer.promoted.v1', false)
+    expect(e.draft.value.trigger).toEqual({ on: 'event', types: [], key: 'subject' })
+    // Opened, a stored rule listening to it is keyed by its type.
+    definition.value = {
+      ...definition.value,
+      trigger: { on: 'event', types: ['customer.promoted.v1'], key: 'subject' },
+    }
+    await nextTick()
+    expect(e.draft.value.trigger).toMatchObject({ key: { body: '/ids' } })
+    scope.stop()
+  })
+
   it('says each step, and each action, on its own', () => {
     const said = (definition: Definition, messages?: Record<string, string>) => {
       const scope = effectScope()

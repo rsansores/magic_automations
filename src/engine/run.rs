@@ -7,9 +7,9 @@ use super::jobs::{self, Firing};
 use super::log::{self, key_text, Place};
 use super::template::{self, Bindings};
 use super::{
-    check, lease, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey, Failure,
-    Guard, Guards, Invalid, InvalidCode, Origin, OwnerFact, Question, Rule, RuleId, RunId,
-    RunOutcome, SharedFact, Trigger,
+    check, lease, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey,
+    EventType, Failure, Guard, Guards, Invalid, InvalidCode, Origin, OwnerFact, Question, Rule,
+    RuleId, RunId, RunOutcome, SharedFact, Trigger,
 };
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
@@ -87,11 +87,25 @@ fn same_key(a: &[Value], b: &[Value]) -> bool {
     text(a) == text(b)
 }
 
-/// The rows of `rule`'s subject `event` names.
-pub(crate) fn keys_of(definition: &Definition, event: &Event) -> Result<Vec<Vec<Value>>, String> {
+/// The rows of `rule`'s subject `event` names: at the key its type is
+/// registered with, `registered`, if it says one, else at the rule's.
+pub(crate) fn keys_of(
+    definition: &Definition,
+    event: &Event,
+    registered: Option<&EventType>,
+) -> Result<Vec<Vec<Value>>, String> {
     let Trigger::Event { key, .. } = &definition.trigger else {
         return Err("the rule listens to no event".to_owned());
     };
+    if let Some(subject) = registered.and_then(|t| t.subject.as_ref()) {
+        if *subject != definition.subject {
+            return Err(format!(
+                "the event names rows of {subject}, and the rule is about {}",
+                definition.subject
+            ));
+        }
+    }
+    let key = registered.and_then(|t| t.key.as_ref()).unwrap_or(key);
     let value = match key {
         EventKey::Subject => event
             .subject
@@ -244,7 +258,7 @@ impl Engine {
                 id: event.id.clone(),
                 ty: event.ty.clone(),
             };
-            let rows = match keys_of(&rule.definition, event) {
+            let rows = match keys_of(&rule.definition, event, self.event_type(&event.ty)) {
                 Ok(keys) => Rows::Keys {
                     keys,
                     window: format!("event:{}", event.id),
@@ -1259,24 +1273,62 @@ mod tests {
         )
         .subject("42");
         assert_eq!(
-            keys_of(&by(EventKey::Subject), &event),
+            keys_of(&by(EventKey::Subject), &event, None),
             Ok(vec![vec![Value::String("42".into())]])
         );
         assert_eq!(
-            keys_of(&by(EventKey::Body("/id".into())), &event),
+            keys_of(&by(EventKey::Body("/id".into())), &event, None),
             Ok(vec![vec![Value::Int(7)]])
         );
         assert_eq!(
-            keys_of(&by(EventKey::Body("/ids".into())), &event),
+            keys_of(&by(EventKey::Body("/ids".into())), &event, None),
             Ok(vec![
                 vec![Value::String("a".into())],
                 vec![Value::String("b".into())]
             ])
         );
-        assert!(keys_of(&by(EventKey::Body("/x".into())), &event).is_err());
-        assert!(keys_of(&by(EventKey::Body("/missing".into())), &event).is_err());
+        assert!(keys_of(&by(EventKey::Body("/x".into())), &event, None).is_err());
+        assert!(keys_of(&by(EventKey::Body("/missing".into())), &event, None).is_err());
         let anonymous = Event::new("acme", "e2", "order.placed.v1", json!({}));
-        assert!(keys_of(&by(EventKey::Subject), &anonymous).is_err());
+        assert!(keys_of(&by(EventKey::Subject), &anonymous, None).is_err());
+    }
+
+    #[test]
+    fn a_registered_event_names_its_rows_where_its_type_says() {
+        let rule = Definition::new(
+            "orders",
+            Trigger::Event {
+                types: vec!["order.delivered.v1".into()],
+                key: EventKey::Subject,
+            },
+        );
+        let event = Event::new("acme", "e1", "order.delivered.v1", json!({"ids": [3, 4]}))
+            .subject("ignored");
+        let delivered = |subject: Option<&str>| {
+            EventType::new("order.delivered.v1", subject).key(EventKey::Body("/ids".into()))
+        };
+        assert_eq!(
+            keys_of(&rule, &event, Some(&delivered(Some("orders")))),
+            Ok(vec![vec![Value::Int(3)], vec![Value::Int(4)]])
+        );
+        assert_eq!(
+            keys_of(&rule, &event, Some(&delivered(None))),
+            Ok(vec![vec![Value::Int(3)], vec![Value::Int(4)]])
+        );
+        // Registered with no key, the rule's is read.
+        assert_eq!(
+            keys_of(
+                &rule,
+                &event,
+                Some(&EventType::new("order.delivered.v1", Some("orders")))
+            ),
+            Ok(vec![vec![Value::String("ignored".into())]])
+        );
+        // Another subject's event names no row of the rule's.
+        assert_eq!(
+            keys_of(&rule, &event, Some(&delivered(Some("customers")))),
+            Err("the event names rows of customers, and the rule is about orders".into())
+        );
     }
 
     #[test]

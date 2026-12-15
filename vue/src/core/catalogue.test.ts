@@ -169,6 +169,19 @@ describe('the catalogue', () => {
   it('offers the events, operations and templates of a subject, and the channels set', () => {
     expect(eventsOf(catalogue, 'orders').map((e) => e.type)).toEqual(['order.placed.v1', 'anything.v1'])
     expect(eventsOf(catalogue, 'customers').map((e) => e.type)).toEqual(['anything.v1'])
+    const registered: Catalogue = {
+      ...catalogue,
+      events: [
+        ...(catalogue.events ?? []),
+        { type: 'order.delivered.v1', subject: 'orders', key: { body: '/ids' }, owner: { body: '/tenant' } },
+      ],
+    }
+    expect(eventsOf(registered, 'orders').map((e) => e.type)).toEqual([
+      'order.placed.v1',
+      'anything.v1',
+      'order.delivered.v1',
+    ])
+    expect(eventsOf(registered, 'customers').map((e) => e.type)).toEqual(['anything.v1'])
     expect(operationsOf(catalogue, 'customers').map((o) => o.name)).toEqual(['tag'])
     expect(templatesOf(catalogue, 'email').map((t) => t.name)).toEqual(['any'])
     expect(templatesOf(catalogue, 'whatsapp').map((t) => t.name)).toEqual(['hello', 'any'])
@@ -233,7 +246,15 @@ describe('the catalogue', () => {
 
   it('read a host’s vocabulary as the crate serializes it', () => {
     const catalogue = { facts: listing as Listing, ...vocabulary }
-    expect(eventsOf(catalogue, 'orders').map((e) => e.type)).toEqual(['order.placed.v1'])
+    expect(eventsOf(catalogue, 'orders').map((e) => e.type)).toEqual([
+      'order.placed.v1',
+      'order.delivered.v1',
+      'order.paid.v1',
+    ])
+    expect(eventsOf(catalogue, 'orders')[1]).toMatchObject({
+      key: { body: '/ids' },
+      owner: { body: '/tenant' },
+    })
     expect(operationsOf(catalogue, 'orders').map((o) => o.name)).toEqual(['hold_order', 'add_note'])
     // A create makes a record of its subject from a rule about any other.
     expect(operationsOf(catalogue, 'customers').map((o) => o.name)).toEqual(['add_note'])

@@ -76,7 +76,7 @@ pub use definition::{
 pub use delivery::Delivery;
 pub use describe::{
     DraftDefinition, Drafted, EventType, MessageTemplate, Method, Missing, MissingKind, Named,
-    Operation, Vocabulary,
+    Operation, OwnerAt, Vocabulary,
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
@@ -405,6 +405,7 @@ struct Inner {
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
     clock: Arc<Clock>,
+    events: Vec<EventType>,
     settings: Settings,
 }
 
@@ -457,6 +458,7 @@ pub struct Builder {
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
     clock: Option<Arc<Clock>>,
+    events: Vec<EventType>,
     settings: Settings,
 }
 
@@ -486,8 +488,19 @@ impl Engine {
             shared: None,
             owned: None,
             clock: None,
+            events: Vec::new(),
             settings: Settings::default(),
         }
+    }
+
+    /// The event types the application registered ([`Builder::event`]).
+    pub fn events(&self) -> &[EventType] {
+        &self.0.events
+    }
+
+    /// The registered event type `ty`, if the application registered it.
+    pub fn event_type(&self, ty: &str) -> Option<&EventType> {
+        self.0.events.iter().find(|e| e.ty == ty)
     }
 
     /// The confidences an AI condition's threshold may be when a rule is
@@ -982,6 +995,62 @@ impl Builder {
         self
     }
 
+    /// Registers the event type `event`: the subject whose rows it names,
+    /// where it names them ([`EventType::key`]) and its owner
+    /// ([`EventType::owner`]). A rule listening to it reads its rows there,
+    /// whatever key the rule stored, and a rule about another subject than
+    /// `event`'s is refused each event, logged; the `jetstream` feature's
+    /// listener reads its owner there. What
+    /// [`Engine::events`] answers, for an editor's catalogue.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, EventKey, EventType, OwnerAt};
+    /// # fn f(pool: sqlx::PgPool, facts: magic_automations::Facts) {
+    /// let engine = Engine::builder(pool, facts)
+    ///     .event(
+    ///         EventType::new("order.delivered.v1", Some("orders"))
+    ///             .label("The order was delivered")
+    ///             .key(EventKey::Body("/ids".into()))
+    ///             .owner(OwnerAt::Body("/tenant".into())),
+    ///     )
+    ///     .build();
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When another registered type has its `ty`, or its key or its owner
+    /// is at a JSON pointer that does not start with `/`.
+    #[must_use]
+    pub fn event(mut self, event: EventType) -> Self {
+        assert!(
+            self.events.iter().all(|e| e.ty != event.ty),
+            "the event type `{}` is registered twice",
+            event.ty
+        );
+        for pointer in [
+            match &event.key {
+                Some(EventKey::Body(p)) => Some(p),
+                _ => None,
+            },
+            match &event.owner {
+                Some(OwnerAt::Body(p)) => Some(p),
+                _ => None,
+            },
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(
+                pointer.starts_with('/'),
+                "the event type `{}` reads `{pointer}`, which is no JSON pointer: one starts with /",
+                event.ty
+            );
+        }
+        self.events.push(event);
+        self
+    }
+
     /// The engine.
     pub fn build(self) -> Engine {
         let session = self
@@ -1001,6 +1070,7 @@ impl Builder {
             shared: self.shared,
             owned: self.owned,
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
+            events: self.events,
             settings: self.settings,
         }))
     }

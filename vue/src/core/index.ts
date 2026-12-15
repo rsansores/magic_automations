@@ -40,6 +40,7 @@ export {
 export type {
   Catalogue,
   EventType,
+  OwnerAt,
   Operation,
   JsonSchema,
   Named,

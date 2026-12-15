@@ -147,7 +147,9 @@ export interface RuleEditorOptions extends Speech {
   /** Where the application's events name the rows they are about: their
    * subject (the default), or a JSON pointer into their body. It is the
    * application's, never a person's: every event rule the editor makes or
-   * opens carries it, and a body that is no JSON pointer throws. */
+   * opens carries it — but one listening to an event type the catalogue
+   * lists with a `key` of its own, which carries that one — and a body
+   * that is no JSON pointer throws. */
   eventKey?: MaybeRefOrGetter<EventKey | undefined>
 }
 
@@ -190,7 +192,18 @@ export function useRuleEditor(options: RuleEditorOptions) {
       throw new Error(`useRuleEditor: eventKey.body "${key.body}" is no JSON pointer, which starts with /`)
     return key
   })
-  const work = ref<Definition>(keyed(clone(toValue(options.definition)), eventKey.value))
+  /** The key `definition` is keyed by: that of the first event type it
+   * listens to that the catalogue lists with a key, else `eventKey`. */
+  const keyOf = (definition: Definition): EventKey => {
+    if (definition.trigger.on !== 'event') return eventKey.value
+    const listed = catalogue.value.events ?? []
+    const own = definition.trigger.types
+      .map((type) => listed.find((e) => e.type === type)?.key)
+      .find((key) => key != null)
+    return own ?? eventKey.value
+  }
+  const keyedOwn = (definition: Definition): Definition => keyed(definition, keyOf(definition))
+  const work = ref<Definition>(keyedOwn(clone(toValue(options.definition))))
   /** For each of `work`'s own facts, by index: whether it is to be shared,
    * and the catalogue's shared fact it changes, if it changes one. A fact
    * to be shared is one of the rule's while it is edited, and leaves it
@@ -278,7 +291,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     forgetRechecks()
     forgetFilters()
     drafted.value = null
-    work.value = keyed(clone(definition), eventKey.value)
+    work.value = keyedOwn(clone(definition))
     scopes.value = privateScopes(definition)
     changing.value = null
   }
@@ -289,7 +302,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
     },
     { deep: true },
   )
-  watch(eventKey, (key) => (work.value = keyed(work.value, key)), { deep: true })
+  watch([eventKey, () => catalogue.value.events], () => (work.value = keyedOwn(work.value)), { deep: true })
   // A shared fact made or changed here that the catalogue comes to have as
   // it is here was saved: it is the catalogue's, and leaves the rule's
   // facts. One opened and not changed, which the catalogue had already as
@@ -380,7 +393,7 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const trigger = computed(() => work.value.trigger)
   const setTrigger = (kind: TriggerKind) => {
     if (kind !== work.value.trigger.on)
-      change({ trigger: keyed({ ...work.value, trigger: newTrigger(kind) }, eventKey.value).trigger })
+      change({ trigger: keyedOwn({ ...work.value, trigger: newTrigger(kind) }).trigger })
   }
   /** Whether an event can name a row of the subject: its key is one column. */
   const canListen = computed(() => eventsName(listing.value, work.value.subject))
@@ -388,7 +401,8 @@ export function useRuleEditor(options: RuleEditorOptions) {
   const events = computed(() => eventsOf(catalogue.value, work.value.subject))
   const setEvents = (types: string[]) => {
     const now = work.value.trigger
-    if (now.on === 'event') change({ trigger: { ...now, types } })
+    if (now.on === 'event')
+      change({ trigger: keyedOwn({ ...work.value, trigger: { ...now, types } }).trigger })
   }
   /** One event type listened to, or not. */
   const toggleEvent = (type: string, on: boolean) => {
