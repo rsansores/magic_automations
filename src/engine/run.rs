@@ -88,7 +88,8 @@ fn same_key(a: &[Value], b: &[Value]) -> bool {
 }
 
 /// The rows of `rule`'s subject `event` names: at the key its type is
-/// registered with, `registered`, if it says one, else at the rule's.
+/// registered with, `registered`, if it says one and a subject, else at
+/// the rule's.
 pub(crate) fn keys_of(
     definition: &Definition,
     event: &Event,
@@ -105,7 +106,10 @@ pub(crate) fn keys_of(
             ));
         }
     }
-    let key = registered.and_then(|t| t.key.as_ref()).unwrap_or(key);
+    let key = registered
+        .filter(|t| t.subject.is_some())
+        .and_then(|t| t.key.as_ref())
+        .unwrap_or(key);
     let value = match key {
         EventKey::Subject => event
             .subject
@@ -1311,11 +1315,12 @@ mod tests {
             keys_of(&rule, &event, Some(&delivered(Some("orders")))),
             Ok(vec![vec![Value::Int(3)], vec![Value::Int(4)]])
         );
+        // Registered with no key, or with no subject whose rows a key
+        // would name, the rule's is read.
         assert_eq!(
             keys_of(&rule, &event, Some(&delivered(None))),
-            Ok(vec![vec![Value::Int(3)], vec![Value::Int(4)]])
+            Ok(vec![vec![Value::String("ignored".into())]])
         );
-        // Registered with no key, the rule's is read.
         assert_eq!(
             keys_of(
                 &rule,

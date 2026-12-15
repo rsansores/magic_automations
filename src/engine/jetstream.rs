@@ -218,8 +218,8 @@ impl Listener {
     /// # Errors
     ///
     /// [`Error::Broker`] when the streams cannot be read or set up — a
-    /// source stream that is not there, say —, the engine's stream is not one of interest retention, or the broker ends
-    /// the consumer.
+    /// source stream that is not there, say —, the engine's stream is not
+    /// one of interest retention, or the broker ends the consumer.
     pub async fn listen(&self, jetstream: &Context, engine: &Engine) -> Result<(), Error> {
         let consumer = self.ensure(jetstream).await?;
         let mut messages = consumer

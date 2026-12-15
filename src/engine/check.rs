@@ -1018,6 +1018,12 @@ fn oversized(part: &str, json: &serde_json::Value) -> Vec<Invalid> {
     }
 }
 
+/// Whether `pointer` is a JSON pointer: empty, the whole document, or
+/// starting with `/`.
+pub(crate) fn is_pointer(pointer: &str) -> bool {
+    pointer.is_empty() || pointer.starts_with('/')
+}
+
 fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
     match trigger {
         Trigger::Event { types, key } => {
@@ -1046,7 +1052,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
                 ));
             }
             if let EventKey::Body(pointer) = key {
-                if !pointer.is_empty() && !pointer.starts_with('/') {
+                if !is_pointer(pointer) {
                     return Err(Invalid::new(
                         InvalidCode::Pointer,
                         "trigger.key.body",

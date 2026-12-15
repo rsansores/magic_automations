@@ -1121,9 +1121,23 @@ async fn an_event_fires_for_the_rows_it_names_once_however_often_it_comes(pool: 
 #[sqlx::test]
 async fn a_registered_event_names_its_rows_where_its_type_says(pool: PgPool) {
     let shop = shop(pool.clone()).await;
+    let from: SystemTime = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
+    let to: SystemTime = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().into();
+    let settled = |id: &str, at: SystemTime| {
+        Event::new("acme", id, "customers.settled.v1", json!({"ids": [1, 3]}))
+            .subject("2")
+            .time(at)
+    };
+    let ledger = Ledger(BTreeMap::from([(
+        "acme".to_owned(),
+        vec![settled("past", from + Duration::from_secs(24 * 60 * 60))],
+    )]));
+    let clock = shop.clock.clone();
     let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
     let engine = Engine::builder(pool, facts)
+        .clock(move || clock.now())
         .notifier(shop.notices.clone())
+        .history(ledger)
         .event(
             EventType::new("customers.settled.v1", Some("customers"))
                 .label("Customers settled")
@@ -1153,31 +1167,54 @@ async fn a_registered_event_names_its_rows_where_its_type_says(pool: PgPool) {
         )
         .action(notify("{{name}} settled"))
     };
-    for ty in ["customers.settled.v1", "districts.closed.v1"] {
-        let rule = engine
-            .create("acme", ty, listening(ty), None)
-            .await
-            .unwrap();
-        engine.activate(rule.id).await.unwrap();
-    }
+    let rule = engine
+        .create("acme", "Settled", listening("customers.settled.v1"), None)
+        .await
+        .unwrap();
+    engine.activate(rule.id).await.unwrap();
 
-    let settled = Event::new(
-        "acme",
-        "e-1",
-        "customers.settled.v1",
-        json!({"ids": [1, 3]}),
-    )
-    .subject("2");
-    let run = engine.handle(&settled).await.unwrap()[0];
+    let run = engine.handle(&settled("e-1", to)).await.unwrap()[0];
     let log = engine.log(run).await.unwrap();
     assert_eq!(outcome(&log), (2, 2, RunOutcome::Completed));
 
+    // A backtest reads the rows where the type says too: 1 and 3, not 2.
+    let test = engine.backtest(rule.id, from, to).await.unwrap();
+    assert_eq!(test.moments, 1);
+    let keys: Vec<_> = test.firings.iter().map(|f| f.key.clone()).collect();
+    assert_eq!(keys, [[Value::Int(1)], [Value::Int(3)]]);
+
+    // A rule about customers listening to a type about districts is
+    // refused when saved…
+    let Err(Error::Invalid(refused)) = engine
+        .create("acme", "Closed", listening("districts.closed.v1"), None)
+        .await
+    else {
+        panic!("a rule about another subject than its event's is refused");
+    };
+    assert_eq!(refused.part(), "trigger.types[0]");
+    assert_eq!(refused.code(), InvalidCode::NotListed);
+    // …and one saved before the type was registered fails each event.
+    let before = shop
+        .engine
+        .create("acme", "Closed", listening("districts.closed.v1"), None)
+        .await
+        .unwrap();
+    shop.engine.activate(before.id).await.unwrap();
     let closed = Event::new("acme", "e-2", "districts.closed.v1", json!({"ids": [1]}));
     let run = engine.handle(&closed).await.unwrap()[0];
     assert!(matches!(
         outcome(&engine.log(run).await.unwrap()).2,
         RunOutcome::Failed { .. }
     ));
+}
+
+#[sqlx::test]
+#[should_panic(expected = "a key and no subject")]
+async fn a_registered_key_names_rows_of_a_subject(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let facts = Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap());
+    let _ = Engine::builder(pool, facts)
+        .event(EventType::new("a.v1", None).key(EventKey::Body("/ids".into())));
 }
 
 #[sqlx::test]

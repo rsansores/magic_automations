@@ -566,8 +566,27 @@ impl Engine {
             shared,
             check::Mode::Save(previous, self.0.settings.thresholds),
             self.0.executor.as_deref(),
-        )
-        .map(drop)
+        )?;
+        let Trigger::Event { types, .. } = &definition.trigger else {
+            return Ok(());
+        };
+        for (i, ty) in types.iter().enumerate() {
+            let Some(subject) = self.event_type(ty).and_then(|t| t.subject.as_ref()) else {
+                continue;
+            };
+            if *subject != definition.subject {
+                return Err(Invalid::new(
+                    InvalidCode::NotListed,
+                    format!("trigger.types[{i}]"),
+                    format!(
+                        "`{ty}` names rows of `{subject}`, and the rule is about `{}`",
+                        definition.subject
+                    ),
+                )
+                .naming(UnlistedKind::Event, ty));
+            }
+        }
+        Ok(())
     }
 
     /// Checks `fact` as a shared fact of an owner whose other shared facts
@@ -999,7 +1018,8 @@ impl Builder {
     /// where it names them ([`EventType::key`]) and its owner
     /// ([`EventType::owner`]). A rule listening to it reads its rows there,
     /// whatever key the rule stored, and a rule about another subject than
-    /// `event`'s is refused each event, logged; the `jetstream` feature's
+    /// `event`'s is refused when it is saved — and, saved before, each
+    /// event, logged; the `jetstream` feature's
     /// listener reads its owner there. What
     /// [`Engine::events`] answers, for an editor's catalogue.
     ///
@@ -1019,13 +1039,19 @@ impl Builder {
     ///
     /// # Panics
     ///
-    /// When another registered type has its `ty`, or its key or its owner
-    /// is at a JSON pointer that does not start with `/`.
+    /// When another registered type has its `ty`, when it has a key and no
+    /// subject — a key names rows of its subject —, or when its key or its
+    /// owner is at a JSON pointer that is neither empty nor starts with `/`.
     #[must_use]
     pub fn event(mut self, event: EventType) -> Self {
         assert!(
             self.events.iter().all(|e| e.ty != event.ty),
             "the event type `{}` is registered twice",
+            event.ty
+        );
+        assert!(
+            event.key.is_none() || event.subject.is_some(),
+            "the event type `{}` has a key and no subject, whose rows it would name",
             event.ty
         );
         for pointer in [
@@ -1042,8 +1068,8 @@ impl Builder {
         .flatten()
         {
             assert!(
-                pointer.starts_with('/'),
-                "the event type `{}` reads `{pointer}`, which is no JSON pointer: one starts with /",
+                check::is_pointer(pointer),
+                "the event type `{}` reads `{pointer}`, which is no JSON pointer: one is empty or starts with /",
                 event.ty
             );
         }
