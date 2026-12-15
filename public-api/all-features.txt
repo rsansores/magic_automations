@@ -1127,6 +1127,7 @@ pub fn magic_automations::engine::Definition::guards(self, magic_automations::en
 pub fn magic_automations::engine::Definition::new(impl core::convert::Into<alloc::string::String>, magic_automations::engine::Trigger) -> Self
 pub fn magic_automations::engine::Definition::time_zone(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl magic_automations::engine::Definition
+pub fn magic_automations::engine::Definition::owner_uses<'o>(&self, &magic_automations::Facts, &[magic_automations::engine::SharedFact], &'o [magic_automations::engine::OwnerFact]) -> alloc::vec::Vec<&'o magic_automations::engine::OwnerFact>
 pub fn magic_automations::engine::Definition::rename_shared(&self, &magic_automations::Facts, &[magic_automations::engine::SharedFact], &str, &str) -> magic_automations::engine::Definition
 pub fn magic_automations::engine::Definition::shared_uses(&self, &magic_automations::Facts, &[magic_automations::engine::SharedFact]) -> alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for magic_automations::engine::Definition

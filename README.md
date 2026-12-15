@@ -793,8 +793,12 @@ and what names it is refused, saying so.
 `Engine::listing(owner)` is what an editor lists for an owner: the
 catalogue's facts and the owner's, each of kind `keyed`, typed as declared
 and described, a list's options its values. `Engine::facts_for(&owned)` is
-the facts an owner's rules are read with, for `Definition::shared_uses` and
-`Definition::rename_shared`; `Engine::check_saving` and
+the facts an owner's rules are read with, for `Definition::shared_uses`,
+`Definition::rename_shared` and `Definition::owner_uses` — the owner's facts
+a rule reads, wherever it names them and in the fields and filters of the
+aggregations of the facts of its own and the shared facts it names, so an
+application can say which of its values a rule's runs must be able to read;
+`Engine::check_saving` and
 `Engine::check_with` take the owner's facts as they take its shared ones,
 read in the transaction that saves (`Engine::owner_facts`). An application
 whose records keep such values for all its owners alike declares them once,
