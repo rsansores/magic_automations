@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.22.0 — unreleased
+
+A run says which rows it could not read, and a firing that told nobody
+holds no row back.
+
+- **`Entry::NotReadable`** (`{"kind": "not_readable"}`): a row an event or a request names that the run could not read — its reader may not see it, or it is gone — is logged as such, at its key, rather than as `Evaluated { holds: false, facts: {} }`; it is not evaluated and does not fire. **`Entry::Finished::not_readable`** (`u64`) counts them, apart from `evaluated`; a `finished` entry logged before 0.22 reads it as 0.
+- A keyed read (`Scope::Keys`: an event's, a request's, a follow-up's recheck) evaluates the whole condition beside the facts instead of filtering by the part the database computes, so a row it reads whose condition is false is logged `Evaluated { holds: false }` **with its facts**, where it had none. It decides as the database did: a condition the database would compute and cannot evaluate (a null compared) does not hold, with no `error`. A sweep's read is unchanged.
+- **`Outcome::NotReadable`**: a follow-up whose row its reader can no longer read says so, rather than `NoLongerHolds`; nothing more runs.
+- A firing whose every job ended dead no longer counts toward the **cooldown** or the **most per hour**, for nobody was told; once one of its jobs is retried by hand (`Engine::retry`) it counts again. The same event or request handed again still fires once (`Entry::Repeated`). No schema change: the read uses the jobs' unique index.
+- **`magic_automations_vue`**: `RowView.notReadable` (`boolean`) and `RunView.notReadable` (`number | null`); `jobStateOf` is `cancelled` for a follow-up that could not read its row; `RunLog` says both.
+
+Upgrading:
+
+- **`Entry::Finished` has a `not_readable` field**: match it with `Entry::Finished { evaluated, fired, outcome, .. }`.
+- What the package reads changed (`vue/src/core/contract/`): `Entry` has `not_readable`, its `finished` has `not_readable: number`, `Outcome` has `not_readable`. A `finished` entry built by hand needs `not_readable`.
+- A host that counted a run's unreadable rows among `evaluated` reads them in `not_readable`.
+- New messages a host may reword: `log.not_readable`, `log.not_readable.count`, `log.outcome.not_readable`.
+
 ## 0.21.0 — 2026-12-15
 
 Business events from more than one stream, registered by the application

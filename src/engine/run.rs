@@ -179,8 +179,10 @@ pub(crate) fn prepare_query<'f>(
 impl Engine {
     /// The facts of the rows of `scope` of `rule`'s subject at `at`, as its
     /// session reads them: those `definition` reads, and those `condition`
-    /// reads, which every row returned holds unless it says otherwise; and
-    /// which of them its texts write as days.
+    /// reads, which every row of a sweep returned holds unless it says
+    /// otherwise — a keyed read returns every row of its keys it can read,
+    /// [`Row::holds`] saying which `condition` holds of; and which of them
+    /// its texts write as days.
     pub(crate) async fn read(
         &self,
         rule: &Rule,
@@ -219,7 +221,12 @@ impl Engine {
             check::Mode::Run,
             self.0.executor.as_deref(),
         )?;
-        let query = prepare_query(&facts, definition, condition, &reads.paths, past)?;
+        let mut query = prepare_query(&facts, definition, condition, &reads.paths, past)?;
+        // A keyed read selects its condition rather than filtering by it, so
+        // that a key it returns no row of is one the reader cannot read.
+        if matches!(scope, Scope::Keys(_)) {
+            query = query.unfiltered();
+        }
         let at = At::new(at)
             .in_time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
@@ -435,6 +442,7 @@ impl Engine {
         log::write(&mut conn, now, place, &Entry::Triggered { by: cause }).await?;
         let finished = Entry::Finished {
             evaluated: 0,
+            not_readable: 0,
             fired: 0,
             outcome: RunOutcome::Failed { reason },
         };
@@ -571,6 +579,7 @@ impl Engine {
             }
             let finished = Entry::Finished {
                 evaluated: decided.evaluated.load(Ordering::Relaxed),
+                not_readable: decided.not_readable.load(Ordering::Relaxed),
                 fired: decided.fired.load(Ordering::Relaxed),
                 outcome,
             };
@@ -606,20 +615,27 @@ impl Engine {
                 let mut conn = self.pool().acquire().await?;
                 let mut holding = Vec::new();
                 for key in keys {
-                    match read.iter().find(|r| same_key(r.key(), key)) {
-                        Some(row) if row.holds() => holding.push(row.clone()),
-                        found => {
+                    let (subject, entry) = match read.iter().find(|r| same_key(r.key(), key)) {
+                        Some(row) if row.holds() => {
+                            holding.push(row.clone());
+                            continue;
+                        }
+                        Some(row) => {
                             decided.evaluated.fetch_add(1, Ordering::Relaxed);
                             let entry = Entry::Evaluated {
                                 holds: false,
-                                facts: found.map(facts_of).unwrap_or_default(),
-                                error: found.and_then(Row::error).map(str::to_owned),
+                                facts: facts_of(row),
+                                error: row.error().map(str::to_owned),
                             };
-                            let subject = key_text(found.map_or(key.as_slice(), Row::key));
-                            let place = place_of(run, rule, Some(&subject));
-                            log::write(&mut conn, self.now(), place, &entry).await?;
+                            (key_text(row.key()), entry)
                         }
-                    }
+                        None => {
+                            decided.not_readable.fetch_add(1, Ordering::Relaxed);
+                            (key_text(key), Entry::NotReadable)
+                        }
+                    };
+                    let place = place_of(run, rule, Some(&subject));
+                    log::write(&mut conn, self.now(), place, &entry).await?;
                 }
                 (holding, window.clone(), days)
             }
@@ -1031,10 +1047,19 @@ impl Gate {
     }
 }
 
+/// Whether the firing `f` of `magic_automations.fired` counts toward the
+/// cooldown and the most per hour: not when every job it made is dead, for
+/// nobody was told — until a job of it is retried by hand.
+const TOLD: &str = "(SELECT bool_and(j.state = 'dead') FROM magic_automations.jobs j \
+                     WHERE j.rule_id = f.rule_id AND j.version = f.version \
+                       AND j.subject = f.subject AND j.window_key = f.window_key) \
+                    IS NOT TRUE";
+
 /// Why `firing` does not fire, if it does not: it fired in its window
 /// already, another sweep found it entered, a job of an earlier run has not
 /// finished yet (a message in quiet hours, a retry, a wait, an approval, the
-/// worker's queue), or a guard holds it back.
+/// worker's queue), or a guard holds it back — a guard counting the firings
+/// that told somebody ([`TOLD`]).
 async fn gate(
     conn: &mut PgConnection,
     definition: &Definition,
@@ -1050,7 +1075,7 @@ async fn gate(
         Option<String>,
         Option<DateTime<Utc>>,
         i64,
-    ) = sqlx::query_as(
+    ) = sqlx::query_as(&format!(
         "SELECT EXISTS (SELECT 1 FROM magic_automations.fired \
                         WHERE rule_id = $1 AND version = $2 AND subject = $3 \
                           AND window_key = $4), \
@@ -1060,11 +1085,12 @@ async fn gate(
                                    WHERE rule_id = $1 AND subject = $3 \
                                      AND state IN ('pending', 'running', 'waiting') \
                                    LIMIT 1) END, \
-                CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
-                                   WHERE rule_id = $1 AND subject = $3) END, \
-                (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \
-                                       WHERE rule_id = $1 AND at > $7 LIMIT $8) f)",
-    )
+                CASE WHEN $6 THEN (SELECT max(f.at) FROM magic_automations.fired f \
+                                   WHERE f.rule_id = $1 AND f.subject = $3 AND {TOLD}) END, \
+                (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired f \
+                                       WHERE f.rule_id = $1 AND f.at > $7 AND {TOLD} \
+                                       LIMIT $8) n)",
+    ))
     .bind(firing.rule.0)
     .bind(firing.version)
     .bind(firing.subject)
@@ -1158,6 +1184,7 @@ fn place_of<'a>(run: RunId, rule: &Rule, subject: Option<&'a str>) -> Place<'a> 
 #[derive(Default)]
 struct Decided {
     evaluated: AtomicU64,
+    not_readable: AtomicU64,
     fired: AtomicU64,
     failure: Mutex<Option<Failure>>,
 }

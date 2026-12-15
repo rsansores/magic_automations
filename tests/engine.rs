@@ -506,10 +506,28 @@ fn outcome(log: &[engine::LogEntry]) -> (u64, u64, RunOutcome) {
                 evaluated,
                 fired,
                 outcome,
+                ..
             } => Some((*evaluated, *fired, outcome.clone())),
             _ => None,
         })
         .expect("a finished run")
+}
+
+/// The keys a run logged it could not read, and how many its end counts.
+fn not_readable(log: &[engine::LogEntry]) -> (Vec<Vec<Value>>, u64) {
+    let keys = log
+        .iter()
+        .filter(|e| e.entry == Entry::NotReadable)
+        .filter_map(|e| e.key.clone())
+        .collect();
+    let counted = log
+        .iter()
+        .find_map(|e| match &e.entry {
+            Entry::Finished { not_readable, .. } => Some(*not_readable),
+            _ => None,
+        })
+        .expect("a finished run");
+    (keys, counted)
 }
 
 fn fired(log: &[engine::LogEntry]) -> usize {
@@ -1350,11 +1368,13 @@ async fn a_rule_reads_only_as_a_role_row_level_security_holds(pool: PgPool) {
         .run(rule.id, keys.clone(), "r-1", None)
         .await
         .unwrap();
+    let log = shop.engine.log(run).await.unwrap();
     assert_eq!(
-        outcome(&shop.engine.log(run).await.unwrap()),
-        (2, 1, RunOutcome::Completed),
+        outcome(&log),
+        (1, 1, RunOutcome::Completed),
         "Cid, in the South, is not read"
     );
+    assert_eq!(not_readable(&log), (vec![vec![Value::Int(3)]], 1));
 
     role(&pool, "automations_superuser", "SUPERUSER").await;
     role(&pool, "automations_bypass", "BYPASSRLS").await;
@@ -1402,6 +1422,146 @@ async fn a_rule_reads_only_as_a_role_row_level_security_holds(pool: PgPool) {
         let err = past.backtest(sweep.id, from, to).await.unwrap_err();
         assert!(refused(&err), "{name}: {err}");
     }
+}
+
+/// A key an event names that has no row is not read, as one the reader may
+/// not see: neither is evaluated. A row read whose condition — computed in
+/// the database when it is filtered by — is false is evaluated, with its
+/// facts.
+#[sqlx::test]
+async fn an_event_says_which_rows_it_could_not_read_apart_from_those_that_do_not_hold(
+    pool: PgPool,
+) {
+    let shop = shop(pool).await;
+    active(&shop, "Paid", paid()).await;
+    shop.owes("Bob", 2).await;
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": [1, 2, 99]}));
+    let run = shop.engine.handle(&event).await.unwrap()[0];
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (2, 1, RunOutcome::Completed));
+    assert_eq!(not_readable(&log), (vec![vec![Value::Int(99)]], 1));
+    let bob = log
+        .iter()
+        .find_map(|e| match &e.entry {
+            Entry::Evaluated {
+                holds: false,
+                facts,
+                error,
+            } => Some((e.key.clone(), facts.clone(), error.clone())),
+            _ => None,
+        })
+        .expect("Bob evaluated");
+    assert_eq!(bob.0, Some(vec![Value::Int(2)]));
+    assert_eq!(bob.1.get("overdue_days"), Some(&json!(2)));
+    assert_eq!(bob.1.get("name"), Some(&json!("Bob")));
+    assert_eq!(bob.2, None);
+}
+
+/// An event's rows are read with their whole condition evaluated in memory,
+/// and it decides as the database would have: a calculated fact, arithmetic
+/// and a nullable field together; a null compared does not hold, with no
+/// error, as a sweep would leave the row out.
+#[sqlx::test]
+async fn an_event_decides_a_condition_the_database_would_have_computed_as_it_would(pool: PgPool) {
+    let shop = shop(pool).await;
+    // Ann and Cid: two open orders in the last 30 days, owing; Ann born in
+    // 1990, Cid's birthday unknown. Bob: one open order.
+    sqlx::raw_sql(
+        "INSERT INTO orders (id, customer_id, status, total, placed_at) VALUES
+             (gen_random_uuid(), 1, 'open', 10, '2026-11-20 08:00Z'),
+             (gen_random_uuid(), 1, 'open', 10, '2026-11-25 08:00Z'),
+             (gen_random_uuid(), 2, 'open', 10, '2026-11-25 08:00Z'),
+             (gen_random_uuid(), 3, 'open', 10, '2026-11-20 08:00Z'),
+             (gen_random_uuid(), 3, 'open', 10, '2026-11-25 08:00Z');
+         UPDATE customers SET overdue_days = 3;
+         UPDATE customers SET birthday = '1990-05-01' WHERE name IN ('Ann', 'Bob');",
+    )
+    .execute(&shop.pool)
+    .await
+    .unwrap();
+    let definition = on(
+        open_orders(),
+        Trigger::Event {
+            types: vec!["customer.paid.v1".into()],
+            key: EventKey::Body("/id".into()),
+        },
+    )
+    .condition(
+        "open_30d >= 2 && overdue_days * 2 > 5 \
+         && birthday < timestamp('2000-01-01T00:00:00Z')",
+    );
+    active(&shop, "Open orders", definition).await;
+
+    let event = Event::new("acme", "a", "customer.paid.v1", json!({"id": [1, 2, 3]}));
+    let run = shop.engine.handle(&event).await.unwrap()[0];
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log), (3, 1, RunOutcome::Completed));
+    assert_eq!(not_readable(&log), (vec![], 0));
+    let not_held: Vec<_> = log
+        .iter()
+        .filter_map(|e| match &e.entry {
+            Entry::Evaluated {
+                holds: false,
+                facts,
+                error,
+            } => Some((e.key.clone(), facts["open_30d"].clone(), error.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        not_held,
+        [
+            (Some(vec![Value::Int(2)]), json!(1), None),
+            (Some(vec![Value::Int(3)]), json!(2), None),
+        ]
+    );
+    shop.work().await;
+    assert_eq!(shop.notices.titles(), ["Ann has 2 open orders"]);
+}
+
+/// A follow-up whose row its reader can no longer see says so, rather than
+/// that its condition no longer holds; nothing more runs.
+#[sqlx::test]
+async fn a_follow_up_that_cannot_read_its_row_again_says_so(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue().action(Action::FollowUp {
+            after: Interval::days(3),
+            recheck: None,
+            then: vec![notify("{{name}} still owes")],
+        }),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    shop.engine.sweep(rule.id).await.unwrap();
+    shop.work().await;
+    sqlx::raw_sql(
+        "ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY south ON customers FOR SELECT TO automations_reader
+             USING (district_id = 2);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    shop.clock.advance(Duration::from_secs(3 * 24 * 60 * 60));
+    shop.work().await;
+    assert_eq!(shop.notices.titles(), ["Ann is overdue"]);
+    let outcomes: Vec<Outcome> = shop
+        .engine
+        .rule_log(rule.id, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.entry {
+            Entry::Action {
+                action, outcome, ..
+            } if action == "follow_up" => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes, [Outcome::NotReadable]);
 }
 
 /// The dead job of an overdue follow-up of Ann's, its recheck read as
@@ -1507,6 +1667,86 @@ async fn a_row_does_not_fire_within_the_cooldown(pool: PgPool) {
     let again = shop.engine.handle(&fire("c")).await.unwrap()[0];
     assert_eq!(fired(&shop.engine.log(again).await.unwrap()), 1);
     assert_eq!(shop.engine.rule(rule.id).await.unwrap().version, 1);
+}
+
+/// A customer who paid, thanked by WhatsApp alone.
+fn thanked() -> Definition {
+    let mut definition = paid();
+    definition.actions = vec![whatsapp("Thank you, {{name}}")];
+    definition
+}
+
+/// A firing whose every action died told nobody: it holds the row in no
+/// cooldown and counts toward no most per hour — though the event that
+/// made it, handed again, still fires once.
+#[sqlx::test]
+async fn a_firing_whose_every_action_died_holds_no_guard_back(pool: PgPool) {
+    let shop = shop(pool).await;
+    let guards = Guards::default()
+        .cooldown(Interval::days(7))
+        .max_per_hour(1);
+    let rule = active(&shop, "Paid", thanked().guards(guards)).await;
+    let fire = |id: &str, row: i64| Event::new("acme", id, "customer.paid.v1", json!({"id": row}));
+    shop.outbox.fail(
+        "whatsapp",
+        Some(SendError::Refused("not a WhatsApp number".into())),
+    );
+    shop.engine.handle(&fire("a", 2)).await.unwrap();
+    shop.work().await;
+    let dead = shop.engine.jobs(rule.id, Some(JobState::Dead), 10);
+    assert_eq!(dead.await.unwrap().len(), 1);
+
+    let again = shop.engine.handle(&fire("a", 2)).await.unwrap()[0];
+    let log = shop.engine.log(again).await.unwrap();
+    assert_eq!(fired(&log), 0, "the same event fires once");
+    assert!(log
+        .iter()
+        .any(|e| matches!(e.entry, Entry::Repeated { .. })));
+
+    shop.outbox.fail("whatsapp", None);
+    let next = shop.engine.handle(&fire("b", 2)).await.unwrap()[0];
+    assert_eq!(fired(&shop.engine.log(next).await.unwrap()), 1);
+    shop.work().await;
+    assert_eq!(shop.outbox.sent("whatsapp").len(), 1);
+
+    // The firing that told Bob counts.
+    let third = shop.engine.handle(&fire("c", 3)).await.unwrap()[0];
+    assert!(shop.engine.log(third).await.unwrap().iter().any(|e| e.entry
+        == Entry::Held {
+            guard: Guard::MaxPerHour { most: 1 }
+        }));
+}
+
+/// A dead job retried by hand makes its firing count again.
+#[sqlx::test]
+async fn a_dead_job_retried_makes_its_firing_hold_the_cooldown_again(pool: PgPool) {
+    let shop = shop(pool).await;
+    let guards = Guards::default().cooldown(Interval::days(7));
+    let rule = active(&shop, "Paid", thanked().guards(guards)).await;
+    let fire = |id: &str| Event::new("acme", id, "customer.paid.v1", json!({"id": 2}));
+    shop.outbox.fail(
+        "whatsapp",
+        Some(SendError::Refused("not a WhatsApp number".into())),
+    );
+    shop.engine.handle(&fire("a")).await.unwrap();
+    shop.work().await;
+    let dead = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap();
+    shop.outbox.fail("whatsapp", None);
+    shop.engine.retry(dead[0].id).await.unwrap();
+    shop.work().await;
+    assert_eq!(shop.outbox.sent("whatsapp").len(), 1);
+
+    shop.clock.advance(Duration::from_secs(24 * 60 * 60));
+    let held = shop.engine.handle(&fire("b")).await.unwrap()[0];
+    let until: SystemTime = (noon() + Days::days(7)).into();
+    assert!(shop.engine.log(held).await.unwrap().iter().any(|e| e.entry
+        == Entry::Held {
+            guard: Guard::Cooldown { until }
+        }));
 }
 
 #[sqlx::test]

@@ -122,6 +122,7 @@ export default [
     "entry": {
       "kind": "finished",
       "evaluated": 3,
+      "not_readable": 0,
       "fired": 1,
       "outcome": {
         "outcome": "completed"

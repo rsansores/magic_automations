@@ -363,6 +363,20 @@ impl<'f> Query<'f> {
         Writer::new(self, at).statement(scope)
     }
 
+    /// The query, its whole condition evaluated in memory: it reads every
+    /// row of its scope the role sees, and [`Row::holds`] says which the
+    /// condition holds of — so that a key it returns no row of is one the
+    /// role cannot read, or that is gone. A condition the database would
+    /// have computed decides as it would there: one it cannot evaluate (a
+    /// null compared) does not hold, with no error.
+    pub(crate) fn unfiltered(mut self) -> Self {
+        for conjunct in &mut self.conjuncts {
+            conjunct.error_does_not_hold = conjunct.node.sql;
+            conjunct.node.sql = false;
+        }
+        self
+    }
+
     /// The query, reading the rows of the subjects of `tables` from the SQL
     /// relation each maps to, which has its table's columns, rather than
     /// from the table.
@@ -489,9 +503,14 @@ impl<'f> Query<'f> {
             scope.add_variable_from_value(name, value);
         }
         let verdict = verdict_of(self.conjuncts.iter().filter(|c| !c.node.sql).map(|c| {
-            match reads(&c.node).iter().find_map(|&i| errors[i].clone()) {
+            let result = match reads(&c.node).iter().find_map(|&i| errors[i].clone()) {
                 Some(error) => Err(error),
                 None => expr::evaluate(&c.expr, &scope).map_err(|e| e.to_string()),
+            };
+            match result {
+                Ok(cel::Value::Bool(_)) => result,
+                _ if c.error_does_not_hold => Ok(cel::Value::Bool(false)),
+                result => result,
             }
         }));
 

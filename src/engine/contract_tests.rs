@@ -307,6 +307,7 @@ fn log() -> Vec<LogEntry> {
             None,
             Entry::Finished {
                 evaluated: 3,
+                not_readable: 0,
                 fired: 1,
                 outcome: RunOutcome::Completed,
             },
@@ -446,6 +447,7 @@ fn ai_log() -> Vec<LogEntry> {
             ]),
             error: None,
         },
+        Entry::NotReadable,
         Entry::Asked {
             holds: true,
             answer: true,
@@ -539,8 +541,15 @@ fn ai_log() -> Vec<LogEntry> {
             action: "follow_up".into(),
             outcome: Outcome::NoLongerHolds,
         },
+        Entry::Action {
+            job: JobId(21),
+            step: "actions[2]".into(),
+            action: "follow_up".into(),
+            outcome: Outcome::NotReadable,
+        },
         Entry::Finished {
             evaluated: 1,
+            not_readable: 1,
             fired: 1,
             outcome: RunOutcome::Failed {
                 reason: "the database went away".into(),

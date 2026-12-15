@@ -47,6 +47,19 @@ export default [
       "0b0f5a52-3c5e-4f6e-9d43-0d1b2c3d4e5f"
     ],
     "entry": {
+      "kind": "not_readable"
+    }
+  },
+  {
+    "id": 103,
+    "at": "2026-12-01T10:43:00Z",
+    "run": 42,
+    "rule": 2,
+    "version": 1,
+    "key": [
+      "0b0f5a52-3c5e-4f6e-9d43-0d1b2c3d4e5f"
+    ],
+    "entry": {
       "kind": "asked",
       "holds": true,
       "answer": true,
@@ -63,8 +76,8 @@ export default [
     }
   },
   {
-    "id": 103,
-    "at": "2026-12-01T10:43:00Z",
+    "id": 104,
+    "at": "2026-12-01T10:44:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -77,8 +90,8 @@ export default [
     }
   },
   {
-    "id": 104,
-    "at": "2026-12-01T10:44:00Z",
+    "id": 105,
+    "at": "2026-12-01T10:45:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -91,8 +104,8 @@ export default [
     }
   },
   {
-    "id": 105,
-    "at": "2026-12-01T10:45:00Z",
+    "id": 106,
+    "at": "2026-12-01T10:46:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -108,8 +121,8 @@ export default [
     }
   },
   {
-    "id": 106,
-    "at": "2026-12-01T10:46:00Z",
+    "id": 107,
+    "at": "2026-12-01T10:47:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -121,8 +134,8 @@ export default [
     }
   },
   {
-    "id": 107,
-    "at": "2026-12-01T10:47:00Z",
+    "id": 108,
+    "at": "2026-12-01T10:48:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -135,8 +148,8 @@ export default [
     }
   },
   {
-    "id": 108,
-    "at": "2026-12-01T10:48:00Z",
+    "id": 109,
+    "at": "2026-12-01T10:49:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -155,8 +168,8 @@ export default [
     }
   },
   {
-    "id": 109,
-    "at": "2026-12-01T10:49:00Z",
+    "id": 110,
+    "at": "2026-12-01T10:50:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -175,8 +188,8 @@ export default [
     }
   },
   {
-    "id": 110,
-    "at": "2026-12-01T10:50:00Z",
+    "id": 111,
+    "at": "2026-12-01T10:51:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -200,8 +213,8 @@ export default [
     }
   },
   {
-    "id": 111,
-    "at": "2026-12-01T10:51:00Z",
+    "id": 112,
+    "at": "2026-12-01T10:52:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -220,8 +233,8 @@ export default [
     }
   },
   {
-    "id": 112,
-    "at": "2026-12-01T10:52:00Z",
+    "id": 113,
+    "at": "2026-12-01T10:53:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -240,8 +253,8 @@ export default [
     }
   },
   {
-    "id": 113,
-    "at": "2026-12-01T10:53:00Z",
+    "id": 114,
+    "at": "2026-12-01T10:54:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -260,8 +273,8 @@ export default [
     }
   },
   {
-    "id": 114,
-    "at": "2026-12-01T10:54:00Z",
+    "id": 115,
+    "at": "2026-12-01T10:55:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -281,8 +294,8 @@ export default [
     }
   },
   {
-    "id": 115,
-    "at": "2026-12-01T10:55:00Z",
+    "id": 116,
+    "at": "2026-12-01T10:56:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -301,8 +314,8 @@ export default [
     }
   },
   {
-    "id": 116,
-    "at": "2026-12-01T10:56:00Z",
+    "id": 117,
+    "at": "2026-12-01T10:57:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -320,8 +333,8 @@ export default [
     }
   },
   {
-    "id": 117,
-    "at": "2026-12-01T10:57:00Z",
+    "id": 118,
+    "at": "2026-12-01T10:58:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -339,8 +352,27 @@ export default [
     }
   },
   {
-    "id": 118,
-    "at": "2026-12-01T10:58:00Z",
+    "id": 119,
+    "at": "2026-12-01T10:59:00Z",
+    "run": 42,
+    "rule": 2,
+    "version": 1,
+    "key": [
+      "0b0f5a52-3c5e-4f6e-9d43-0d1b2c3d4e5f"
+    ],
+    "entry": {
+      "kind": "action",
+      "job": 21,
+      "step": "actions[2]",
+      "action": "follow_up",
+      "outcome": {
+        "outcome": "not_readable"
+      }
+    }
+  },
+  {
+    "id": 120,
+    "at": "2026-12-01T11:00:00Z",
     "run": 42,
     "rule": 2,
     "version": 1,
@@ -348,6 +380,7 @@ export default [
     "entry": {
       "kind": "finished",
       "evaluated": 1,
+      "not_readable": 1,
       "fired": 1,
       "outcome": {
         "outcome": "failed",

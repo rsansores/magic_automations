@@ -845,7 +845,7 @@ facts: Record<string, unknown>,
  * Why it could not be evaluated, when it could not: it did not
  * hold.
  */
-error?: string | null, } | { "kind": "asked", 
+error?: string | null, } | { "kind": "not_readable" } | { "kind": "asked", 
 /**
  * Whether it held: a yes of at least the threshold.
  */
@@ -948,6 +948,11 @@ reason?: string | null, } | { "kind": "finished",
  */
 evaluated: number, 
 /**
+ * How many rows it names it could not read
+ * ([`Entry::NotReadable`]); 0 in a run logged before 0.22.
+ */
+not_readable: number, 
+/**
  * How many fired.
  */
 fired: number, 
@@ -1043,7 +1048,7 @@ by: string, } | { "outcome": "rejected",
 /**
  * By whom.
  */
-by: string, } | { "outcome": "expired" } | { "outcome": "still_holds" } | { "outcome": "no_longer_holds" };
+by: string, } | { "outcome": "expired" } | { "outcome": "still_holds" } | { "outcome": "no_longer_holds" } | { "outcome": "not_readable" };
 
 /**
  * How far the message a job sent has got, as its provider tells it
