@@ -530,7 +530,7 @@ fn every_part() -> Value {
                 "then": [
                     {"do": "document", "kind": "statement", "then": [
                         {"do": "ask", "question": "q", "facts": ["name"], "then": [
-                            {"do": "notify", "audience": "sales", "content": {"text": {"subject": "t", "text": "{{ai.answer}}"}}}
+                            {"do": "notify", "audience": "sales", "content": {"text": {"subject": "t", "text": "{{ai.answer}}", "html": "<p>{{ai.answer}}</p>"}}}
                         ]}
                     ]}
                 ]},
@@ -543,6 +543,9 @@ fn every_part() -> Value {
                 {"block": "paragraph", "text": "Line one\nline two"},
                 {"block": "table", "rows": [{"label": "Ratio", "value": "{{ratio}}"}]},
                 {"block": "button", "label": "Open", "url": "https://example.com/{{id}}"}
+            ]}}},
+            {"do": "send", "channel": "email", "to": "a@b.c", "content": {"blocks": {"subject": "s", "body": [
+                {"block": "paragraph", "text": "{{name}}"}
             ]}}}
         ],
         "time_zone": "America/Mexico_City"
@@ -789,9 +792,16 @@ fn what_the_engine_refuses_the_schemas_refuse() {
         ("/actions", json!(null)),
         ("/actions/4/content/blocks/body/0/block", json!("image")),
         ("/actions/4/content/blocks/body/3/colour", json!("red")),
+        (
+            "/actions/4/content",
+            json!({"template": {"name": "x", "variables": []}}),
+        ),
+        ("/actions/4/content/blocks/subject", json!(null)),
     ];
     // Checked: read, and refused once checked.
     let types: Vec<String> = (0..=MOST_LISTED).map(|i| format!("t.{i}")).collect();
+    let headings = vec![json!({"block": "heading", "text": "h"}); MOST_LISTED + 1];
+    let rows = vec![json!({"label": "l", "value": "v"}); MOST_LISTED + 1];
     let checked: Vec<(&str, Value)> = vec![
         ("/condition", json!(long)),
         ("/actions/3/input/any/5/deep", json!(long)),
@@ -808,6 +818,9 @@ fn what_the_engine_refuses_the_schemas_refuse() {
         ("/actions/4/content/blocks/body", json!([])),
         ("/actions/4/content/blocks/body/2/rows", json!([])),
         ("/actions/4/content/blocks/body/0/text", json!("")),
+        ("/actions/4/content/blocks/body", json!(headings)),
+        ("/actions/4/content/blocks/body/2/rows", json!(rows)),
+        ("/actions/4/content/blocks/subject", json!("")),
         ("/facts/0/name", json!("1st")),
     ];
     for (reads, cases) in [(false, read), (true, checked)] {

@@ -376,10 +376,10 @@ export type Action = { "do": "notify",
  */
 audience: string, 
 /**
- * What it says, as a message says it: its subject is the notice's
- * title. Written text or blocks; never a provider's template.
+ * What it says, as a message written in the rule says it, with a
+ * title.
  */
-content: Content, } | { "do": "send", 
+content: NoticeContent, } | { "do": "send", 
 /**
  * Email, WhatsApp or chat.
  */
@@ -493,6 +493,32 @@ html?: string | null, } } | { "blocks": {
  * The subject, for an email.
  */
 subject?: string | null, 
+/**
+ * Its blocks, in order.
+ */
+body: Array<Block>, } };
+
+/**
+ * What a notice says: a message written in the rule, text or blocks, and
+ * its subject, which is the notice's title. Never a provider's template.
+ */
+export type NoticeContent = { "text": { 
+/**
+ * The notice's title.
+ */
+subject: string, 
+/**
+ * The text.
+ */
+text: string, 
+/**
+ * An HTML version of it, filled as [`Content::Text`]'s.
+ */
+html?: string | null, } } | { "blocks": { 
+/**
+ * The notice's title.
+ */
+subject: string, 
 /**
  * Its blocks, in order.
  */
@@ -696,7 +722,7 @@ export type Invalid = { part: string, code: InvalidCode, reason: string, unliste
  * whatever the reason says: what a front end words in its language
  * (`Invalid::code`).
  */
-export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "two_variants" | "malformed" | "unknown_subject" | "unkeyed_subject" | "no_event" | "event_type" | "composite_key" | "pointer" | "schedule" | "time_zone" | "condition" | "unknown_fact" | "placeholder" | "untold_fact" | "unknown_format" | "format_type" | "empty" | "too_long" | "threshold" | "field_name" | "no_action" | "no_follow_up_action" | "no_approved_action" | "too_deep" | "too_many" | "variable_name" | "interval" | "most" | "quiet_hours" | "operation" | "too_many_facts" | "too_many_terms" | "fact_name" | "fact_name_taken" | "shared_name_taken" | "unknown_shared_fact" | "subject_changed" | "unknown_list" | "not_a_list" | "not_own_list" | "not_a_column" | "key_type" | "count_field" | "missing_field" | "unknown_field" | "field_type" | "window" | "missing_time" | "time_type" | "not_a_number" | "number" | "not_a_sweep" | "not_listed" | "no_blocks" | "link" | "notice";
+export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "two_variants" | "malformed" | "unknown_subject" | "unkeyed_subject" | "no_event" | "event_type" | "composite_key" | "pointer" | "schedule" | "time_zone" | "condition" | "unknown_fact" | "placeholder" | "untold_fact" | "unknown_format" | "format_type" | "empty" | "too_long" | "threshold" | "field_name" | "no_action" | "no_follow_up_action" | "no_approved_action" | "too_deep" | "too_many" | "variable_name" | "interval" | "most" | "quiet_hours" | "operation" | "too_many_facts" | "too_many_terms" | "fact_name" | "fact_name_taken" | "shared_name_taken" | "unknown_shared_fact" | "subject_changed" | "unknown_list" | "not_a_list" | "not_own_list" | "not_a_column" | "key_type" | "count_field" | "missing_field" | "unknown_field" | "field_type" | "window" | "missing_time" | "time_type" | "not_a_number" | "number" | "not_a_sweep" | "not_listed" | "no_blocks" | "link";
 
 /**
  * How a `{{path | format}}` of a text writes its fact: what the

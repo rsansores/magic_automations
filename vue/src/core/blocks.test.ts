@@ -82,6 +82,9 @@ describe('blocks', () => {
     expect(asBlocks({ text: { subject: 'S', text: 'a\n\nb' } })).toEqual({
       blocks: { subject: 'S', body: blocksOf('a\n\nb') },
     })
+    expect(asBlocks({ text: { subject: 'S', text: 'a', html: '<p>a</p>' } })).toEqual({
+      blocks: { subject: 'S', body: blocksOf('a') },
+    })
     expect(asBlocks({ template: { name: 't', variables: [] } })).toEqual({
       blocks: { body: [{ block: 'paragraph', text: '' }] },
     })
@@ -119,10 +122,15 @@ describe('blocks', () => {
       actions: [{ do: 'notify', audience: 'sales', content }],
     })
     expect(parts(notice({ blocks: { subject: 'S', body: [heading] } }))).toEqual([])
-    expect(parts(notice({ blocks: { body: [heading] } }))).toEqual([['actions[0].content', 'notice']])
-    expect(parts(notice({ template: { name: 't', variables: [] } }))).toEqual([
-      ['actions[0].content', 'notice'],
+    expect(parts(notice({ blocks: { subject: ' ', body: [heading] } }))).toEqual([
+      ['actions[0].content.subject', 'empty'],
     ])
+    expect(parts(send(Array.from({ length: 65 }, () => heading)))).toEqual([
+      ['actions[0].content.body', 'too_many'],
+    ])
+    expect(
+      parts(send([{ block: 'table', rows: Array.from({ length: 65 }, () => ({ label: 'l', value: 'v' })) }])),
+    ).toEqual([['actions[0].content.body[0].rows', 'too_many']])
   })
 
   it('the crate’s fixture written as blocks checks', () => {

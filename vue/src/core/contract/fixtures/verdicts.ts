@@ -2293,7 +2293,610 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].content.template.variables"
+    "refused": "actions[0].content.variables"
+  },
+  {
+    "case": "too many blocks",
+    "code": "too_many",
+    "definition": {
+      "actions": [
+        {
+          "channel": "email",
+          "content": {
+            "blocks": {
+              "body": [
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                },
+                {
+                  "block": "heading",
+                  "text": "h"
+                }
+              ],
+              "subject": "s"
+            }
+          },
+          "do": "send",
+          "to": "x@y.z"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].content.body"
+  },
+  {
+    "case": "too many rows",
+    "code": "too_many",
+    "definition": {
+      "actions": [
+        {
+          "audience": "a",
+          "content": {
+            "blocks": {
+              "body": [
+                {
+                  "block": "table",
+                  "rows": [
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    },
+                    {
+                      "label": "l",
+                      "value": "v"
+                    }
+                  ]
+                }
+              ],
+              "subject": "s"
+            }
+          },
+          "do": "notify"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].content.body[0].rows"
+  },
+  {
+    "case": "a notice with no title",
+    "code": "empty",
+    "definition": {
+      "actions": [
+        {
+          "audience": "a",
+          "content": {
+            "text": {
+              "subject": " ",
+              "text": "t"
+            }
+          },
+          "do": "notify"
+        }
+      ],
+      "guards": {},
+      "subject": "customers",
+      "time_zone": "UTC",
+      "trigger": {
+        "on": "manual"
+      }
+    },
+    "refused": "actions[0].content.subject"
   },
   {
     "case": "too long a formula",

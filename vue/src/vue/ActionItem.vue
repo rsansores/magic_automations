@@ -6,6 +6,7 @@
 // change is the editor's; this only binds it.
 import { computed, useId } from 'vue'
 import type { InputField } from '../core/catalogue.js'
+import { blocksText } from '../core/blocks.js'
 import type { Action } from '../core/contract/types.js'
 import { holdsThen, partOf, type ActionPath } from '../core/rule.js'
 import ActionList from './ActionList.vue'
@@ -81,6 +82,19 @@ function updateTextContent(change: { subject?: string | null; text?: string; htm
 const notice = computed(() =>
   action.value.do === 'notify' && 'text' in action.value.content ? action.value.content.text : null,
 )
+const noticeTitle = computed(() => {
+  if (action.value.do !== 'notify') return ''
+  const content = action.value.content
+  return ('text' in content ? content.text : content.blocks).subject
+})
+/** What a message or a notice written as blocks says, as any channel but
+ * email gets it: shown, not edited, here. */
+const blocksSaid = computed(() => {
+  const now = action.value
+  return (now.do === 'send' || now.do === 'notify') && 'blocks' in now.content
+    ? blocksText(now.content.blocks.body)
+    : null
+})
 
 /** A notice's title or text changed; one written as blocks keeps them, its
  * title its subject. */
@@ -93,8 +107,7 @@ function updateNotice(change: { subject?: string; text?: string }) {
     })
     return
   }
-  const now = 'text' in content ? content.text : { text: '' }
-  e.setContent(props.path, { text: { ...now, ...change } })
+  e.setContent(props.path, { text: { ...content.text, ...change } })
 }
 
 /** The fields this action draws, by its kind: what is wrong with each is
@@ -182,11 +195,31 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
         <span v-if="problem('audience')" class="ma-problem" role="alert">{{ problem('audience') }}</span>
       </label>
       <template v-if="action.do === 'notify'">
+        <fieldset class="ma-choices">
+          <label>
+            <input
+              type="radio"
+              :name="`${group}-content`"
+              :checked="notice !== null"
+              @change="e.setContentKind(path, 'text')"
+            />
+            {{ t('action.content.text') }}
+          </label>
+          <label>
+            <input
+              type="radio"
+              :name="`${group}-content`"
+              :checked="blocksSaid !== null"
+              @change="e.setContentKind(path, 'blocks')"
+            />
+            {{ t('action.content.blocks') }}
+          </label>
+        </fieldset>
         <TextField
-          :model-value="notice?.subject ?? ''"
+          :model-value="noticeTitle"
           :label="t('action.title')"
           :placeholders="placeholders"
-          :problem="problem('content.subject') ?? problem('content')"
+          :problem="problem('content.subject')"
           :t="t"
           :fact-name="factName"
           @update:model-value="updateNotice({ subject: $event })"
@@ -202,6 +235,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           :fact-name="factName"
           @update:model-value="updateNotice({ text: $event })"
         />
+        <pre v-else-if="blocksSaid !== null" class="ma-blocks">{{ blocksSaid }}</pre>
       </template>
       <template v-else>
         <TextField
@@ -274,7 +308,17 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           />
           {{ t('action.content.template') }}
         </label>
+        <label>
+          <input
+            type="radio"
+            :name="`${group}-content`"
+            :checked="blocksSaid !== null"
+            @change="e.setContentKind(path, 'blocks')"
+          />
+          {{ t('action.content.blocks') }}
+        </label>
       </fieldset>
+      <pre v-if="blocksSaid !== null" class="ma-blocks">{{ blocksSaid }}</pre>
       <template v-if="text">
         <TextField
           v-if="send.channel === 'email'"

@@ -742,9 +742,8 @@ impl Engine {
                     .notifier
                     .as_ref()
                     .ok_or_else(|| missing("notifier"))?;
-                let written = template::write(content, &variables)
-                    .map_err(Failure::permanent)?
-                    .ok_or_else(|| Failure::permanent("a notice is written, not a template"))?;
+                let written =
+                    template::write_notice(content, &variables).map_err(Failure::permanent)?;
                 let notice = Notice {
                     origin,
                     audience: fill(audience)?,
@@ -761,6 +760,17 @@ impl Engine {
                 to,
                 content,
             } => {
+                let written = |written: Result<template::Written, String>| {
+                    let written = written.map_err(Failure::permanent)?;
+                    let mut body = Body::text(written.text);
+                    if let Some(subject) = written.subject {
+                        body = body.subject(subject);
+                    }
+                    if let Some(html) = written.html {
+                        body = body.html(html);
+                    }
+                    Ok::<_, Failure>(Message::new(fill(to)?, body))
+                };
                 let message = match content {
                     Content::Template {
                         name,
@@ -778,18 +788,18 @@ impl Engine {
                         }
                         message
                     }
-                    written => {
-                        let written = template::write(written, &variables)
-                            .map_err(Failure::permanent)?
-                            .expect("only a template is not written");
-                        let mut body = Body::text(written.text);
-                        if let Some(subject) = written.subject {
-                            body = body.subject(subject);
-                        }
-                        if let Some(html) = written.html {
-                            body = body.html(html);
-                        }
-                        Message::new(fill(to)?, body)
+                    Content::Text {
+                        subject,
+                        text,
+                        html,
+                    } => written(template::write_text(
+                        subject.as_deref(),
+                        text,
+                        html.as_deref(),
+                        &variables,
+                    ))?,
+                    Content::Blocks { subject, body } => {
+                        written(template::write_blocks(subject.as_deref(), body, &variables))?
                     }
                 };
                 let message = message.reference(job.id.reference());

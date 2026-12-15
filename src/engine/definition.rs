@@ -783,9 +783,9 @@ pub enum Action {
     Notify {
         /// Who: a name the notifier knows (a role, a group, a user).
         audience: String,
-        /// What it says, as a message says it: its subject is the notice's
-        /// title. Written text or blocks; never a provider's template.
-        content: Content,
+        /// What it says, as a message written in the rule says it, with a
+        /// title.
+        content: NoticeContent,
     },
     /// A message through [`magic_channels`], with the owner's channel.
     Send {
@@ -862,8 +862,8 @@ impl Action {
     ) -> Self {
         Action::Notify {
             audience: audience.into(),
-            content: Content::Text {
-                subject: Some(title.into()),
+            content: NoticeContent::Text {
+                subject: title.into(),
                 text: text.into(),
                 html: None,
             },
@@ -963,6 +963,54 @@ pub enum Content {
     },
 }
 
+/// What a notice says: a message written in the rule, text or blocks, and
+/// its subject, which is the notice's title. Never a provider's template.
+// Read through `shapes::NoticeContentShape`, which holds how its JSON reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NoticeContent {
+    /// Text, as [`Content::Text`] with its subject.
+    Text {
+        /// The notice's title.
+        subject: String,
+        /// The text.
+        text: String,
+        /// An HTML version of it, filled as [`Content::Text`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<String>,
+    },
+    /// Blocks, as [`Content::Blocks`] with its subject.
+    Blocks {
+        /// The notice's title.
+        subject: String,
+        /// Its blocks, in order.
+        body: Vec<Block>,
+    },
+}
+
+impl NoticeContent {
+    /// The same, as a message's content.
+    pub fn content(&self) -> Content {
+        match self.clone() {
+            NoticeContent::Text {
+                subject,
+                text,
+                html,
+            } => Content::Text {
+                subject: Some(subject),
+                text,
+                html,
+            },
+            NoticeContent::Blocks { subject, body } => Content::Blocks {
+                subject: Some(subject),
+                body,
+            },
+        }
+    }
+}
+
 /// A part of a message written as [`Content::Blocks`]: every text of it
 /// may hold `{{…}}`, filled as any other.
 // Read through `shapes::BlockShape`, which holds how its JSON reads.
@@ -1042,7 +1090,8 @@ impl Variable {
 /// is refused at its path.
 mod shapes {
     use super::{
-        Action, Block, Channel, Content, EventKey, Interval, Row, Schedule, Trigger, Variable,
+        Action, Block, Channel, Content, EventKey, Interval, NoticeContent, Row, Schedule, Trigger,
+        Variable,
     };
     use crate::strict::{externally_tagged, internally_tagged};
     use serde::{Deserialize, Deserializer};
@@ -1073,7 +1122,7 @@ mod shapes {
     enum ActionShape {
         Notify {
             audience: String,
-            content: Content,
+            content: NoticeContent,
         },
         Send {
             channel: Channel,
@@ -1131,6 +1180,25 @@ mod shapes {
         Blocks {
             #[serde(default)]
             subject: Option<String>,
+            body: Vec<Block>,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "NoticeContent",
+        rename_all = "snake_case",
+        deny_unknown_fields
+    )]
+    enum NoticeContentShape {
+        Text {
+            subject: String,
+            text: String,
+            #[serde(default)]
+            html: Option<String>,
+        },
+        Blocks {
+            subject: String,
             body: Vec<Block>,
         },
     }
@@ -1211,6 +1279,16 @@ mod shapes {
                 deserializer,
                 &["template", "text", "blocks"],
                 through!(Content, "ContentShape"),
+            )
+        }
+    }
+
+    impl<'de> Deserialize<'de> for NoticeContent {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            externally_tagged(
+                deserializer,
+                &["text", "blocks"],
+                through!(NoticeContent, "NoticeContentShape"),
             )
         }
     }

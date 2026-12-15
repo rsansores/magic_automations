@@ -5,7 +5,7 @@
 
 use super::hooks::{Failure, Formatter, Formatting};
 use super::log::json;
-use super::{Action, Block, Content, Row};
+use super::{Action, Block, Content, NoticeContent, Row};
 use crate::{Value, ValueType};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -403,7 +403,7 @@ pub(crate) fn texts(action: &Action) -> Vec<(String, String)> {
     match action {
         Action::Notify { audience, content } => {
             let mut out = vec![at("audience", audience)];
-            out.extend(content_texts(content));
+            out.extend(content_texts(&content.content()));
             out
         }
         Action::Send { to, content, .. } => {
@@ -482,37 +482,51 @@ pub(crate) struct Written {
     pub html: Option<String>,
 }
 
-/// `content` written, every name filled from `variables`; `None` for a
-/// provider's template.
-pub(crate) fn write(content: &Content, variables: &Variables) -> Result<Option<Written>, String> {
-    let subject =
-        |subject: &Option<String>| subject.as_deref().map(|s| fill(s, variables)).transpose();
-    Ok(match content {
-        Content::Template { .. } => None,
-        Content::Text {
-            subject: s,
+/// Text written in a rule, every name filled from `variables`.
+pub(crate) fn write_text(
+    subject: Option<&str>,
+    text: &str,
+    html: Option<&str>,
+    variables: &Variables,
+) -> Result<Written, String> {
+    Ok(Written {
+        subject: subject.map(|s| fill(s, variables)).transpose()?,
+        text: fill(text, variables)?,
+        html: html.map(|h| fill_html(h, variables)).transpose()?,
+    })
+}
+
+/// Blocks written in a rule, every name filled from `variables`: their
+/// text, and their HTML that reads on a phone.
+pub(crate) fn write_blocks(
+    subject: Option<&str>,
+    body: &[Block],
+    variables: &Variables,
+) -> Result<Written, String> {
+    let filled = body
+        .iter()
+        .map(|b| filled(b, variables))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Written {
+        subject: subject.map(|s| fill(s, variables)).transpose()?,
+        text: blocks_text(&filled),
+        html: Some(blocks_html(&filled)),
+    })
+}
+
+/// A notice's `content` written, every name filled from `variables`.
+pub(crate) fn write_notice(
+    content: &NoticeContent,
+    variables: &Variables,
+) -> Result<Written, String> {
+    match content {
+        NoticeContent::Text {
+            subject,
             text,
             html,
-        } => Some(Written {
-            subject: subject(s)?,
-            text: fill(text, variables)?,
-            html: html
-                .as_deref()
-                .map(|h| fill_html(h, variables))
-                .transpose()?,
-        }),
-        Content::Blocks { subject: s, body } => {
-            let filled = body
-                .iter()
-                .map(|b| filled(b, variables))
-                .collect::<Result<Vec<_>, _>>()?;
-            Some(Written {
-                subject: subject(s)?,
-                text: blocks_text(&filled),
-                html: Some(blocks_html(&filled)),
-            })
-        }
-    })
+        } => write_text(Some(subject), text, html.as_deref(), variables),
+        NoticeContent::Blocks { subject, body } => write_blocks(Some(subject), body, variables),
+    }
 }
 
 /// `block`, every text of it filled; a button's link refused unless it is
@@ -529,7 +543,7 @@ fn filled(block: &Block, variables: &Variables) -> Result<Block, String> {
                 .collect::<Result<_, String>>()?,
         },
         Block::Button { label, url } => {
-            let url = fill(url)?.trim().to_owned();
+            let url = fill_link(url, variables)?;
             if !is_link(&url) {
                 return Err(format!(
                     "a button's link is `https://`, `http://` or `mailto:`, not `{url}`"
@@ -541,6 +555,39 @@ fn filled(block: &Block, variables: &Variables) -> Result<Block, String> {
             }
         }
     })
+}
+
+/// A button's `url` filled. A name it starts with is the link itself and
+/// fills as the row holds it; every other value is a part of the link and
+/// is percent-encoded, so `?q={{name}}` stays one query whatever the name.
+fn fill_link(url: &str, variables: &Variables) -> Result<String, String> {
+    let url = url.trim();
+    let head = match url.strip_prefix("{{") {
+        Some(rest) => rest.find("}}").map_or(0, |end| end + 4),
+        None => 0,
+    };
+    let encoded: Variables = variables
+        .iter()
+        .map(|(k, v)| (k.clone(), percent_encode(v)))
+        .collect();
+    Ok(format!(
+        "{}{}",
+        fill(&url[..head], variables)?.trim(),
+        fill(&url[head..], &encoded)?
+    ))
+}
+
+/// `value` with every byte but the unreserved ones of RFC 3986 as `%XX`.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Whether `url` is a link a button may go to: `https://`, `http://` or
@@ -721,11 +768,7 @@ mod tests {
 
     #[test]
     fn blocks_are_written_as_html_of_one_column_that_reads_on_a_phone() {
-        let content = Content::Blocks {
-            subject: Some("Order {{id}}".into()),
-            body: order(),
-        };
-        let written = write(&content, &values()).unwrap().unwrap();
+        let written = write_blocks(Some("Order {{id}}"), &order(), &values()).unwrap();
         assert_eq!(written.subject.as_deref(), Some("Order 42"));
         let html = written.html.unwrap();
         let expected = include_str!("snapshots/blocks.html");
@@ -762,11 +805,7 @@ mod tests {
 
     #[test]
     fn what_fills_a_block_is_escaped_and_what_it_says_is_its_text() {
-        let content = Content::Blocks {
-            subject: None,
-            body: order(),
-        };
-        let written = write(&content, &values()).unwrap().unwrap();
+        let written = write_blocks(None, &order(), &values()).unwrap();
         let html = written.html.unwrap();
         assert!(html.contains("Hello Ann &lt;b&gt;&amp;&lt;/b&gt; Bo,<br>your order"));
         assert!(html.contains("&quot;Main&quot; St. 1"));
@@ -780,12 +819,11 @@ mod tests {
 
     #[test]
     fn a_button_goes_only_to_a_web_page_or_an_address() {
-        let button = |url: &str| Content::Blocks {
-            subject: None,
-            body: vec![Block::Button {
+        let button = |url: &str| {
+            vec![Block::Button {
                 label: "Go".into(),
                 url: url.into(),
-            }],
+            }]
         };
         let link = Variables::from([
             ("site".to_owned(), "javascript:alert(1)".to_owned()),
@@ -793,15 +831,27 @@ mod tests {
                 "page".to_owned(),
                 "https://example.com/a?b=1&c=\"2\"".to_owned(),
             ),
+            ("name".to_owned(), "Ann & Bo/#?".to_owned()),
+            ("email".to_owned(), "ann@example.com".to_owned()),
         ]);
-        assert!(write(&button("{{site}}"), &link).is_err());
-        assert!(write(&button("data:text/html,x"), &link).is_err());
-        let html = write(&button("{{page}}"), &link)
+        let html = |url: &str| {
+            write_blocks(None, &button(url), &link).map(|written| written.html.unwrap())
+        };
+        assert!(html("{{site}}").is_err());
+        assert!(html("data:text/html,x").is_err());
+        // A name that starts the link is the link; one inside it, a part.
+        assert!(html("{{page}}")
             .unwrap()
+            .contains(r#"href="https://example.com/a?b=1&amp;c=&quot;2&quot;""#));
+        assert!(html("https://example.com/search?q={{name}}")
             .unwrap()
-            .html
-            .unwrap();
-        assert!(html.contains(r#"href="https://example.com/a?b=1&amp;c=&quot;2&quot;""#));
+            .contains(r#"href="https://example.com/search?q=Ann%20%26%20Bo%2F%23%3F""#));
+        assert!(html(" {{page}}&d={{name}} ").unwrap().contains(
+            r#"href="https://example.com/a?b=1&amp;c=&quot;2&quot;&amp;d=Ann%20%26%20Bo%2F%23%3F""#
+        ));
+        assert!(html("mailto:{{email}}")
+            .unwrap()
+            .contains(r#"href="mailto:ann%40example.com""#));
         for fine in ["https://a.b", "HTTP://a.b", "mailto:a@b.c"] {
             assert!(is_link(fine), "{fine}");
         }
@@ -812,13 +862,12 @@ mod tests {
 
     #[test]
     fn a_notice_and_a_message_say_their_blocks_where_they_are() {
-        let content = Content::Blocks {
-            subject: Some("s".into()),
-            body: order(),
-        };
         let notice = Action::Notify {
             audience: "sales".into(),
-            content: content.clone(),
+            content: NoticeContent::Blocks {
+                subject: "s".into(),
+                body: order(),
+            },
         };
         let parts: Vec<String> = texts(&notice).into_iter().map(|(at, _)| at).collect();
         assert_eq!(

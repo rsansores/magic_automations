@@ -722,40 +722,48 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
             "properties": properties, "required": required,
         })
     };
-    let written = [
-        json!({
-            "type": "object", "additionalProperties": false, "required": ["blocks"],
-            "properties": { "blocks": {
-                "type": "object", "additionalProperties": false, "required": ["body"],
-                "properties": {
-                    "subject": text,
-                    "body": { "type": "array", "items": { "anyOf": [
-                        block("heading", json!({ "text": text }), &["text"]),
-                        block("paragraph", json!({ "text": text }), &["text"]),
-                        block("table", json!({ "rows": { "type": "array", "items": {
-                            "type": "object", "additionalProperties": false,
-                            "required": ["label", "value"],
-                            "properties": { "label": text, "value": text },
-                        } } }), &["rows"]),
-                        block("button", json!({ "label": text, "url": text }), &["label", "url"]),
-                    ] } },
-                },
-            } },
-        }),
-        json!({
-            "type": "object", "additionalProperties": false, "required": ["text"],
-            "properties": { "text": {
+    // A notice's subject is its title, and it has one; a message's is an
+    // email's alone.
+    let written = |subject: &[&'static str]| {
+        let required = |rest: &'static str| -> Vec<&'static str> {
+            subject.iter().copied().chain([rest]).collect()
+        };
+        [
+            json!({
+                "type": "object", "additionalProperties": false, "required": ["blocks"],
+                "properties": { "blocks": {
+                    "type": "object", "additionalProperties": false, "required": required("body"),
+                    "properties": {
+                        "subject": text,
+                        "body": { "type": "array", "items": { "anyOf": [
+                            block("heading", json!({ "text": text }), &["text"]),
+                            block("paragraph", json!({ "text": text }), &["text"]),
+                            block("table", json!({ "rows": { "type": "array", "items": {
+                                "type": "object", "additionalProperties": false,
+                                "required": ["label", "value"],
+                                "properties": { "label": text, "value": text },
+                            } } }), &["rows"]),
+                            block("button", json!({ "label": text, "url": text }), &["label", "url"]),
+                        ] } },
+                    },
+                } },
+            }),
+            json!({
                 "type": "object", "additionalProperties": false, "required": ["text"],
-                "properties": { "subject": text, "text": text },
-            } },
-        }),
-    ];
+                "properties": { "text": {
+                    "type": "object", "additionalProperties": false, "required": required("text"),
+                    "properties": { "subject": text, "text": text },
+                } },
+            }),
+        ]
+    };
+    let [blocks, short] = written(&[]);
     let mut actions = vec![
         object(
             "notify",
             json!({
                 "audience": named(vocabulary.audiences.iter().map(|a| a.name.as_str()).collect()),
-                "content": { "anyOf": written },
+                "content": { "anyOf": written(&["subject"]) },
             }),
             &["audience", "content"],
         ),
@@ -765,8 +773,8 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
                 "channel": { "type": "string", "enum": channels },
                 "to": text,
                 "content": { "anyOf": [
-                    written[0],
-                    written[1],
+                    blocks,
+                    short,
                     {
                         "type": "object", "additionalProperties": false, "required": ["template"],
                         "properties": { "template": {
@@ -1333,20 +1341,26 @@ impl Actions<'_> {
             let then = self.read(&then, &list, depth + 1);
             value["then"] = serde_json::to_value(then).expect("actions serialize");
         }
-        // A blank optional HTML body in a draft states no HTML, rather than
-        // failing the message content as empty.
-        if let Some(text_obj) = value
+        let notice = value.get("do").and_then(Value::as_str) == Some("notify");
+        let written = value
             .get_mut("content")
             .and_then(Value::as_object_mut)
-            .and_then(|c| c.get_mut("text"))
-            .and_then(Value::as_object_mut)
-        {
-            if text_obj
+            .and_then(|c| c.values_mut().next())
+            .and_then(Value::as_object_mut);
+        if let Some(written) = written {
+            // A blank optional HTML body in a draft states no HTML, rather
+            // than failing the message content as empty.
+            if written
                 .get("html")
                 .and_then(Value::as_str)
                 .is_some_and(|h| h.trim().is_empty())
             {
-                text_obj.remove("html");
+                written.remove("html");
+            }
+            // A notice's title the AI left out is a gap the person fills,
+            // not a notice that does not read.
+            if notice && !written.contains_key("subject") {
+                written.insert("subject".into(), Value::String(String::new()));
             }
         }
         strictly(
@@ -1707,7 +1721,7 @@ fn replace(value: &mut Value, with: Value) -> bool {
 }
 
 /// Empties every text of `value` but a template's name and a variable's,
-/// which say where the texts go.
+/// which say where the texts go, and a block's kind, which says what it is.
 fn empty_texts(value: &mut Value) -> bool {
     match value {
         Value::String(s) if !s.is_empty() => {
@@ -1717,7 +1731,7 @@ fn empty_texts(value: &mut Value) -> bool {
         Value::Array(items) => items.iter_mut().fold(false, |c, v| empty_texts(v) | c),
         Value::Object(map) => map
             .iter_mut()
-            .filter(|(k, _)| !matches!(k.as_str(), "name" | "language"))
+            .filter(|(k, _)| !matches!(k.as_str(), "name" | "language" | "block"))
             .fold(false, |c, (_, v)| empty_texts(v) | c),
         _ => false,
     }
@@ -1899,7 +1913,9 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<Invalid> {
 mod tests {
     use super::*;
     use crate::catalog::tests::sample;
-    use crate::engine::{template, Ai, Block, Decision, DraftReply, Question, Reply, Row};
+    use crate::engine::{
+        template, Ai, Block, Decision, DraftReply, NoticeContent, Question, Reply, Row,
+    };
     use std::sync::Mutex;
 
     fn vocabulary() -> Vocabulary {
@@ -1934,6 +1950,35 @@ mod tests {
 
     fn parts(missing: &[Missing]) -> Vec<(&str, MissingKind)> {
         missing.iter().map(|m| (m.part.as_str(), m.kind)).collect()
+    }
+
+    #[test]
+    fn a_notice_drafted_without_a_title_keeps_its_content_and_asks_for_one() {
+        for content in [
+            json!({"text": {"text": "{{total}} is due"}}),
+            json!({"blocks": {"body": [{"block": "heading", "text": "{{total}} is due"}]}}),
+        ] {
+            let (definition, missing) = settled(json!({"definition": {
+                "subject": "orders",
+                "trigger": {"on": "manual"},
+                "actions": [{"do": "notify", "audience": "sales", "content": content}],
+            }}));
+            assert_eq!(
+                parts(&missing),
+                [("actions[0].content.subject", MissingKind::Unresolved)],
+                "{content}"
+            );
+            let Action::Notify { content: kept, .. } = &ruled(&definition).actions[0] else {
+                panic!()
+            };
+            let said = match kept {
+                NoticeContent::Text { subject, text, .. } => (subject.clone(), text.clone()),
+                NoticeContent::Blocks { subject, body } => {
+                    (subject.clone(), template::blocks_text(body))
+                }
+            };
+            assert_eq!(said, (String::new(), "{{total}} is due".to_owned()));
+        }
     }
 
     #[test]
@@ -2028,14 +2073,14 @@ mod tests {
         );
         let Action::Notify {
             audience,
-            content: Content::Text { subject, text, .. },
+            content: NoticeContent::Text { subject, text, .. },
         } = &definition.actions[0]
         else {
             panic!()
         };
         assert_eq!(
-            (audience.as_str(), subject.as_deref(), text.as_str()),
-            ("", Some(""), "{{status}}")
+            (audience.as_str(), subject.as_str(), text.as_str()),
+            ("", "", "{{status}}")
         );
         let Action::Execute { operation, input } = &definition.actions[1] else {
             panic!()

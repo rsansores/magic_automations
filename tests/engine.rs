@@ -11,9 +11,9 @@ use magic_automations::engine::{
     Channel, Channels, Content, Cost, Decision, Definition, Delivery, Document, DocumentRequest,
     Documents, DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType,
     Execution, Failure, Format, Formatter, Formatting, Guard, Guards, History, Interval,
-    InvalidCode, JobState, MissingKind, Named, Neutral, Notice, Notifier, Outcome, Question,
-    QuietHours, Reply, Row, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger,
-    Variable, Vocabulary,
+    InvalidCode, JobState, MissingKind, Named, Neutral, Notice, NoticeContent, Notifier, Outcome,
+    Question, QuietHours, Reply, Row, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts,
+    Trigger, Variable, Vocabulary,
 };
 use magic_automations::{
     Aggregation, Catalog, Facts, RlsBypass, Subject, Thresholds, Value, Window,
@@ -5729,20 +5729,21 @@ async fn blocks_go_as_html_by_email_as_text_by_whatsapp_and_with_a_notice(pool: 
         .execute(&pool)
         .await
         .unwrap();
+    let body = vec![
+        Block::Heading {
+            text: "Hello {{name}}".into(),
+        },
+        Block::Table {
+            rows: vec![Row::new("Days", "{{overdue_days}}")],
+        },
+        Block::Button {
+            label: "Pay".into(),
+            url: "https://example.com/pay/{{id}}".into(),
+        },
+    ];
     let content = Content::Blocks {
         subject: Some("{{name}} owes".into()),
-        body: vec![
-            Block::Heading {
-                text: "Hello {{name}}".into(),
-            },
-            Block::Table {
-                rows: vec![Row::new("Days", "{{overdue_days}}")],
-            },
-            Block::Button {
-                label: "Pay".into(),
-                url: "https://example.com/pay/{{id}}".into(),
-            },
-        ],
+        body: body.clone(),
     };
     let rule = shop
         .engine
@@ -5762,7 +5763,10 @@ async fn blocks_go_as_html_by_email_as_text_by_whatsapp_and_with_a_notice(pool: 
                 })
                 .action(Action::Notify {
                     audience: "collections".into(),
-                    content,
+                    content: NoticeContent::Blocks {
+                        subject: "{{name}} owes".into(),
+                        body,
+                    },
                 }),
             None,
         )

@@ -971,14 +971,16 @@ every rule's: nothing fires and no job runs until it is off.
 What a message says (`Content`) is a provider's template and its
 variables, a text (`Content::Text`, with an optional HTML version), or
 blocks (`Content::Blocks`): a heading, a paragraph, a table of a label and
-its value per row, a button to an `https://`, `http://` or `mailto:` link.
-An email gets blocks as HTML of one column that reads on a phone — every
+its value per row, a button to an `https://`, `http://` or `mailto:` link
+(a `{{…}}` it starts with is the link itself; one inside it is a part of
+it, percent-encoded). An email gets blocks as HTML of one column that reads on a phone — every
 style inline, tables as wide as the screen, no image and no script, every
 value filled in escaped — with their text beside it, a fragment the
 application puts in its own frame; any other channel gets the text. A
-notice (`Notify`) takes the same content but a template: its subject is
-the notice's title, and `Notice::html` carries the HTML. A notice stored
-with a `title` and a `body` reads as a text of that subject.
+notice (`Notify`) says what a message says, written, never a template
+(`NoticeContent`, text or blocks): its subject is the notice's title, and
+it has one; `Notice::html` carries the HTML. A notice stored with a
+`title` and a `body` reads as a text of that subject.
 
 ```rust
 use magic_automations::engine::{Action, Block, Channel, Content, Row};

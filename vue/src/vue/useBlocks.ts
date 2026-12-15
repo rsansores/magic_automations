@@ -19,7 +19,7 @@ import {
   updateRow,
   type BlockKind,
 } from '../core/blocks.js'
-import type { Block, Content, Row } from '../core/contract/types.js'
+import type { Block, Content, NoticeContent, Row } from '../core/contract/types.js'
 import { partOf, type ActionPath } from '../core/rule.js'
 import type { RuleEditor } from './useRuleEditor.js'
 
@@ -33,10 +33,16 @@ export type BlockText =
   | { block: number; row: number; field: 'label' | 'value' }
 
 export function useBlocks(editor: BlocksEditor, path: MaybeRefOrGetter<ActionPath>) {
-  const content = computed<Content | null>(() => {
+  const content = computed<Content | NoticeContent | null>(() => {
     const action = editor.action(toValue(path))
     return action?.do === 'send' || action?.do === 'notify' ? action.content : null
   })
+  /** Whether it is a notice's, whose subject, its title, it always has. */
+  const notice = computed(() => editor.action(toValue(path))?.do === 'notify')
+  /** Whether it is text with an HTML version, which blocks do not keep. */
+  const hasHtml = computed(
+    () => content.value != null && 'text' in content.value && content.value.text.html != null,
+  )
   /** Whether the content is written as blocks. */
   const active = computed(() => content.value != null && 'blocks' in content.value)
   const blocks = computed(() =>
@@ -48,14 +54,19 @@ export function useBlocks(editor: BlocksEditor, path: MaybeRefOrGetter<ActionPat
   const write = (next: Block[]) =>
     editor.setContent(toValue(path), { blocks: { ...blocks.value, body: next } })
 
-  /** Writes the content as blocks: its text as its paragraphs. */
-  const start = () => {
-    if (content.value && !active.value) editor.setContent(toValue(path), asBlocks(content.value))
+  /** Writes the content as blocks: its text as its paragraphs. A text
+   * with an HTML version is left as it is, unless `dropHtml` says the
+   * person agreed to lose it (`hasHtml`); says whether it was written. */
+  const start = ({ dropHtml = false }: { dropHtml?: boolean } = {}) => {
+    if (!content.value || active.value || (hasHtml.value && !dropHtml)) return false
+    editor.setContent(toValue(path), asBlocks(content.value))
+    return true
   }
-  /** The subject; none when blank. */
+  /** The subject; a message's is none when blank, a notice's is kept,
+   * blank or not, and said missing. */
   const setSubject = (value: string) => {
     const next = { ...blocks.value }
-    if (value.trim() === '') delete next.subject
+    if (value.trim() === '' && !notice.value) delete next.subject
     else next.subject = value
     editor.setContent(toValue(path), { blocks: next })
   }
@@ -96,6 +107,7 @@ export function useBlocks(editor: BlocksEditor, path: MaybeRefOrGetter<ActionPat
 
   return {
     active,
+    hasHtml,
     body,
     subject,
     /** The text any channel but email gets, its values as written. */

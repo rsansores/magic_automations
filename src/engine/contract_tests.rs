@@ -175,6 +175,15 @@ fn definitions() -> Vec<(&'static str, Definition)> {
                     },
                 ],
             },
+        })
+        .action(Action::Notify {
+            audience: "sales".into(),
+            content: NoticeContent::Blocks {
+                subject: "{{name}} joined".into(),
+                body: vec![Block::Paragraph {
+                    text: "Say hello to {{name}}.".into(),
+                }],
+            },
         });
 
     vec![
@@ -1496,6 +1505,40 @@ fn the_package_refuses_what_the_crate_refuses() {
                 },
             }),
         ),
+        (
+            "too many blocks",
+            manual().action(Action::Send {
+                channel: Channel::Email,
+                to: "x@y.z".into(),
+                content: Content::Blocks {
+                    subject: Some("s".into()),
+                    body: vec![Block::Heading { text: "h".into() }; MOST_LISTED + 1],
+                },
+            }),
+        ),
+        (
+            "too many rows",
+            manual().action(Action::Notify {
+                audience: "a".into(),
+                content: NoticeContent::Blocks {
+                    subject: "s".into(),
+                    body: vec![Block::Table {
+                        rows: vec![Row::new("l", "v"); MOST_LISTED + 1],
+                    }],
+                },
+            }),
+        ),
+        (
+            "a notice with no title",
+            manual().action(Action::Notify {
+                audience: "a".into(),
+                content: NoticeContent::Text {
+                    subject: " ".into(),
+                    text: "t".into(),
+                    html: None,
+                },
+            }),
+        ),
         ("too long a formula", fact("n", long)),
     ]);
     let verdicts: Vec<serde_json::Value> = cases
@@ -1569,6 +1612,7 @@ fn the_packages_types_are_generated_from_these() {
         (Action::docs(), Action::decl(&cfg)),
         (Channel::docs(), Channel::decl(&cfg)),
         (Content::docs(), Content::decl(&cfg)),
+        (NoticeContent::docs(), NoticeContent::decl(&cfg)),
         (Block::docs(), Block::decl(&cfg)),
         (Row::docs(), Row::decl(&cfg)),
         (Variable::docs(), Variable::decl(&cfg)),

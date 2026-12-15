@@ -70,8 +70,8 @@ pub use backtest::{Backtest, Explain, Firing};
 pub use check::{Invalid, InvalidCode, Unlisted, UnlistedKind, LONGEST_NAME};
 pub use definition::{
     Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
-    OwnerFact, QuietHours, Row, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay,
-    TimeOfDayError, Trigger, Variable,
+    NoticeContent, OwnerFact, QuietHours, Row, Saving, Schedule, ScheduleError, SharedFact,
+    TimeOfDay, TimeOfDayError, Trigger, Variable,
 };
 pub use delivery::Delivery;
 pub use describe::{

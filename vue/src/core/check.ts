@@ -5,7 +5,16 @@
 // the operations' inputs, the time zone — and its refusal (`Invalid`) is
 // shown the same way.
 
-import type { Action, Content, Definition, Format, Interval, Invalid, InvalidCode } from './contract/types.js'
+import type {
+  Action,
+  Content,
+  Definition,
+  Format,
+  Interval,
+  Invalid,
+  InvalidCode,
+  NoticeContent,
+} from './contract/types.js'
 import { factAt, subjectOf, thresholdsOf, type Catalogue } from './catalogue.js'
 import { readConditionGroup, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
@@ -77,7 +86,7 @@ export function isLink(url: string): boolean {
 
 /** The texts of a message's or a notice's content, by the part the crate
  * names them by. */
-function contentTexts(content: Content): [string, string][] {
+function contentTexts(content: Content | NoticeContent): [string, string][] {
   if ('template' in content) return content.template.variables.map((v) => ['content', v.value])
   const subject: [string, string][] =
     ('text' in content ? content.text.subject : content.blocks.subject) != null
@@ -323,7 +332,7 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
           else if (format !== undefined) formatted(fieldPart, name, format, context)
         }
       }
-      const blocks = (content: Content) => {
+      const blocks = (content: Content | NoticeContent) => {
         if (!('blocks' in content)) return
         const body = content.blocks.body
         if (body.length === 0) add(`${here}.content.body`, 'no_blocks')
@@ -339,20 +348,15 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
         })
       }
       switch (action.do) {
-        case 'notify': {
-          const content = action.content
-          if ('template' in content) add(`${here}.content`, 'notice')
-          else if (('text' in content ? content.text.subject : content.blocks.subject) == null)
-            add(`${here}.content`, 'notice')
-          blocks(content)
+        case 'notify':
+          blocks(action.content)
           break
-        }
         case 'send':
           blocks(action.content)
           if ('template' in action.content) {
             const template = action.content.template
             text(`${here}.content.name`, template.name)
-            listed(`${here}.content.template.variables`, template.variables)
+            listed(`${here}.content.variables`, template.variables)
             template.variables.forEach((v, j) => {
               if (v.name.trim() === '' || template.variables.slice(0, j).some((w) => w.name === v.name))
                 add(`${here}.content.variables[${j}]`, 'variable_name', { name: v.name })

@@ -184,15 +184,12 @@ pub enum InvalidCode {
     NoBlocks,
     /// A button's link is not `https://`, `http://` or `mailto:`.
     Link,
-    /// A notice is a provider's template, which only a message is; or it
-    /// has no title, its subject.
-    Notice,
 }
 
 impl InvalidCode {
     /// Every code.
     #[cfg(any(test, feature = "utoipa"))]
-    pub(crate) const ALL: [InvalidCode; 59] = [
+    pub(crate) const ALL: [InvalidCode; 58] = [
         InvalidCode::UnknownKey,
         InvalidCode::MissingKey,
         InvalidCode::UnknownVariant,
@@ -251,7 +248,6 @@ impl InvalidCode {
         InvalidCode::NotListed,
         InvalidCode::NoBlocks,
         InvalidCode::Link,
-        InvalidCode::Notice,
     ];
 }
 
@@ -943,6 +939,18 @@ fn examine<'a>(
     (reads, own, problems)
 }
 
+/// `list`, at `part`, refused when it has more than [`MOST_LISTED`] items.
+fn listed<T>(part: &str, list: &[T]) -> Result<(), Invalid> {
+    if list.len() > MOST_LISTED {
+        return Err(Invalid::new(
+            InvalidCode::TooMany,
+            part,
+            format!("a list has {MOST_LISTED} items at most"),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether `part` is `whole` or a part of it.
 fn inside(part: &str, whole: &str) -> bool {
     part.strip_prefix(whole)
@@ -992,7 +1000,19 @@ fn oversized(part: &str, json: &serde_json::Value) -> Vec<Invalid> {
             .collect(),
         serde_json::Value::Object(map) => map
             .iter()
-            .flat_map(|(key, value)| oversized(&at(key), value))
+            .flat_map(|(key, value)| match value {
+                // An action's content is named by its parts, not its kind:
+                // `content.body`, not `content.blocks.body`.
+                serde_json::Value::Object(content)
+                    if key == "content" && map.contains_key("do") && content.len() == 1 =>
+                {
+                    content
+                        .values()
+                        .flat_map(|written| oversized(&at(key), written))
+                        .collect()
+                }
+                _ => oversized(&at(key), value),
+            })
             .collect(),
         _ => Vec::new(),
     }
@@ -1430,27 +1450,7 @@ impl Checker<'_> {
                     )));
                 }
             }
-            Action::Notify { content, .. } => {
-                let at = format!("{part}.content");
-                match content {
-                    Content::Template { .. } => self.report(Err(Invalid::new(
-                        InvalidCode::Notice,
-                        &at,
-                        "a notice is written, as text or blocks: a template is a message's",
-                    ))),
-                    Content::Text { subject, .. } | Content::Blocks { subject, .. }
-                        if subject.is_none() =>
-                    {
-                        self.report(Err(Invalid::new(
-                            InvalidCode::Notice,
-                            &at,
-                            "a notice has a title, its subject",
-                        )))
-                    }
-                    _ => {}
-                }
-                self.content(part, content);
-            }
+            Action::Notify { content, .. } => self.content(part, &content.content()),
             Action::Send { content, .. } => self.content(part, content),
         }
         inner
@@ -1461,13 +1461,15 @@ impl Checker<'_> {
         let Content::Blocks { body, .. } = content else {
             return;
         };
+        let body_at = format!("{part}.content.body");
         if body.is_empty() {
             self.report(Err(Invalid::new(
                 InvalidCode::NoBlocks,
-                format!("{part}.content.body"),
+                &body_at,
                 "a message written as blocks has one at least",
             )));
         }
+        self.report(listed(&body_at, body));
         for (i, block) in body.iter().enumerate() {
             let at = format!("{part}.content.body[{i}]");
             match block {
@@ -1478,6 +1480,7 @@ impl Checker<'_> {
                         "a table has a row at least",
                     )));
                 }
+                Block::Table { rows } => self.report(listed(&format!("{at}.rows"), rows)),
                 // A link that starts with a `{{…}}` is checked once filled.
                 Block::Button { url, .. }
                     if !url.trim_start().starts_with("{{") && !template::is_link(url) =>
@@ -1502,7 +1505,7 @@ mod tests {
     use super::*;
     use crate::catalog::tests::sample;
     use crate::engine::Saving;
-    use crate::engine::{AiCondition, Channel, Interval, Row, Variable};
+    use crate::engine::{AiCondition, Channel, Interval, NoticeContent, Row, Variable};
     use serde_json::json;
 
     fn facts() -> Facts {
@@ -1822,7 +1825,7 @@ mod tests {
                 content,
             })
         };
-        let notice = |content: Content| {
+        let notice = |content: NoticeContent| {
             rule().action(Action::Notify {
                 audience: "sales".into(),
                 content,
@@ -1846,7 +1849,16 @@ mod tests {
         ]);
         let (reads, _) = check(&send(fine.clone()), &facts(), &[], Mode::Run, None).unwrap();
         assert_eq!(reads.paths, ["id", "total", "status"]);
-        assert!(check(&notice(fine), &facts(), &[], Mode::Run, None).is_ok());
+        let Content::Blocks { body, .. } = fine else {
+            unreachable!()
+        };
+        let notice_of = |subject: &str| {
+            notice(NoticeContent::Blocks {
+                subject: subject.into(),
+                body: body.clone(),
+            })
+        };
+        assert!(check(&notice_of("Order {{id}}"), &facts(), &[], Mode::Run, None).is_ok());
 
         let refused = |definition: &Definition| {
             let error = check(definition, &facts(), &[], Mode::Run, None).unwrap_err();
@@ -1884,20 +1896,20 @@ mod tests {
             )
         );
         assert_eq!(
-            refused(&notice(Content::Template {
-                name: "reminder".into(),
-                language: None,
-                variables: vec![],
-            })),
-            at("actions[0].content", InvalidCode::Notice)
+            refused(&notice_of(" ")),
+            at("actions[0].content.subject", InvalidCode::Empty)
         );
+        let heading = Block::Heading { text: "a".into() };
         assert_eq!(
-            refused(&notice(Content::Text {
-                subject: None,
-                text: "hi".into(),
-                html: None,
-            })),
-            at("actions[0].content", InvalidCode::Notice)
+            refused(&send(blocks(vec![heading; MOST_LISTED + 1]))),
+            at("actions[0].content.body", InvalidCode::TooMany)
+        );
+        let row = Row::new("a", "b");
+        assert_eq!(
+            refused(&send(blocks(vec![Block::Table {
+                rows: vec![row; MOST_LISTED + 1],
+            }]))),
+            at("actions[0].content.body[0].rows", InvalidCode::TooMany)
         );
     }
 
@@ -2056,6 +2068,40 @@ mod tests {
         assert_eq!(
             refused(&types),
             ("trigger.types".to_owned(), InvalidCode::TooMany)
+        );
+        let blocks = |body: Vec<Block>| {
+            valid.clone().action(Action::Send {
+                channel: Channel::Email,
+                to: "a@b.c".into(),
+                content: Content::Blocks {
+                    subject: Some(long.clone()),
+                    body,
+                },
+            })
+        };
+        let heading = Block::Heading { text: "a".into() };
+        let said = |definition: &Definition| {
+            problems(
+                definition,
+                &facts(),
+                &[],
+                Mode::Save(None, Thresholds::ANY),
+                None,
+            )
+            .1
+            .into_iter()
+            .map(|p| (p.part().to_owned(), p.code()))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            said(&blocks(vec![heading; MOST_LISTED + 1])),
+            [
+                ("actions[1].content.body".to_owned(), InvalidCode::TooMany),
+                (
+                    "actions[1].content.subject".to_owned(),
+                    InvalidCode::TooLong
+                ),
+            ]
         );
         let input = |keys: usize, text: &str| {
             let map: serde_json::Map<String, serde_json::Value> =
@@ -2680,7 +2726,7 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert_eq!(over.part(), "actions[0].content.text.html");
+        assert_eq!(over.part(), "actions[0].content.html");
         assert_eq!(over.code(), InvalidCode::TooLong);
     }
 }

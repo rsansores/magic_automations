@@ -28,7 +28,7 @@ describe('the sentence a rule reads as', () => {
         '+5215512345678 a WhatsApp message with the template order_note. At most 20 times an hour.',
     )
     expect(sentenceOf(welcome, english).text).toBe(
-      'When asked, for each row of customers: post in sales; email welcome@example.com.',
+      'When asked, for each row of customers: post in sales; email welcome@example.com; notify sales.',
     )
   })
 

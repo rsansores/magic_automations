@@ -24,9 +24,9 @@ use crate::engine::check::{
 use crate::engine::interval::LONGEST;
 use crate::engine::{
     Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, DraftDefinition,
-    EventKey, Guards, Interval, Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId,
-    RuleStatus, Saving, Schedule, SharedFact, TimeOfDay, Trigger, Unlisted, UnlistedKind, Variable,
-    Version, WaitingApproval,
+    EventKey, Guards, Interval, Invalid, InvalidCode, NoticeContent, QuietHours, Renamed, Rule,
+    RuleId, RuleStatus, Saving, Schedule, SharedFact, TimeOfDay, Trigger, Unlisted, UnlistedKind,
+    Variable, Version, WaitingApproval,
 };
 use crate::{Aggregation, Formula, Function, Thresholds, Window};
 use std::borrow::Cow;
@@ -53,6 +53,8 @@ const ACTION_APPROVAL: &str = "AutomationApprovalAction";
 const TEMPLATE_CONTENT: &str = "AutomationTemplateContent";
 const TEXT_CONTENT: &str = "AutomationTextContent";
 const BLOCKS_CONTENT: &str = "AutomationBlocksContent";
+const NOTICE_TEXT_CONTENT: &str = "AutomationNoticeTextContent";
+const NOTICE_BLOCKS_CONTENT: &str = "AutomationNoticeBlocksContent";
 const BLOCK_HEADING: &str = "AutomationHeadingBlock";
 const BLOCK_PARAGRAPH: &str = "AutomationParagraphBlock";
 const BLOCK_TABLE: &str = "AutomationTableBlock";
@@ -65,7 +67,7 @@ const DRAFT_AI_CONDITION: &str = "AutomationDraftAiCondition";
 /// The schemas of a rule a draft has its own of, `AutomationDraft…`: those
 /// that hold a text or a list a draft leaves empty, and those that name
 /// them.
-const DRAFTED: [&str; 24] = [
+const DRAFTED: [&str; 27] = [
     "AutomationDefinition",
     "AutomationTrigger",
     TRIGGER_EVENT,
@@ -82,6 +84,9 @@ const DRAFTED: [&str; 24] = [
     TEMPLATE_CONTENT,
     TEXT_CONTENT,
     BLOCKS_CONTENT,
+    "AutomationNoticeContent",
+    NOTICE_TEXT_CONTENT,
+    NOTICE_BLOCKS_CONTENT,
     "AutomationBlock",
     BLOCK_HEADING,
     BLOCK_PARAGRAPH,
@@ -807,7 +812,7 @@ fn threshold(thresholds: Thresholds) -> ObjectBuilder {
 }
 
 component!(Action, "AutomationAction", action, |s: &mut Schemas| {
-    add(s, ACTION_NOTIFY, notify, add_type::<Content>);
+    add(s, ACTION_NOTIFY, notify, add_type::<NoticeContent>);
     add(s, ACTION_SEND, send, |s| {
         add_type::<Channel>(s);
         add_type::<Content>(s);
@@ -878,10 +883,7 @@ fn notify() -> RefOr<Schema> {
     .required("audience")
     .property(
         "content",
-        of::<Content>(
-            "What it says, written as a message is: `text` or `blocks`, never a template. Its \
-             `subject` is the notice's title, and it has one.",
-        ),
+        of::<NoticeContent>("What it says, written as a message is, with a title."),
     )
     .required("content")
     .into()
@@ -1131,6 +1133,39 @@ fn content() -> RefOr<Schema> {
     .into()
 }
 
+component!(
+    NoticeContent,
+    "AutomationNoticeContent",
+    notice_content,
+    |s: &mut Schemas| {
+        add(s, NOTICE_TEXT_CONTENT, notice_text_content, none);
+        add(
+            s,
+            NOTICE_BLOCKS_CONTENT,
+            notice_blocks_content,
+            add_type::<Block>,
+        );
+    }
+);
+
+fn notice_content() -> RefOr<Schema> {
+    object(
+        "What a notice says: an object of exactly one of its properties, `text` or `blocks`, \
+         each with the notice's title as its `subject`. Never a provider's template.",
+    )
+    .property("text", to(NOTICE_TEXT_CONTENT, "Text written in the rule."))
+    .property(
+        "blocks",
+        to(
+            NOTICE_BLOCKS_CONTENT,
+            "Blocks written in the rule: HTML that reads on a phone, and text.",
+        ),
+    )
+    .min_properties(Some(1))
+    .max_properties(Some(1))
+    .into()
+}
+
 fn template_content() -> RefOr<Schema> {
     object("A template the provider of a channel holds, with the values of its variables.")
         .property("name", text(1, "The template's name."))
@@ -1157,11 +1192,23 @@ fn template_content() -> RefOr<Schema> {
 }
 
 fn text_content() -> RefOr<Schema> {
-    object("Text written in the rule.")
-        .property(
-            "subject",
-            text_or_null(1, "The subject, for an email. None when absent."),
-        )
+    text_written(object("Text written in the rule.").property(
+        "subject",
+        text_or_null(1, "The subject, for an email. None when absent."),
+    ))
+}
+
+fn notice_text_content() -> RefOr<Schema> {
+    text_written(
+        object("Text written in the rule, with a title.")
+            .property("subject", text(1, "The notice's title."))
+            .required("subject"),
+    )
+}
+
+/// `content` with a text and its HTML.
+fn text_written(content: ObjectBuilder) -> RefOr<Schema> {
+    content
         .property("text", text(1, "The text."))
         .property(
             "html",
@@ -1176,27 +1223,45 @@ fn text_content() -> RefOr<Schema> {
 }
 
 fn blocks_content() -> RefOr<Schema> {
-    object(
-        "Blocks written in the rule, in order. An email gets them as HTML of one column that \
-         reads on a phone, every value in it escaped, and as text beside it; any other channel \
-         as the text: a blank line between blocks, a row as `label: value`, a button as \
-         `label: url`.",
-    )
-    .property(
-        "subject",
-        text_or_null(1, "The subject, for an email. None when absent."),
-    )
-    .property(
-        "body",
-        list(
-            Ref::from_schema_name(Block::name()),
-            1,
-            MOST_LISTED,
-            &format!("Its blocks, in order: at least one, at most {MOST_LISTED}."),
+    blocks_written(
+        object(
+            "Blocks written in the rule, in order. An email gets them as HTML of one column \
+             that reads on a phone, every value in it escaped, and as text beside it; any other \
+             channel as the text: a blank line between blocks, a row as `label: value`, a \
+             button as `label: url`.",
+        )
+        .property(
+            "subject",
+            text_or_null(1, "The subject, for an email. None when absent."),
         ),
     )
-    .required("body")
-    .into()
+}
+
+fn notice_blocks_content() -> RefOr<Schema> {
+    blocks_written(
+        object(
+            "Blocks written in the rule, in order, with a title: HTML of one column that reads \
+             on a phone, and text beside it, as a message's.",
+        )
+        .property("subject", text(1, "The notice's title."))
+        .required("subject"),
+    )
+}
+
+/// `content` with its blocks.
+fn blocks_written(content: ObjectBuilder) -> RefOr<Schema> {
+    content
+        .property(
+            "body",
+            list(
+                Ref::from_schema_name(Block::name()),
+                1,
+                MOST_LISTED,
+                &format!("Its blocks, in order: at least one, at most {MOST_LISTED}."),
+            ),
+        )
+        .required("body")
+        .into()
 }
 
 component!(Block, "AutomationBlock", block, |s: &mut Schemas| {

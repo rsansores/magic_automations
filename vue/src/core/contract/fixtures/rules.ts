@@ -211,6 +211,21 @@ export default [
               ]
             }
           }
+        },
+        {
+          "do": "notify",
+          "audience": "sales",
+          "content": {
+            "blocks": {
+              "subject": "{{name}} joined",
+              "body": [
+                {
+                  "block": "paragraph",
+                  "text": "Say hello to {{name}}."
+                }
+              ]
+            }
+          }
         }
       ],
       "time_zone": "UTC"

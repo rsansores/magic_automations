@@ -56,6 +56,7 @@ import type {
   Invalid,
   Formula,
   Missing,
+  NoticeContent,
   Saving,
   SharedFact,
   TimeWindow,
@@ -835,7 +836,20 @@ export function useRuleEditor(options: RuleEditorOptions) {
     }
   }
   /** A message's content of `kind`, empty. */
-  const setContentKind = (path: ActionPath, kind: 'text' | 'template' | 'blocks') =>
+  /** A message's content started anew as `kind`; a notice's keeps its
+   * title, and is never a template. */
+  const setContentKind = (path: ActionPath, kind: 'text' | 'template' | 'blocks') => {
+    const now = action(path)
+    if (now?.do === 'notify') {
+      if (kind === 'template') return
+      const { subject } = 'text' in now.content ? now.content.text : now.content.blocks
+      return patch(path, {
+        content:
+          kind === 'text'
+            ? { text: { subject, text: '' } }
+            : { blocks: { subject, body: [newBlock('paragraph')] } },
+      })
+    }
     patch(path, {
       content:
         kind === 'text'
@@ -844,7 +858,8 @@ export function useRuleEditor(options: RuleEditorOptions) {
             ? { blocks: { body: [newBlock('paragraph')] } }
             : { template: { name: '', variables: [] } },
     })
-  const setContent = (path: ActionPath, content: Content) => patch(path, { content })
+  }
+  const setContent = (path: ActionPath, content: Content | NoticeContent) => patch(path, { content })
   /** The value of a message template's `index`th variable. */
   const setVariable = (path: ActionPath, index: number, value: string) => {
     const now = action(path)

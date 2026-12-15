@@ -231,6 +231,7 @@ const en: MessageTable = {
   'action.to': 'To',
   'action.content.text': 'Written text',
   'action.content.template': 'A template',
+  'action.content.blocks': 'Blocks',
   'action.subject': 'Subject',
   'action.template': 'Template',
   'action.language': 'Language',
@@ -533,7 +534,6 @@ const en: MessageTable = {
   'problem.number': 'It is no number.',
   'problem.no_blocks': 'Add a block, or a row, at least.',
   'problem.link': 'A button goes to a link that starts with https://, http:// or mailto:.',
-  'problem.notice': 'A notice is written, with a title: no template.',
 }
 
 export const builtinMessages: Messages = { en }

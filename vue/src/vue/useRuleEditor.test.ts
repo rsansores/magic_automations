@@ -424,7 +424,7 @@ describe('useRuleEditor', () => {
     expect(e.draft.value).toEqual(rules[2]!.definition)
     expect(e.condition.clauses.value).toEqual([])
     expect(e.sentence.value.text).toBe(
-      'When asked, for each row of customers: post in sales; email welcome@example.com.',
+      'When asked, for each row of customers: post in sales; email welcome@example.com; notify sales.',
     )
     scope.stop()
   })

@@ -105,7 +105,27 @@ describe('useBlocks', () => {
     b.add('table')
     expect(e.draft.value.actions[0]).toMatchObject({ do: 'notify', content: { blocks: { subject: 'T' } } })
     b.setSubject('')
-    expect(b.problemAt('subject') ?? e.problemAt('actions[0].content')).not.toBeNull()
+    expect(e.draft.value.actions[0]).toMatchObject({ content: { blocks: { subject: '' } } })
+    expect(b.problemAt('subject')).not.toBeNull()
+    scope.stop()
+  })
+
+  it('leaves a text with HTML as it is until told to drop the HTML', () => {
+    const { e, b, scope } = blocks({
+      ...message,
+      actions: [
+        {
+          ...message.actions[0]!,
+          content: { text: { text: 'a', html: '<p>a</p>' } },
+        } as Definition['actions'][number],
+      ],
+    })
+    expect(b.hasHtml.value).toBe(true)
+    expect(b.start()).toBe(false)
+    expect(b.active.value).toBe(false)
+    expect(e.draft.value.actions[0]).toMatchObject({ content: { text: { html: '<p>a</p>' } } })
+    expect(b.start({ dropHtml: true })).toBe(true)
+    expect(b.body.value).toEqual([{ block: 'paragraph', text: 'a' }])
     scope.stop()
   })
 })

@@ -3,7 +3,7 @@
 // was left as it was. What the crate writes of them as text is here too,
 // for a host's preview of what any channel but email gets.
 
-import type { Block, Content, Row } from './contract/types.js'
+import type { Block, Content, NoticeContent, Row } from './contract/types.js'
 import { pieceText } from './rule.js'
 
 /** The kinds of block, in the order an editor offers them. */
@@ -150,9 +150,11 @@ export function blocksOf(text: string): Block[] {
     : parts.map((p): Block => ({ block: 'paragraph', text: p }))
 }
 
-/** `content` written as blocks: text as its paragraphs and its subject,
- * a template as one empty paragraph; blocks as they are. */
-export function asBlocks(content: Content): Content {
+/** `content` written as blocks: text as its paragraphs and its subject
+ * (its HTML version, if any, is not kept), a template as one empty
+ * paragraph; blocks as they are. */
+export function asBlocks<C extends Content | NoticeContent>(content: C): C
+export function asBlocks(content: Content | NoticeContent): Content | NoticeContent {
   if ('blocks' in content) return content
   if ('template' in content) return { blocks: { body: [newBlock('paragraph')] } }
   const { subject, text } = content.text
