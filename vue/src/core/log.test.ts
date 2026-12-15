@@ -108,7 +108,11 @@ describe('a run’s log', () => {
       [16, 'cancelled'],
       [17, 'cancelled'],
       [18, 'cancelled'],
+      [21, 'cancelled'],
     ])
+    expect(order!.notReadable).toBe(true)
+    expect(order!.jobs.at(-1)!.outcome).toEqual({ outcome: 'not_readable' })
+    expect(run.notReadable).toBe(1)
     expect(order!.jobs[0]!.outcomes.map((o) => o.outcome)).toEqual(['asked', 'approved'])
   })
 

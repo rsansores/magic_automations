@@ -363,6 +363,17 @@ impl<'f> Query<'f> {
         Writer::new(self, at).statement(scope)
     }
 
+    /// The query, its whole condition evaluated in memory: it reads every
+    /// row of its scope the role sees, and [`Row::holds`] says which the
+    /// condition holds of — so that a key it returns no row of is one the
+    /// role cannot read, or that is gone.
+    pub(crate) fn unfiltered(mut self) -> Self {
+        for conjunct in &mut self.conjuncts {
+            conjunct.node.sql = false;
+        }
+        self
+    }
+
     /// The query, reading the rows of the subjects of `tables` from the SQL
     /// relation each maps to, which has its table's columns, rather than
     /// from the table.

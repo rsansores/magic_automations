@@ -105,6 +105,10 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The row an event or a request names could not be read: the rule's
+    /// reader may not see it, or it is gone. Its condition was not
+    /// evaluated, and it does not fire.
+    NotReadable,
     /// The AI condition, for a row the condition held of.
     Asked {
         /// Whether it held: a yes of at least the threshold.
@@ -207,6 +211,10 @@ pub enum Entry {
     Finished {
         /// How many rows its condition was evaluated for.
         evaluated: u64,
+        /// How many rows it names it could not read
+        /// ([`Entry::NotReadable`]); 0 in a run logged before 0.22.
+        #[serde(default)]
+        not_readable: u64,
         /// How many fired.
         fired: u64,
         /// How it ended.
@@ -341,6 +349,9 @@ pub enum Outcome {
     StillHolds,
     /// The follow-up's condition no longer held: nothing more runs.
     NoLongerHolds,
+    /// The follow-up could not read its row again: the rule's reader may no
+    /// longer see it, or it is gone. Nothing more runs.
+    NotReadable,
 }
 
 /// Why a job was cancelled.
@@ -689,6 +700,8 @@ mod tests {
             serde_json::json!({"kind": "held", "guard": {"name": "max_per_hour", "most": 3}})
         );
         assert_eq!(serde_json::from_value::<Entry>(json).unwrap(), entry);
+        let unread = serde_json::to_value(Entry::NotReadable).unwrap();
+        assert_eq!(unread, serde_json::json!({"kind": "not_readable"}));
         let quiet = Entry::Quiet {
             job: JobId(7),
             until: std::time::UNIX_EPOCH,
@@ -696,5 +709,22 @@ mod tests {
         let json = serde_json::to_value(&quiet).unwrap();
         assert_eq!(json["until"], "1970-01-01T00:00:00Z");
         assert_eq!(serde_json::from_value::<Entry>(json).unwrap(), quiet);
+    }
+
+    #[test]
+    fn a_run_finished_before_0_22_read_none_it_could_not_read() {
+        let before = serde_json::json!({
+            "kind": "finished", "evaluated": 2, "fired": 1,
+            "outcome": {"outcome": "completed"},
+        });
+        assert_eq!(
+            serde_json::from_value::<Entry>(upgraded(before)).unwrap(),
+            Entry::Finished {
+                evaluated: 2,
+                not_readable: 0,
+                fired: 1,
+                outcome: RunOutcome::Completed,
+            }
+        );
     }
 }

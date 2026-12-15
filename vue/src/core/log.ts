@@ -60,6 +60,9 @@ export interface RowView {
   holds: boolean | null
   /** Why it could not be evaluated. */
   error: string | null
+  /** That it could not be read: the rule's reader may not see it, or it is
+   * gone. Its condition was not evaluated. */
+  notReadable: boolean
   ai: AiView | null
   /** That what the AI said in this window stands, and whether it held. */
   askedBefore: boolean | null
@@ -88,6 +91,8 @@ export interface RunView {
   /** How it ended; null while it runs. */
   outcome: RunOutcome | null
   evaluated: number | null
+  /** How many rows it names it could not read. */
+  notReadable: number | null
   fired: number | null
   rows: RowView[]
   /** What the AI cost, its condition and its answers together. */
@@ -107,6 +112,7 @@ function row(key: unknown[]): RowView {
     facts: {},
     holds: null,
     error: null,
+    notReadable: false,
     ai: null,
     askedBefore: null,
     askFailed: null,
@@ -147,6 +153,7 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
       run.finished = parseMoment(entry.at)
       run.outcome = e.outcome
       run.evaluated = e.evaluated
+      run.notReadable = e.not_readable
       run.fired = e.fired
       return
   }
@@ -159,6 +166,9 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
       r.holds = e.holds
       r.facts = e.facts
       r.error = e.error ?? null
+      break
+    case 'not_readable':
+      r.notReadable = true
       break
     case 'asked':
       r.ai = { ...e }
@@ -227,6 +237,7 @@ export function runsOf(entries: LogEntry[]): RunView[] {
           finished: null,
           outcome: null,
           evaluated: null,
+          notReadable: null,
           fired: null,
           rows: [],
           cost: { input_tokens: 0, output_tokens: 0, amount: 0 },
@@ -286,6 +297,7 @@ export function jobStateOf(job: JobView): JobState {
     case 'rejected':
     case 'expired':
     case 'no_longer_holds':
+    case 'not_readable':
       return 'cancelled'
     default:
       return job.quietUntil ? 'waiting' : 'pending'

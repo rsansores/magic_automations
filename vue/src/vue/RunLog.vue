@@ -30,6 +30,7 @@ defineExpose({ log })
       <p v-if="run.cause">{{ log.sayCause(run.cause) }}</p>
       <p>
         <span v-if="run.evaluated != null">{{ t('log.evaluated', { n: run.evaluated }) }}</span>
+        <span v-if="run.notReadable">{{ t('log.not_readable.count', { n: run.notReadable }) }}</span>
         <span v-if="run.fired != null">{{ t('log.fired', { n: run.fired }) }}</span>
         <span v-if="cost">{{ cost }}</span>
       </p>
@@ -48,6 +49,7 @@ defineExpose({ log })
           </dl>
         </slot>
         <ul class="ma-run-steps">
+          <li v-if="row.notReadable">{{ t('log.not_readable') }}</li>
           <li v-if="row.error">{{ t('log.error', { error: row.error }) }}</li>
           <li v-else-if="row.holds !== null">{{ t(row.holds ? 'log.holds' : 'log.does_not_hold') }}</li>
           <li v-if="row.ai">{{ log.sayAi(row.ai) }}</li>

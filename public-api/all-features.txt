@@ -293,12 +293,14 @@ pub magic_automations::engine::Entry::Evaluated::holds: bool
 pub magic_automations::engine::Entry::Finished
 pub magic_automations::engine::Entry::Finished::evaluated: u64
 pub magic_automations::engine::Entry::Finished::fired: u64
+pub magic_automations::engine::Entry::Finished::not_readable: u64
 pub magic_automations::engine::Entry::Finished::outcome: magic_automations::engine::RunOutcome
 pub magic_automations::engine::Entry::Fired
 pub magic_automations::engine::Entry::Fired::jobs: alloc::vec::Vec<magic_automations::engine::JobId>
 pub magic_automations::engine::Entry::Fired::window: alloc::string::String
 pub magic_automations::engine::Entry::Held
 pub magic_automations::engine::Entry::Held::guard: magic_automations::engine::Guard
+pub magic_automations::engine::Entry::NotReadable
 pub magic_automations::engine::Entry::Quiet
 pub magic_automations::engine::Entry::Quiet::job: magic_automations::engine::JobId
 pub magic_automations::engine::Entry::Quiet::until: std::time::SystemTime
@@ -654,6 +656,7 @@ pub magic_automations::engine::Outcome::Done::cost: core::option::Option<magic_a
 pub magic_automations::engine::Outcome::Done::result: core::option::Option<serde_json::value::Value>
 pub magic_automations::engine::Outcome::Expired
 pub magic_automations::engine::Outcome::NoLongerHolds
+pub magic_automations::engine::Outcome::NotReadable
 pub magic_automations::engine::Outcome::Rejected
 pub magic_automations::engine::Outcome::Rejected::by: alloc::string::String
 pub magic_automations::engine::Outcome::Retrying

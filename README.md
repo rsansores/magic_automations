@@ -947,7 +947,14 @@ types take the same `key` and `owner`; the AI is told neither.
 For each row a trigger names, the engine reads the facts the rule uses in
 one statement, as its `Session` sets the transaction up — the role, and
 whatever its row-level security reads — so a rule sees what its identity
-may. The condition decides; for the rows it holds of, and only those, the
+may. A row an event or a request names that the read does not return —
+its role may not see it, or it is gone — is logged as such
+(`Entry::NotReadable`) and counted apart on the run's end
+(`Entry::Finished::not_readable`), not as a row the condition does not
+hold of: a keyed read computes the condition beside the facts rather than
+filtering by it, so a row it reads and the condition is false of is logged
+with its facts. A follow-up that cannot read its row again says so
+(`Outcome::NotReadable`). The condition decides; for the rows it holds of, and only those, the
 AI condition (`AiCondition`: a question, the facts the AI is told, the
 fields it extracts, a least confidence) asks the application's `Ai`, whose
 yes or no, confidence, fields and cost are logged; a yes of less than the
@@ -963,7 +970,9 @@ question is filled with those alone. An `Ask` action is held to its own
 `facts` the same way. Then the guards: a
 cooldown per row, a most per hour and a most per run (the rows of a sweep
 they defer fire at the next one), and quiet hours, during which a message
-waits rather than goes. One sweep of a rule runs at a time, start to end
+waits rather than goes. A firing whose every job died told nobody: the
+cooldown and the most per hour do not count it — until one of its jobs is
+retried by hand — though its event, handed again, still fires once. One sweep of a rule runs at a time, start to end
 (another is refused, `Error::Sweeping`, and a due tick waits for it), and
 a row is decided under its rule's lock, so an entry fires once; a rule
 deactivated, archived or edited while it runs fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`

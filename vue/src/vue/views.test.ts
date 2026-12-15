@@ -545,6 +545,9 @@ describe('the views', () => {
     expect(ai).toContain('Cancelled: the rule was deactivated.')
     expect(ai).toContain('Cancelled: a new version of the rule was saved.')
     expect(ai).toContain('Cancelled: the rule was archived. It had failed: 503')
+    expect(ai).toContain('1 row could not be read')
+    expect(ai).toContain('It could not be read: the rule may not see it, or it is gone.')
+    expect(ai).toContain('It could no longer be read: nothing more runs.')
     const es = text(
       await render(RunLog, {
         entries: aiLog,

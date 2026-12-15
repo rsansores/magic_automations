@@ -905,8 +905,8 @@ impl Engine {
                             Failure::permanent(e.to_string())
                         }
                     })?;
-                match rows.first().filter(|r| r.holds()) {
-                    Some(row) => {
+                match rows.first() {
+                    Some(row) if row.holds() => {
                         let mut bindings = Bindings::of(row.facts(), &days);
                         bindings.context.clone_from(&job.bindings.context);
                         Ok(Ran {
@@ -915,8 +915,13 @@ impl Engine {
                             waits: None,
                         })
                     }
-                    None => Ok(Ran {
+                    Some(_) => Ok(Ran {
                         outcome: Outcome::NoLongerHolds,
+                        then: None,
+                        waits: None,
+                    }),
+                    None => Ok(Ran {
+                        outcome: Outcome::NotReadable,
                         then: None,
                         waits: None,
                     }),
