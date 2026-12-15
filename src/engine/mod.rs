@@ -567,6 +567,12 @@ impl Engine {
             check::Mode::Save(previous, self.0.settings.thresholds),
             self.0.executor.as_deref(),
         )?;
+        self.check_registered(definition)
+    }
+
+    /// Refuses a rule that listens to a registered event type whose rows
+    /// are of another subject than the rule's.
+    fn check_registered(&self, definition: &Definition) -> Result<(), Invalid> {
         let Trigger::Event { types, .. } = &definition.trigger else {
             return Ok(());
         };
@@ -674,14 +680,17 @@ impl Engine {
         owned: &[OwnerFact],
         previous: Option<&Definition>,
     ) -> Result<Vec<SharedFact>, Invalid> {
-        check::saving(
+        let after = check::saving(
             saving,
             &self.facts_for(owned),
             shared,
             previous,
             self.0.settings.thresholds,
             self.0.executor.as_deref(),
-        )
+        )?;
+        self.check_registered(&saving.definition)
+            .map_err(|e| e.within("definition"))?;
+        Ok(after)
     }
 
     /// The facts `owner` shares, as the application's [`SharedFacts`]

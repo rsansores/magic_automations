@@ -88,8 +88,7 @@ fn same_key(a: &[Value], b: &[Value]) -> bool {
 }
 
 /// The rows of `rule`'s subject `event` names: at the key its type is
-/// registered with, `registered`, if it says one and a subject, else at
-/// the rule's.
+/// registered with, `registered`, if it says one, else at the rule's.
 pub(crate) fn keys_of(
     definition: &Definition,
     event: &Event,
@@ -106,10 +105,7 @@ pub(crate) fn keys_of(
             ));
         }
     }
-    let key = registered
-        .filter(|t| t.subject.is_some())
-        .and_then(|t| t.key.as_ref())
-        .unwrap_or(key);
+    let key = registered.and_then(|t| t.key.as_ref()).unwrap_or(key);
     let value = match key {
         EventKey::Subject => event
             .subject
@@ -1308,19 +1304,14 @@ mod tests {
         );
         let event = Event::new("acme", "e1", "order.delivered.v1", json!({"ids": [3, 4]}))
             .subject("ignored");
-        let delivered = |subject: Option<&str>| {
-            EventType::new("order.delivered.v1", subject).key(EventKey::Body("/ids".into()))
+        let delivered = |subject: &str| {
+            EventType::new("order.delivered.v1", Some(subject)).key(EventKey::Body("/ids".into()))
         };
         assert_eq!(
-            keys_of(&rule, &event, Some(&delivered(Some("orders")))),
+            keys_of(&rule, &event, Some(&delivered("orders"))),
             Ok(vec![vec![Value::Int(3)], vec![Value::Int(4)]])
         );
-        // Registered with no key, or with no subject whose rows a key
-        // would name, the rule's is read.
-        assert_eq!(
-            keys_of(&rule, &event, Some(&delivered(None))),
-            Ok(vec![vec![Value::String("ignored".into())]])
-        );
+        // Registered with no key, the rule's is read.
         assert_eq!(
             keys_of(
                 &rule,
@@ -1331,7 +1322,7 @@ mod tests {
         );
         // Another subject's event names no row of the rule's.
         assert_eq!(
-            keys_of(&rule, &event, Some(&delivered(Some("customers")))),
+            keys_of(&rule, &event, Some(&delivered("customers"))),
             Err("the event names rows of customers, and the rule is about orders".into())
         );
     }

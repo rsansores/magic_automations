@@ -1193,6 +1193,17 @@ async fn a_registered_event_names_its_rows_where_its_type_says(pool: PgPool) {
     };
     assert_eq!(refused.part(), "trigger.types[0]");
     assert_eq!(refused.code(), InvalidCode::NotListed);
+    // …the same when an editor's saving is checked…
+    let refused = engine
+        .check_saving(
+            &Saving::new(listening("districts.closed.v1")),
+            &[],
+            &[],
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(refused.part(), "definition.trigger.types[0]");
+    assert_eq!(refused.code(), InvalidCode::NotListed);
     // …and one saved before the type was registered fails each event.
     let before = shop
         .engine

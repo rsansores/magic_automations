@@ -938,8 +938,8 @@ An application registers the event types it emits with the engine —
 Some("orders")).key(EventKey::Body("/ids".into())).owner(OwnerAt::Body("/tenant".into())))`
 — and a rule listening to one reads its rows where its type says, whatever
 key it stored, and the listener its owner there (`OwnerAt::Attribute` is
-`ce-owner`); a rule about another subject is refused each such event, in its
-log. `Engine::events` lists them, for an editor's catalogue, whose event
+`ce-owner`); a rule about another subject is refused when saved and, saved
+before the type was registered, each such event, in its log. `Engine::events` lists them, for an editor's catalogue, whose event
 types take the same `key` and `owner`; the AI is told neither.
 
 ### Evaluation
