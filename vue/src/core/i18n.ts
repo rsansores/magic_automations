@@ -444,7 +444,7 @@ const en: MessageTable = {
   'log.held.max_per_hour': 'Held back: it fired its most, {most}, in the last hour.',
   'log.fired.row': 'Fired.',
   'log.entered': 'Another sweep found it first.',
-  'log.repeated': 'It fired already in this window.',
+  'log.repeated': 'It fired already in this window, or its message of an earlier run has not gone out yet.',
   'log.quiet': 'A message waits for the quiet hours to end, until {until}.',
   'log.outcome.done': 'Done.',
   'log.outcome.retrying': 'Failed, attempt {attempt}: {reason}. Again at {at}.',

@@ -891,7 +891,7 @@ window: string,
  */
 jobs: Array<JobId>, } | { "kind": "entered" } | { "kind": "repeated", 
 /**
- * The window.
+ * The window that fired: this one, or the earlier firing's.
  */
 window: string, } | { "kind": "quiet", 
 /**

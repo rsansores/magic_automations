@@ -1019,7 +1019,8 @@ impl Gate {
 
 /// Why `firing` does not fire, if it does not: it fired in its window
 /// already, another sweep found it entered, its message of an earlier run
-/// still waits for quiet hours to end, or a guard holds it back.
+/// has not gone out yet (quiet hours, a retry, the worker's queue), or a
+/// guard holds it back.
 async fn gate(
     conn: &mut PgConnection,
     definition: &Definition,
@@ -1043,7 +1044,7 @@ async fn gate(
                                WHERE rule_id = $1 AND subject = $3), \
                 CASE WHEN $9 THEN (SELECT window_key FROM magic_automations.jobs \
                                    WHERE rule_id = $1 AND subject = $3 AND kind = 'send' \
-                                     AND state = 'pending' AND run_at > $10 LIMIT 1) END, \
+                                     AND state IN ('pending', 'running') LIMIT 1) END, \
                 CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
                                    WHERE rule_id = $1 AND subject = $3) END, \
                 (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \
@@ -1058,7 +1059,6 @@ async fn gate(
     .bind(clamped(now - Duration::from_secs(60 * 60)))
     .bind(guards.max_per_hour.map_or(0, i64::from))
     .bind(every_run)
-    .bind(clamped(now))
     .fetch_one(conn)
     .await?;
     if fired {

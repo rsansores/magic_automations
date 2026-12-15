@@ -984,13 +984,23 @@ async fn a_message_of_a_sweep_that_fires_at_every_run_waits_for_quiet_hours_to_e
             Entry::Repeated { window } if window.starts_with("sweep:")
         )));
     }
+    // The 08:00 sweep comes before the worker sends it: still one message.
     shop.clock.set(eight.into());
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 0, "at 08:00");
     shop.work().await;
     assert_eq!(
         shop.outbox.sent("whatsapp").len(),
         1,
         "one message at 08:00"
     );
+
+    // Once it went out, the next sweep fires for her again.
+    shop.clock.advance(Duration::from_secs(15 * 60));
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 1, "at 08:15");
+    shop.work().await;
+    assert_eq!(shop.outbox.sent("whatsapp").len(), 2, "the next at 08:15");
 }
 
 // Events and requests.
