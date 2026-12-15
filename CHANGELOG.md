@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.0 — unreleased
+## 0.22.0 — 2026-12-15
 
 A run says which rows it could not read, and a firing that told nobody
 holds no row back.
