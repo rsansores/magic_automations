@@ -210,6 +210,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
               type="radio"
               :name="`${group}-content`"
               :checked="blocksSaid !== null"
+              :disabled="notice?.html != null"
               @change="e.setContentKind(path, 'blocks')"
             />
             {{ t('action.content.blocks') }}
@@ -313,6 +314,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
             type="radio"
             :name="`${group}-content`"
             :checked="blocksSaid !== null"
+            :disabled="text?.html != null"
             @change="e.setContentKind(path, 'blocks')"
           />
           {{ t('action.content.blocks') }}

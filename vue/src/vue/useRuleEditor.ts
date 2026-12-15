@@ -112,7 +112,7 @@ import {
   type Step,
   type TriggerKind,
 } from '../core/rule.js'
-import { newBlock } from '../core/blocks.js'
+import { asBlocks } from '../core/blocks.js'
 import { actionSentence, sentenceOf, stepSentences } from '../core/sentence.js'
 import {
   actionCatalogue,
@@ -835,31 +835,39 @@ export function useRuleEditor(options: RuleEditorOptions) {
       patch(path, { channel })
     }
   }
-  /** A message's content of `kind`, empty. */
-  /** A message's content started anew as `kind`; a notice's keeps its
-   * title, and is never a template. */
-  const setContentKind = (path: ActionPath, kind: 'text' | 'template' | 'blocks') => {
-    const now = action(path)
-    if (now?.do === 'notify') {
-      if (kind === 'template') return
-      const { subject } = 'text' in now.content ? now.content.text : now.content.blocks
-      return patch(path, {
-        content:
-          kind === 'text'
-            ? { text: { subject, text: '' } }
-            : { blocks: { subject, body: [newBlock('paragraph')] } },
-      })
-    }
+  /** A message's or a notice's content. A notice is never a template, and
+   * its title is always there: one left out is blank, and said missing. */
+  const setContent = (path: ActionPath, content: Content | NoticeContent) => {
+    if (action(path)?.do !== 'notify') return patch(path, { content })
+    if ('template' in content) return
     patch(path, {
       content:
-        kind === 'text'
-          ? { text: { text: '' } }
-          : kind === 'blocks'
-            ? { blocks: { body: [newBlock('paragraph')] } }
-            : { template: { name: '', variables: [] } },
+        'text' in content
+          ? { text: { ...content.text, subject: content.text.subject ?? '' } }
+          : { blocks: { ...content.blocks, subject: content.blocks.subject ?? '' } },
     })
   }
-  const setContent = (path: ActionPath, content: Content | NoticeContent) => patch(path, { content })
+  /** A message's content as `kind`: a text becomes blocks keeping its
+   * subject and its text as paragraphs (`asBlocks`), and is left as it is
+   * when it has an HTML version, which blocks do not keep — `useBlocks`'
+   * `start({ dropHtml: true })` drops it; anything else starts anew. A
+   * notice keeps its title, and is never a template. */
+  const setContentKind = (path: ActionPath, kind: 'text' | 'template' | 'blocks') => {
+    const now = action(path)
+    if (now?.do !== 'send' && now?.do !== 'notify') return
+    if (kind === 'blocks') {
+      if ('text' in now.content && now.content.text.html != null) return
+      return setContent(path, asBlocks(now.content))
+    }
+    if (now.do === 'notify') {
+      if (kind === 'template') return
+      const { subject } = 'text' in now.content ? now.content.text : now.content.blocks
+      return patch(path, { content: { text: { subject, text: '' } } })
+    }
+    patch(path, {
+      content: kind === 'text' ? { text: { text: '' } } : { template: { name: '', variables: [] } },
+    })
+  }
   /** The value of a message template's `index`th variable. */
   const setVariable = (path: ActionPath, index: number, value: string) => {
     const now = action(path)

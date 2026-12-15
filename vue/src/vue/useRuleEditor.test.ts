@@ -269,6 +269,33 @@ describe('useRuleEditor', () => {
     scope.stop()
   })
 
+  it('switches a message to blocks keeping what it says, and a notice keeps its shape', () => {
+    const { e, scope } = editor()
+    e.add([], 'send')
+    e.setContent([2], { text: { subject: 'S', text: 'Hello {{name}}\n\nBye' } })
+    e.setContentKind([2], 'blocks')
+    expect(e.action([2])).toMatchObject({
+      content: {
+        blocks: {
+          subject: 'S',
+          body: [
+            { block: 'paragraph', text: 'Hello {{name}}' },
+            { block: 'paragraph', text: 'Bye' },
+          ],
+        },
+      },
+    })
+    e.setContent([2], { text: { subject: 'S', text: 'Hi', html: '<p>Hi</p>' } })
+    e.setContentKind([2], 'blocks')
+    expect(e.action([2])).toMatchObject({ content: { text: { html: '<p>Hi</p>' } } })
+    e.add([], 'notify')
+    e.setContent([3], { template: { name: 'reminder', variables: [] } })
+    expect(e.action([3])).not.toMatchObject({ content: { template: {} } })
+    e.setContent([3], { blocks: { body: [] } })
+    expect(e.action([3])).toMatchObject({ content: { blocks: { subject: '', body: [] } } })
+    scope.stop()
+  })
+
   it('starts each optional part as a field turns it on', () => {
     const { e, scope } = editor()
     e.setDailyTimes('25:00')
