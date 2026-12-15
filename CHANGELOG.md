@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0 — unreleased
+## 0.20.0 — 2026-12-15
 
 Schedules on some days of the week, and a sweep that fires at every run.
 
