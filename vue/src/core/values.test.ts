@@ -66,6 +66,11 @@ describe('what a person types', () => {
     expect(lengthText(Number.NaN, 'm')).toBe('m')
     expect(lengthText(3, 'd')).toBe('3d')
     expect(readWhen('every 0m')).toEqual({ kind: 'every', n: 0, unit: 'm' })
-    expect(readWhen('daily 9:00 18:30')).toEqual({ kind: 'daily', times: ['9:00', '18:30'] })
+    expect(readWhen('daily 9:00 18:30')).toEqual({
+      kind: 'daily',
+      days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+      times: ['9:00', '18:30'],
+    })
+    expect(readWhen('daily fri mon 9:00')).toEqual({ kind: 'daily', days: ['mon', 'fri'], times: ['9:00'] })
   })
 })

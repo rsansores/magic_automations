@@ -6,7 +6,7 @@
 
 import type { Action, Aggregation, Definition, Formula, Interval, Listing } from './contract/types.js'
 import { readConditionGroup, type Clause, type Combinator, type Literal } from './condition.js'
-import { parseInterval, parseSchedule } from './durations.js'
+import { parseInterval, parseSchedule, WEEKDAYS } from './durations.js'
 import { arithmeticOf, parseWindow, sidesOf, walkList } from './formula.js'
 import { count, normalizeLocale } from './format.js'
 import type { Translate } from './i18n.js'
@@ -41,8 +41,9 @@ export interface Sentence {
   /** Each of its own calculated facts, and what it is: `open is the number
    * of orders_by_customer`. */
   facts: string[]
-  /** That a sweep fires once each time the condition becomes true; null
-   * for any other trigger. */
+  /** How a sweep with a condition fires: once each time the condition
+   * becomes true, or at every run while it holds; null for any other
+   * trigger. */
   enters: string | null
   /** What the AI is asked; null when it is not. */
   ask: string | null
@@ -264,7 +265,16 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
             interval: sayInterval(`${schedule.every.n}${schedule.every.unit}`, say),
           })
         : schedule?.kind === 'daily'
-          ? t('sentence.when.daily', { times: listFormat(schedule.times, locale, 'conjunction') })
+          ? schedule.days.length === WEEKDAYS.length
+            ? t('sentence.when.daily', { times: listFormat(schedule.times, locale, 'conjunction') })
+            : t('sentence.when.weekdays', {
+                days: listFormat(
+                  schedule.days.map((d) => t(`weekday.${d}`)),
+                  locale,
+                  'conjunction',
+                ),
+                times: listFormat(schedule.times, locale, 'conjunction'),
+              })
           : trigger.schedule
   } else when = t('sentence.when.manual')
 
@@ -285,7 +295,10 @@ export function sentenceOf(definition: Definition, say: Say): Sentence {
   const facts = [...own].map(([name, formula]) =>
     t('sentence.fact', { fact: names.fact(subject, name), formula }),
   )
-  const enters = trigger.on === 'sweep' && definition.condition ? t('sentence.enters') : null
+  const enters =
+    trigger.on === 'sweep' && definition.condition
+      ? t(trigger.fires === 'every_run' ? 'sentence.every_run' : 'sentence.enters')
+      : null
   const ask = definition.ask
     ? t('sentence.ask', {
         threshold: new Intl.NumberFormat(normalizeLocale(locale), { style: 'percent' }).format(

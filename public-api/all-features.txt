@@ -741,7 +741,9 @@ impl core::marker::UnsafeUnpin for magic_automations::engine::RunOutcome
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::RunOutcome
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::RunOutcome
 #[non_exhaustive] pub enum magic_automations::engine::Schedule
-pub magic_automations::engine::Schedule::Daily(alloc::vec::Vec<magic_automations::engine::TimeOfDay>)
+pub magic_automations::engine::Schedule::Daily
+pub magic_automations::engine::Schedule::Daily::days: magic_automations::engine::Weekdays
+pub magic_automations::engine::Schedule::Daily::times: alloc::vec::Vec<magic_automations::engine::TimeOfDay>
 pub magic_automations::engine::Schedule::Every(magic_automations::engine::Interval)
 impl core::clone::Clone for magic_automations::engine::Schedule
 pub fn magic_automations::engine::Schedule::clone(&self) -> Self
@@ -772,13 +774,49 @@ impl core::marker::Unpin for magic_automations::engine::Schedule
 impl core::marker::UnsafeUnpin for magic_automations::engine::Schedule
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Schedule
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Schedule
+#[non_exhaustive] pub enum magic_automations::engine::SweepFires
+pub magic_automations::engine::SweepFires::Entering
+pub magic_automations::engine::SweepFires::EveryRun
+impl magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::is_entering(&self) -> bool
+impl core::clone::Clone for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::SweepFires
+impl core::cmp::PartialEq for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::eq(&self, &Self) -> bool
+impl core::default::Default for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::default() -> Self
+impl core::fmt::Debug for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for magic_automations::engine::SweepFires
+impl core::marker::StructuralPartialEq for magic_automations::engine::SweepFires
+impl serde_core::ser::Serialize for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl utoipa::PartialSchema for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>
+impl utoipa::ToSchema for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::name() -> alloc::borrow::Cow<'static, str>
+pub fn magic_automations::engine::SweepFires::schemas(&mut alloc::vec::Vec<(alloc::string::String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>)
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::SweepFires
+pub fn magic_automations::engine::SweepFires::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::SweepFires
+impl core::marker::Send for magic_automations::engine::SweepFires
+impl core::marker::Sync for magic_automations::engine::SweepFires
+impl core::marker::Unpin for magic_automations::engine::SweepFires
+impl core::marker::UnsafeUnpin for magic_automations::engine::SweepFires
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::SweepFires
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::SweepFires
 #[non_exhaustive] pub enum magic_automations::engine::Trigger
 pub magic_automations::engine::Trigger::Event
 pub magic_automations::engine::Trigger::Event::key: magic_automations::engine::EventKey
 pub magic_automations::engine::Trigger::Event::types: alloc::vec::Vec<alloc::string::String>
 pub magic_automations::engine::Trigger::Manual
 pub magic_automations::engine::Trigger::Sweep
+pub magic_automations::engine::Trigger::Sweep::fires: magic_automations::engine::SweepFires
 pub magic_automations::engine::Trigger::Sweep::schedule: magic_automations::engine::Schedule
+impl magic_automations::engine::Trigger
+pub fn magic_automations::engine::Trigger::sweep(magic_automations::engine::Schedule) -> Self
+pub fn magic_automations::engine::Trigger::sweep_every_run(magic_automations::engine::Schedule) -> Self
 impl core::clone::Clone for magic_automations::engine::Trigger
 pub fn magic_automations::engine::Trigger::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::Trigger
@@ -835,6 +873,39 @@ impl core::marker::Unpin for magic_automations::engine::UnlistedKind
 impl core::marker::UnsafeUnpin for magic_automations::engine::UnlistedKind
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::UnlistedKind
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::UnlistedKind
+pub enum magic_automations::engine::Weekday
+pub magic_automations::engine::Weekday::Friday
+pub magic_automations::engine::Weekday::Monday
+pub magic_automations::engine::Weekday::Saturday
+pub magic_automations::engine::Weekday::Sunday
+pub magic_automations::engine::Weekday::Thursday
+pub magic_automations::engine::Weekday::Tuesday
+pub magic_automations::engine::Weekday::Wednesday
+impl magic_automations::engine::Weekday
+pub const magic_automations::engine::Weekday::ALL: [magic_automations::engine::Weekday; 7]
+pub fn magic_automations::engine::Weekday::word(self) -> &'static str
+impl core::clone::Clone for magic_automations::engine::Weekday
+pub fn magic_automations::engine::Weekday::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Weekday
+impl core::cmp::Ord for magic_automations::engine::Weekday
+pub fn magic_automations::engine::Weekday::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for magic_automations::engine::Weekday
+pub fn magic_automations::engine::Weekday::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for magic_automations::engine::Weekday
+pub fn magic_automations::engine::Weekday::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for magic_automations::engine::Weekday
+pub fn magic_automations::engine::Weekday::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::engine::Weekday
+pub fn magic_automations::engine::Weekday::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::engine::Weekday
+impl core::marker::StructuralPartialEq for magic_automations::engine::Weekday
+impl core::marker::Freeze for magic_automations::engine::Weekday
+impl core::marker::Send for magic_automations::engine::Weekday
+impl core::marker::Sync for magic_automations::engine::Weekday
+impl core::marker::Unpin for magic_automations::engine::Weekday
+impl core::marker::UnsafeUnpin for magic_automations::engine::Weekday
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Weekday
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Weekday
 #[non_exhaustive] pub struct magic_automations::engine::AiCondition
 pub magic_automations::engine::AiCondition::facts: alloc::vec::Vec<alloc::string::String>
 pub magic_automations::engine::AiCondition::fields: alloc::vec::Vec<alloc::string::String>
@@ -2398,6 +2469,33 @@ impl core::marker::Unpin for magic_automations::engine::WaitingApproval
 impl core::marker::UnsafeUnpin for magic_automations::engine::WaitingApproval
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::WaitingApproval
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::WaitingApproval
+pub struct magic_automations::engine::Weekdays(_)
+impl magic_automations::engine::Weekdays
+pub const magic_automations::engine::Weekdays::ALL: magic_automations::engine::Weekdays
+pub fn magic_automations::engine::Weekdays::contains(self, magic_automations::engine::Weekday) -> bool
+pub fn magic_automations::engine::Weekdays::is_empty(self) -> bool
+pub fn magic_automations::engine::Weekdays::iter(self) -> impl core::iter::traits::iterator::Iterator<Item = magic_automations::engine::Weekday>
+pub fn magic_automations::engine::Weekdays::of(impl core::iter::traits::collect::IntoIterator<Item = magic_automations::engine::Weekday>) -> Self
+impl core::clone::Clone for magic_automations::engine::Weekdays
+pub fn magic_automations::engine::Weekdays::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::Weekdays
+impl core::cmp::PartialEq for magic_automations::engine::Weekdays
+pub fn magic_automations::engine::Weekdays::eq(&self, &Self) -> bool
+impl core::default::Default for magic_automations::engine::Weekdays
+pub fn magic_automations::engine::Weekdays::default() -> Self
+impl core::fmt::Debug for magic_automations::engine::Weekdays
+pub fn magic_automations::engine::Weekdays::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for magic_automations::engine::Weekdays
+pub fn magic_automations::engine::Weekdays::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for magic_automations::engine::Weekdays
+impl core::marker::StructuralPartialEq for magic_automations::engine::Weekdays
+impl core::marker::Freeze for magic_automations::engine::Weekdays
+impl core::marker::Send for magic_automations::engine::Weekdays
+impl core::marker::Sync for magic_automations::engine::Weekdays
+impl core::marker::Unpin for magic_automations::engine::Weekdays
+impl core::marker::UnsafeUnpin for magic_automations::engine::Weekdays
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Weekdays
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Weekdays
 pub const magic_automations::engine::LONGEST_NAME: usize
 pub const magic_automations::engine::SCHEMA_VERSION: i32
 pub trait magic_automations::engine::ActionExecutor: core::marker::Send + core::marker::Sync

@@ -872,7 +872,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     let facts = Facts::new(Catalog::introspect(&pool, "automations_reader").await?);
     let engine = Engine::builder(pool, facts).build();
 
-    let overdue = Definition::new("customers", Trigger::Sweep { schedule: "daily 09:00".parse()? })
+    let overdue = Definition::new("customers", Trigger::sweep("daily 09:00".parse()?))
         .condition("days_overdue > 0")
         .guards(
             Guards::default()
@@ -906,7 +906,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 | Trigger | Runs | Fires for |
 |---|---|---|
 | `Event { types, key }` | each event of those types of the rule's owner (`Event::owner`), handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
-| `Sweep { schedule }` | at each tick: `every 15m`, `daily 09:00 18:30`, in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it |
+| `Sweep { schedule, fires }` | at each tick: `every 15m`, `daily 09:00 18:30`, `daily mon wed fri 09:00` (on those days alone), in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it; with `fires: EveryRun` (`"fires": "every_run"`), every row it holds of, at every sweep. `Trigger::sweep(schedule)` and `Trigger::sweep_every_run(schedule)` make one |
 | `Manual` | only when asked | — |
 
 Any active rule runs when asked, too: `Engine::run(rule, keys, request,

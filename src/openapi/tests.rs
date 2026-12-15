@@ -563,6 +563,8 @@ fn the_least() -> Vec<Value> {
     vec![
         least(json!({"on": "sweep", "schedule": "daily 09:00 18:30"})),
         least(json!({"on": "sweep", "schedule": "every 15m"})),
+        least(json!({"on": "sweep", "schedule": "daily mon wed fri 09:00", "fires": "every_run"})),
+        least(json!({"on": "sweep", "schedule": "daily sun 09:00", "fires": "entering"})),
         least(json!({"on": "manual"})),
         least(json!({"on": "event", "types": ["a.b"], "key": "subject"})),
         least(json!({"on": "event", "types": ["a.b"]})),
@@ -913,6 +915,13 @@ fn each_pattern_takes_what_the_engine_reads() {
         "daily 9:00",
         "hourly",
         "every 15m daily",
+        "daily mon wed fri 09:00",
+        "daily sun  08:00 20:30",
+        "daily mon tue wed thu fri sat sun 09:00",
+        "daily mon",
+        "daily 09:00 mon",
+        "daily monday 09:00",
+        "daily mon mon 09:00",
     ]));
     let cases: [Case; 4] = [
         (
@@ -937,8 +946,9 @@ fn each_pattern_takes_what_the_engine_reads() {
     for (name, reads, texts) in cases {
         let pattern = pattern(name);
         for text in texts {
-            // Two times of day alike are said, not patterned.
-            if text == "daily 09:00 09:00" {
+            // Two times of day, or days of the week, alike are said, not
+            // patterned.
+            if text == "daily 09:00 09:00" || text == "daily mon mon 09:00" {
                 continue;
             }
             assert_eq!(pattern.is_match(&text), reads(&text), "{name}: `{text}`");

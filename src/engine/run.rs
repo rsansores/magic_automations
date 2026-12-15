@@ -374,7 +374,7 @@ impl Engine {
                     continue;
                 }
             };
-            let Trigger::Sweep { schedule } = &rule.definition.trigger else {
+            let Trigger::Sweep { schedule, .. } = &rule.definition.trigger else {
                 continue;
             };
             let zone = &rule.definition.time_zone;
@@ -1043,7 +1043,7 @@ async fn gate(
         .bind(firing.version)
         .bind(firing.subject)
         .bind(firing.window)
-        .bind(sweep)
+        .bind(sweep && definition.trigger.fires_on_entering())
         .bind(guards.cooldown.is_some())
         .bind(clamped(now - Duration::from_secs(60 * 60)))
         .bind(guards.max_per_hour.map_or(0, i64::from))
@@ -1077,8 +1077,10 @@ pub(crate) fn worth_retrying(error: &Error) -> bool {
     }
 }
 
-/// What a sweep found changed: the rows that entered the state since the
-/// last sweep; those that left it are no longer held.
+/// What a sweep fires for: the rows that entered the state since the last
+/// sweep, or, for one that fires at every run, every row in it. Those that
+/// left it are no longer held either way, so that an edit back to firing
+/// on entering finds which rows are in the state.
 async fn transitions(
     conn: &mut PgConnection,
     rule: &Rule,
@@ -1101,6 +1103,9 @@ async fn transitions(
         .bind(left)
         .execute(&mut *conn)
         .await?;
+    }
+    if !rule.definition.trigger.fires_on_entering() {
+        return Ok(holds);
     }
     Ok(holds
         .into_iter()

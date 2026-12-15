@@ -11,7 +11,7 @@ use std::str::FromStr;
 /// ```
 /// use magic_automations::engine::{Action, Definition, Guards, Interval, Schedule, Trigger};
 ///
-/// let rule = Definition::new("customers", Trigger::Sweep { schedule: "daily 09:00".parse().unwrap() })
+/// let rule = Definition::new("customers", Trigger::sweep("daily 09:00".parse().unwrap()))
 ///     .condition("days_overdue > 0")
 ///     .guards(Guards::default().cooldown(Interval::days(7)).max_per_run(500))
 ///     .action(Action::notify("collections", "{{name}} is overdue", "{{name}} owes {{balance}}."))
@@ -431,14 +431,51 @@ pub enum Trigger {
         key: EventKey,
     },
     /// A sweep of every row, on a schedule, that fires for a row when the
-    /// condition becomes true of it: once each time it enters the state,
-    /// not at every sweep it stays in it.
+    /// condition becomes true of it — once each time it enters the state,
+    /// not at every sweep it stays in it — or, as `fires` says, at every
+    /// sweep it holds of the row.
     Sweep {
         /// When it sweeps.
         schedule: Schedule,
+        /// Which rows a sweep fires for: those that entered the state since
+        /// the last one, unless it says every one.
+        #[serde(default, skip_serializing_if = "SweepFires::is_entering")]
+        fires: SweepFires,
     },
     /// Only when asked to.
     Manual,
+}
+
+impl Trigger {
+    /// A sweep on `schedule` that fires for the rows that entered the
+    /// state since the last one.
+    pub fn sweep(schedule: Schedule) -> Self {
+        Trigger::Sweep {
+            schedule,
+            fires: SweepFires::Entering,
+        }
+    }
+
+    /// A sweep on `schedule` that fires for every row the condition holds
+    /// of, at every sweep.
+    pub fn sweep_every_run(schedule: Schedule) -> Self {
+        Trigger::Sweep {
+            schedule,
+            fires: SweepFires::EveryRun,
+        }
+    }
+
+    /// Whether it is a sweep that fires for the rows that entered the
+    /// state alone, and so keeps which rows are in it.
+    pub(crate) fn fires_on_entering(&self) -> bool {
+        matches!(
+            self,
+            Trigger::Sweep {
+                fires: SweepFires::Entering,
+                ..
+            }
+        )
+    }
 }
 
 /// Where an event names the rows of the subject it is about: a value of the
@@ -457,6 +494,27 @@ pub enum EventKey {
     Body(String),
 }
 
+/// Which rows a sweep fires for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SweepFires {
+    /// Each row the condition became true of since the last sweep: once
+    /// each time it enters the state. A rule that does not say fires so.
+    #[default]
+    Entering,
+    /// Each row the condition is true of, at every sweep.
+    EveryRun,
+}
+
+impl SweepFires {
+    /// Whether it fires for the rows that entered the state alone.
+    pub fn is_entering(&self) -> bool {
+        *self == SweepFires::Entering
+    }
+}
+
 /// When a sweep runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
@@ -466,15 +524,106 @@ pub enum Schedule {
     /// the rule's time zone: `every 15m`. One minute at least. `every 24h`
     /// is midnight UTC; a time of day of the rule's zone is `daily`.
     Every(Interval),
-    /// At these times of each day, in the rule's time zone: `daily 09:00`,
-    /// `daily 08:00 14:00`.
-    Daily(Vec<TimeOfDay>),
+    /// At these times of these days of the week, in the rule's time zone:
+    /// `daily 09:00` every day, `daily mon wed fri 08:00 14:00` on three.
+    Daily {
+        /// The days it runs on.
+        days: Weekdays,
+        /// The times of each of them it runs at.
+        times: Vec<TimeOfDay>,
+    },
 }
 
 /// Text that is no [`Schedule`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{0}` is no schedule: write `every <interval>` (`every 15m`, one minute at least) or `daily` and times of day (`daily 09:00 18:30`)")]
+#[error("`{0}` is no schedule: write `every <interval>` (`every 15m`, one minute at least) or `daily`, the days of the week if not all of them, and times of day (`daily 09:00 18:30`, `daily mon wed fri 09:00`)")]
 pub struct ScheduleError(String);
+
+/// A day of the week.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Weekday {
+    /// `mon`.
+    Monday,
+    /// `tue`.
+    Tuesday,
+    /// `wed`.
+    Wednesday,
+    /// `thu`.
+    Thursday,
+    /// `fri`.
+    Friday,
+    /// `sat`.
+    Saturday,
+    /// `sun`.
+    Sunday,
+}
+
+impl Weekday {
+    /// Monday to Sunday.
+    pub const ALL: [Weekday; 7] = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+
+    /// How a schedule writes it: `mon`.
+    pub fn word(self) -> &'static str {
+        ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][self.index()]
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        Weekday::ALL.into_iter().find(|d| d.word() == word)
+    }
+}
+
+/// Some days of the week: those a daily schedule runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Weekdays(u8);
+
+impl Weekdays {
+    /// Every day of the week.
+    pub const ALL: Weekdays = Weekdays(0b111_1111);
+
+    /// These days.
+    pub fn of(days: impl IntoIterator<Item = Weekday>) -> Self {
+        Weekdays(days.into_iter().fold(0, |bits, d| bits | 1 << d.index()))
+    }
+
+    /// Whether it holds `day`.
+    pub fn contains(self, day: Weekday) -> bool {
+        self.0 & 1 << day.index() != 0
+    }
+
+    /// Its days, Monday first.
+    pub fn iter(self) -> impl Iterator<Item = Weekday> {
+        Weekday::ALL.into_iter().filter(move |d| self.contains(*d))
+    }
+
+    /// Whether it holds no day.
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Its days as ISO 8601 numbers them, as PostgreSQL's `isodow` does:
+    /// Monday is 1, Sunday 7.
+    pub(crate) fn iso(self) -> Vec<i32> {
+        self.iter().map(|d| d.index() as i32 + 1).collect()
+    }
+}
+
+impl Default for Weekdays {
+    fn default() -> Self {
+        Weekdays::ALL
+    }
+}
 
 impl ScheduleError {
     /// What it says after the text it quotes: what tells it from another
@@ -502,12 +651,28 @@ impl FromStr for Schedule {
                 }
                 Schedule::Every(interval)
             }
-            Some("daily") => Schedule::Daily(
-                words
-                    .map(str::parse)
-                    .collect::<Result<_, _>>()
-                    .map_err(|_| error())?,
-            ),
+            Some("daily") => {
+                let mut words = words.peekable();
+                let mut days = Vec::new();
+                while let Some(day) = words.peek().and_then(|w| Weekday::of_word(w)) {
+                    if days.contains(&day) {
+                        return Err(error());
+                    }
+                    days.push(day);
+                    words.next();
+                }
+                Schedule::Daily {
+                    days: if days.is_empty() {
+                        Weekdays::ALL
+                    } else {
+                        Weekdays::of(days)
+                    },
+                    times: words
+                        .map(str::parse)
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| error())?,
+                }
+            }
             _ => return Err(error()),
         };
         if schedule.is_valid() {
@@ -525,11 +690,14 @@ impl Schedule {
     pub(crate) fn is_valid(&self) -> bool {
         match self {
             Schedule::Every(interval) => interval.is_valid() && interval.duration().as_secs() >= 60,
-            Schedule::Daily(times) => {
+            Schedule::Daily { days, times } => {
                 let mut sorted = times.clone();
                 sorted.sort();
                 sorted.dedup();
-                !times.is_empty() && times.len() <= Self::MOST_TIMES && sorted.len() == times.len()
+                !days.is_empty()
+                    && !times.is_empty()
+                    && times.len() <= Self::MOST_TIMES
+                    && sorted.len() == times.len()
             }
         }
     }
@@ -539,8 +707,11 @@ impl fmt::Display for Schedule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Schedule::Every(interval) => write!(f, "every {interval}"),
-            Schedule::Daily(times) => {
+            Schedule::Daily { days, times } => {
                 f.write_str("daily")?;
+                if *days != Weekdays::ALL {
+                    days.iter().try_for_each(|d| write!(f, " {}", d.word()))?;
+                }
                 times.iter().try_for_each(|t| write!(f, " {t}"))
             }
         }
@@ -1090,8 +1261,8 @@ impl Variable {
 /// is refused at its path.
 mod shapes {
     use super::{
-        Action, Block, Channel, Content, EventKey, Interval, NoticeContent, Row, Schedule, Trigger,
-        Variable,
+        Action, Block, Channel, Content, EventKey, Interval, NoticeContent, Row, Schedule,
+        SweepFires, Trigger, Variable,
     };
     use crate::strict::{externally_tagged, internally_tagged};
     use serde::{Deserialize, Deserializer};
@@ -1106,6 +1277,8 @@ mod shapes {
         },
         Sweep {
             schedule: Schedule,
+            #[serde(default)]
+            fires: SweepFires,
         },
         Manual {},
     }
@@ -1375,9 +1548,67 @@ mod tests {
             "daily 24:00",
             "daily 09:00 09:00",
             "hourly",
+            "daily mon",
+            "daily mon mon 09:00",
+            "daily 09:00 mon",
+            "daily monday 09:00",
+            "every 15m mon",
         ] {
             assert!(refused.parse::<Schedule>().is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_daily_schedule_names_its_weekdays_unless_it_runs_on_all() {
+        let three: Schedule = "daily fri mon wed 09:00 18:30".parse().unwrap();
+        assert_eq!(
+            three,
+            Schedule::Daily {
+                days: Weekdays::of([Weekday::Monday, Weekday::Wednesday, Weekday::Friday]),
+                times: vec!["09:00".parse().unwrap(), "18:30".parse().unwrap()],
+            }
+        );
+        assert_eq!(three.to_string(), "daily mon wed fri 09:00 18:30");
+        assert_eq!(three.to_string().parse::<Schedule>(), Ok(three));
+        let all: Schedule = "daily mon tue wed thu fri sat sun 09:00".parse().unwrap();
+        assert_eq!(all, "daily 09:00".parse().unwrap());
+        assert_eq!(all.to_string(), "daily 09:00");
+        let none = Schedule::Daily {
+            days: Weekdays::of([]),
+            times: vec!["09:00".parse().unwrap()],
+        };
+        assert!(!none.is_valid(), "at least one day");
+        assert_eq!(
+            Weekdays::of([Weekday::Monday, Weekday::Sunday]).iso(),
+            [1, 7]
+        );
+    }
+
+    #[test]
+    fn a_stored_sweep_without_fires_fires_on_entering() {
+        let stored = serde_json::json!({"on": "sweep", "schedule": "daily 09:00"});
+        let read: Trigger = crate::strict::read(stored.clone()).unwrap();
+        assert_eq!(read, Trigger::sweep("daily 09:00".parse().unwrap()));
+        assert!(read.fires_on_entering());
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            stored,
+            "written as it was"
+        );
+
+        let every = serde_json::json!({
+            "on": "sweep", "schedule": "daily mon 09:00", "fires": "every_run"
+        });
+        let read: Trigger = crate::strict::read(every.clone()).unwrap();
+        assert_eq!(
+            read,
+            Trigger::sweep_every_run("daily mon 09:00".parse().unwrap())
+        );
+        assert!(!read.fires_on_entering());
+        assert_eq!(serde_json::to_value(&read).unwrap(), every);
+        let refused =
+            serde_json::json!({"on": "sweep", "schedule": "daily 09:00", "fires": "often"});
+        assert!(crate::strict::read::<Trigger>(refused).is_err());
     }
 
     #[test]

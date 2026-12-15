@@ -98,6 +98,37 @@ describe('useRuleEditor', () => {
     scope.stop()
   })
 
+  it('names the days of a daily sweep and which rows it fires for, each kept as the other changes', () => {
+    const { e, scope } = editor()
+    e.setDailyTimes('09:00')
+    e.setFires('every_run')
+    expect(e.fires.value).toBe('every_run')
+    for (const day of ['sat', 'sun'] as const) e.toggleWeekday(day, false)
+    expect(e.draft.value.trigger).toEqual({
+      on: 'sweep',
+      schedule: 'daily mon tue wed thu fri 09:00',
+      fires: 'every_run',
+    })
+    e.setDailyTimes('18:00 08:00')
+    expect(e.draft.value.trigger).toEqual({
+      on: 'sweep',
+      schedule: 'daily mon tue wed thu fri 08:00 18:00',
+      fires: 'every_run',
+    })
+    for (const day of ['tue', 'wed', 'thu', 'fri'] as const) e.toggleWeekday(day, false)
+    e.toggleWeekday('mon', false)
+    // One day at least: the last is never taken away.
+    expect(e.schedule.value).toMatchObject({ days: ['mon'] })
+    e.toggleWeekday('sun', true)
+    expect(e.draft.value.trigger).toMatchObject({ schedule: 'daily mon sun 08:00 18:00' })
+    e.setFires('entering')
+    expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'daily mon sun 08:00 18:00' })
+    expect(e.fires.value).toBe('entering')
+    e.setEvery(1, 'h')
+    expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'every 1h' })
+    scope.stop()
+  })
+
   it('changes the trigger, the schedule and what the AI is asked', () => {
     const { e, scope } = editor()
     e.setEvery(1, 'h')
@@ -110,7 +141,11 @@ describe('useRuleEditor', () => {
     e.setDailyTimes('18:30, 09:00')
     expect(e.draft.value.trigger).toEqual({ on: 'sweep', schedule: 'daily 09:00 18:30' })
     e.setDailyTimes('9:00')
-    expect(e.schedule.value).toEqual({ kind: 'daily', times: ['9:00'] })
+    expect(e.schedule.value).toEqual({
+      kind: 'daily',
+      days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+      times: ['9:00'],
+    })
     e.setTrigger('event')
     e.setEvents(['customer.created.v1'])
     expect(e.draft.value.trigger).toEqual({ on: 'event', types: ['customer.created.v1'], key: 'subject' })

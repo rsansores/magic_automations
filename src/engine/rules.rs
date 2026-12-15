@@ -1039,7 +1039,7 @@ async fn first_tick(
     after: std::time::SystemTime,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     match &definition.trigger {
-        Trigger::Sweep { schedule } => {
+        Trigger::Sweep { schedule, .. } => {
             let next = time::next_tick(conn, schedule, &definition.time_zone, after).await?;
             Ok(Some(clamped(next)))
         }

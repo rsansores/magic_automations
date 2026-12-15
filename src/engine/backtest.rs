@@ -87,7 +87,8 @@ impl Engine {
     /// Tests `rule`'s current version against the period from `from` up to
     /// `to`: the rows it would have fired for, each time, had it been
     /// active — a sweep rule at each tick of its schedule, firing when a
-    /// row entered the state; an event rule at each event the
+    /// row entered the state, or for every row in it for one that fires at
+    /// every run; an event rule at each event the
     /// [`History`](super::History) has of the period for the rule's owner
     /// ([`History::events`](super::History::events)). Its cooldown, its
     /// most per hour and its most per run hold it back as they would have.
@@ -140,7 +141,7 @@ impl Engine {
         };
         let definition = &rule.definition;
         let guards = &definition.guards;
-        let sweep = matches!(definition.trigger, Trigger::Sweep { .. });
+        let entering = definition.trigger.fires_on_entering();
         let mut holding = BTreeSet::new();
         let mut last = BTreeMap::new();
         let mut hour: VecDeque<SystemTime> = VecDeque::new();
@@ -157,7 +158,7 @@ impl Engine {
                 )
                 .await?;
             let holds: Vec<_> = rows.iter().filter(|r| r.holds()).collect();
-            let candidates: Vec<_> = if sweep {
+            let candidates: Vec<_> = if entering {
                 // The rows still in the state stay; those that entered join
                 // them as they are decided, as a sweep records them.
                 let now: BTreeSet<String> = holds.iter().map(|r| key_text(r.key())).collect();
@@ -228,7 +229,7 @@ impl Engine {
         };
         let definition = &rule.definition;
         let moments = match &definition.trigger {
-            Trigger::Sweep { schedule } => {
+            Trigger::Sweep { schedule, .. } => {
                 let mut conn = self.pool().acquire().await?;
                 time::ticks(
                     &mut conn,

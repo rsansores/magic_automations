@@ -1055,7 +1055,7 @@ fn trigger(trigger: &Trigger, key_columns: usize) -> Result<(), Invalid> {
                 }
             }
         }
-        Trigger::Sweep { schedule } => {
+        Trigger::Sweep { schedule, .. } => {
             if !schedule.is_valid() {
                 return Err(Invalid::new(
                     InvalidCode::Schedule,

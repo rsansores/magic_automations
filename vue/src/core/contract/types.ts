@@ -8,7 +8,7 @@
  * ```
  * use magic_automations::engine::{Action, Definition, Guards, Interval, Schedule, Trigger};
  *
- * let rule = Definition::new("customers", Trigger::Sweep { schedule: "daily 09:00".parse().unwrap() })
+ * let rule = Definition::new("customers", Trigger::sweep("daily 09:00".parse().unwrap()))
  *     .condition("days_overdue > 0")
  *     .guards(Guards::default().cooldown(Interval::days(7)).max_per_run(500))
  *     .action(Action::notify("collections", "{{name}} is overdue", "{{name}} owes {{balance}}."))
@@ -74,7 +74,12 @@ key: EventKey, } | { "on": "sweep",
 /**
  * When it sweeps.
  */
-schedule: Schedule, } | { "on": "manual" };
+schedule: Schedule, 
+/**
+ * Which rows a sweep fires for: those that entered the state since
+ * the last one, unless it says every one.
+ */
+fires?: SweepFires, } | { "on": "manual" };
 
 /**
  * A calculated fact of a rule: a name on the rule's subject, the value of
@@ -286,6 +291,11 @@ export type EventKey = "subject" | { "body": string };
  * When a sweep runs.
  */
 export type Schedule = string;
+
+/**
+ * Which rows a sweep fires for.
+ */
+export type SweepFires = "entering" | "every_run";
 
 /**
  * A time of day, to the minute: `09:00`, `21:30`.

@@ -67,9 +67,7 @@ fn facts() -> Facts {
 fn definitions() -> Vec<(&'static str, Definition)> {
     let lapsed = Definition::new(
         "customers",
-        Trigger::Sweep {
-            schedule: "daily 09:00".parse().unwrap(),
-        },
+        Trigger::sweep("daily 09:00".parse().unwrap()),
     )
     .condition(r#"vip == true && district.name in ["North", "South"] && orders_30d == 0"#)
     .guards(
@@ -1604,6 +1602,7 @@ fn the_packages_types_are_generated_from_these() {
         (Window::docs(), Window::decl(&cfg)),
         (EventKey::docs(), EventKey::decl(&cfg)),
         (Schedule::docs(), Schedule::decl(&cfg)),
+        (SweepFires::docs(), SweepFires::decl(&cfg)),
         (TimeOfDay::docs(), TimeOfDay::decl(&cfg)),
         (Interval::docs(), Interval::decl(&cfg)),
         (Guards::docs(), Guards::decl(&cfg)),

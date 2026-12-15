@@ -29,14 +29,16 @@ fn step(schedule: &Schedule) -> Option<i64> {
                 .unwrap_or(i64::MAX)
                 .max(1),
         ),
-        Schedule::Daily(_) => None,
+        Schedule::Daily { .. } => None,
     }
 }
 
-fn times(schedule: &Schedule) -> Vec<String> {
+/// A daily schedule's times of day, as PostgreSQL's `time` reads them, and
+/// its days, as its `isodow` numbers them.
+fn times(schedule: &Schedule) -> (Vec<String>, Vec<i32>) {
     match schedule {
-        Schedule::Daily(times) => times.iter().map(|t| t.sql()).collect(),
-        Schedule::Every(_) => Vec::new(),
+        Schedule::Daily { days, times } => (times.iter().map(|t| t.sql()).collect(), days.iso()),
+        Schedule::Every(_) => (Vec::new(), Vec::new()),
     }
 }
 
@@ -51,17 +53,21 @@ pub(crate) async fn latest_tick(
         return Ok(Some(from_micros(micros(now).div_euclid(step) * step)));
     }
     let (z, zone) = zone(3, time_zone);
+    let (times, days) = times(schedule);
+    // A week back holds a tick of any day the schedule runs on.
     let latest: Option<DateTime<Utc>> = sqlx::query_scalar(&format!(
         "SELECT max(t) FROM ( \
              SELECT ((d + a) AT TIME ZONE {z}) AS t \
              FROM unnest($2::text[]::time[]) a, \
                   (SELECT (($1::timestamptz AT TIME ZONE {z})::date - k) AS d \
-                   FROM generate_series(0, 1) k) days) s \
+                   FROM generate_series(0, 7) k) days \
+             WHERE extract(isodow FROM d)::int = ANY ($4)) s \
          WHERE t <= $1"
     ))
     .bind(clamped(now))
-    .bind(times(schedule))
+    .bind(times)
     .bind(zone)
+    .bind(days)
     .fetch_one(conn)
     .await?;
     Ok(latest.map(Into::into))
@@ -83,17 +89,21 @@ pub(crate) async fn next_tick(
         ));
     }
     let (z, zone) = zone(3, time_zone);
+    let (times, days) = times(schedule);
+    // A week ahead holds a tick of any day the schedule runs on.
     let next: DateTime<Utc> = sqlx::query_scalar(&format!(
         "SELECT min(t) FROM ( \
              SELECT ((d + a) AT TIME ZONE {z}) AS t \
              FROM unnest($2::text[]::time[]) a, \
                   (SELECT (($1::timestamptz AT TIME ZONE {z})::date + k) AS d \
-                   FROM generate_series(0, 2) k) days) s \
+                   FROM generate_series(0, 8) k) days \
+             WHERE extract(isodow FROM d)::int = ANY ($4)) s \
          WHERE t > $1"
     ))
     .bind(clamped(after))
-    .bind(times(schedule))
+    .bind(times)
     .bind(zone)
+    .bind(days)
     .fetch_one(conn)
     .await?;
     Ok(next.into())
@@ -120,19 +130,22 @@ pub(crate) async fn ticks(
         return Ok(out);
     }
     let (z, zone) = zone(4, time_zone);
+    let (times, days) = times(schedule);
     let ticks: Vec<DateTime<Utc>> = sqlx::query_scalar(&format!(
         "SELECT t FROM ( \
              SELECT ((d::date + a) AT TIME ZONE {z}) AS t \
              FROM generate_series(($1::timestamptz AT TIME ZONE {z})::date, \
                                   ($2::timestamptz AT TIME ZONE {z})::date, interval '1 day') d, \
-                  unnest($3::text[]::time[]) a) s \
+                  unnest($3::text[]::time[]) a \
+             WHERE extract(isodow FROM d::date)::int = ANY ($6)) s \
          WHERE t > $1 AND t <= $2 ORDER BY t LIMIT $5"
     ))
     .bind(clamped(from))
     .bind(clamped(to))
-    .bind(times(schedule))
+    .bind(times)
     .bind(zone)
     .bind(i64::try_from(most).unwrap_or(i64::MAX))
+    .bind(days)
     .fetch_all(conn)
     .await?;
     Ok(ticks.into_iter().map(Into::into).collect())
