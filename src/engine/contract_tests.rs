@@ -99,11 +99,7 @@ fn definitions() -> Vec<(&'static str, Definition)> {
     .action(Action::FollowUp {
         after: Interval::days(3),
         recheck: Some("orders_30d == 0".into()),
-        then: vec![Action::Notify {
-            audience: "sales".into(),
-            title: "{{name}} still has not ordered".into(),
-            body: "{{name}}, of {{district.name}}, has not ordered in 33 days.".into(),
-        }],
+        then: vec![Action::notify("sales", "{{name}} still has not ordered", "{{name}}, of {{district.name}}, has not ordered in 33 days.")],
     })
     .time_zone("America/Mexico_City");
 
@@ -148,15 +144,47 @@ fn definitions() -> Vec<(&'static str, Definition)> {
         }],
     });
 
-    let welcome = Definition::new("customers", Trigger::Manual).action(Action::Send {
-        channel: Channel::Chat,
-        to: "sales".into(),
-        content: Content::Text {
-            subject: None,
-            text: "Say hello to {{name}}.".into(),
-            html: None,
-        },
-    });
+    let welcome = Definition::new("customers", Trigger::Manual)
+        .action(Action::Send {
+            channel: Channel::Chat,
+            to: "sales".into(),
+            content: Content::Text {
+                subject: None,
+                text: "Say hello to {{name}}.".into(),
+                html: None,
+            },
+        })
+        .action(Action::Send {
+            channel: Channel::Email,
+            to: "welcome@example.com".into(),
+            content: Content::Blocks {
+                subject: Some("Welcome, {{name}}".into()),
+                body: vec![
+                    Block::Heading {
+                        text: "Welcome, {{name}}".into(),
+                    },
+                    Block::Paragraph {
+                        text: "Your account is ready.\nThis is what we have:".into(),
+                    },
+                    Block::Table {
+                        rows: vec![Row::new("Name", "{{name}}"), Row::new("Customer", "{{id}}")],
+                    },
+                    Block::Button {
+                        label: "Open your account".into(),
+                        url: "https://example.com/customers/{{id}}".into(),
+                    },
+                ],
+            },
+        })
+        .action(Action::Notify {
+            audience: "sales".into(),
+            content: NoticeContent::Blocks {
+                subject: "{{name}} joined".into(),
+                body: vec![Block::Paragraph {
+                    text: "Say hello to {{name}}.".into(),
+                }],
+            },
+        });
 
     vec![
         ("Lapsed VIP customers", lapsed),
@@ -588,11 +616,7 @@ fn the_json_the_package_reads_is_the_contract() {
     let invalid = check(
         &Definition::new("customers", Trigger::Manual)
             .condition("orders_30d > \"many\"")
-            .action(Action::Notify {
-                audience: "sales".into(),
-                title: "t".into(),
-                body: "b".into(),
-            }),
+            .action(Action::notify("sales", "t", "b")),
         &facts,
         &[],
         Mode::Run,
@@ -674,11 +698,11 @@ fn what_an_editor_saves_is_the_contract() {
                 week.clone().filter("status == 'paid'").into(),
             ))
             .condition("spent_30d > 100.0 && orders_7d > 2 && paid_7d == 0")
-            .action(Action::Notify {
-                audience: "sales".into(),
-                title: "{{name}}".into(),
-                body: "{{district.customers_count}}".into(),
-            }),
+            .action(Action::notify(
+                "sales",
+                "{{name}}",
+                "{{district.customers_count}}",
+            )),
     )
     .create(SharedFact::new("customers", "orders_7d", week.into()))
     .update(SharedFact::new(
@@ -715,11 +739,7 @@ fn the_package_finds_and_renames_shared_facts_as_the_crate_does() {
     let facts = facts();
     let shared = shared();
     let own = || CalculatedFact::new("spent_30d", Aggregation::count("orders_by_customer").into());
-    let notify = |text: &str| Action::Notify {
-        audience: "sales".into(),
-        title: text.into(),
-        body: "-".into(),
-    };
+    let notify = |text: &str| Action::notify("sales", text, "-");
     let rules = [
         Definition::new("customers", Trigger::Manual)
             .condition("spent_30d > 100.0 && (vip == true || spent_30d < 1.0)")
@@ -829,11 +849,7 @@ fn a_rule_with_a_key_it_has_not_is_refused_at_the_key() {
     let rule = Definition::new("customers", Trigger::Manual)
         .fact(CalculatedFact::new("paid", paid.into()))
         .condition("paid > 0")
-        .action(Action::Notify {
-            audience: "sales".into(),
-            title: "{{name}} paid".into(),
-            body: "-".into(),
-        });
+        .action(Action::notify("sales", "{{name}} paid", "-"));
     let mut json = serde_json::to_value(&rule).unwrap();
     let aggregate = json["facts"][0]["formula"]["aggregate"]
         .as_object_mut()
@@ -1012,11 +1028,11 @@ fn drafted() -> Drafted {
         ["total"],
         0.8,
     ))
-    .action(Action::Notify {
-        audience: String::new(),
-        title: "Order {{id}} looks odd".into(),
-        body: String::new(),
-    });
+    .action(Action::notify(
+        String::new(),
+        "Order {{id}} looks odd",
+        String::new(),
+    ));
     // The description states its time zone, and no limit.
     let definition = DraftDefinition {
         subject: definition.subject,
@@ -1152,11 +1168,7 @@ fn the_package_offers_every_format() {
 #[test]
 fn the_package_refuses_what_the_crate_refuses() {
     let facts = facts();
-    let notify = |body: &str| Action::Notify {
-        audience: "sales".into(),
-        title: "t".into(),
-        body: body.into(),
-    };
+    let notify = |body: &str| Action::notify("sales", "t", body);
     let manual = || Definition::new("customers", Trigger::Manual);
     let asking = || {
         manual()
@@ -1493,6 +1505,40 @@ fn the_package_refuses_what_the_crate_refuses() {
                 },
             }),
         ),
+        (
+            "too many blocks",
+            manual().action(Action::Send {
+                channel: Channel::Email,
+                to: "x@y.z".into(),
+                content: Content::Blocks {
+                    subject: Some("s".into()),
+                    body: vec![Block::Heading { text: "h".into() }; MOST_LISTED + 1],
+                },
+            }),
+        ),
+        (
+            "too many rows",
+            manual().action(Action::Notify {
+                audience: "a".into(),
+                content: NoticeContent::Blocks {
+                    subject: "s".into(),
+                    body: vec![Block::Table {
+                        rows: vec![Row::new("l", "v"); MOST_LISTED + 1],
+                    }],
+                },
+            }),
+        ),
+        (
+            "a notice with no title",
+            manual().action(Action::Notify {
+                audience: "a".into(),
+                content: NoticeContent::Text {
+                    subject: " ".into(),
+                    text: "t".into(),
+                    html: None,
+                },
+            }),
+        ),
         ("too long a formula", fact("n", long)),
     ]);
     let verdicts: Vec<serde_json::Value> = cases
@@ -1566,6 +1612,9 @@ fn the_packages_types_are_generated_from_these() {
         (Action::docs(), Action::decl(&cfg)),
         (Channel::docs(), Channel::decl(&cfg)),
         (Content::docs(), Content::decl(&cfg)),
+        (NoticeContent::docs(), NoticeContent::decl(&cfg)),
+        (Block::docs(), Block::decl(&cfg)),
+        (Row::docs(), Row::decl(&cfg)),
         (Variable::docs(), Variable::decl(&cfg)),
         (RuleId::docs(), RuleId::decl(&cfg)),
         (JobId::docs(), JobId::decl(&cfg)),
@@ -1803,11 +1852,11 @@ fn the_package_lists_an_owners_facts_as_the_crate_does() {
     let facts = owned();
     let rule = Definition::new("orders", Trigger::Manual)
         .condition("customer.tier in ['gold'] && customer.visits > 2 && express")
-        .action(Action::Notify {
-            audience: "sales".into(),
-            title: "{{customer.code}}".into(),
-            body: "{{customer.joined}}".into(),
-        });
+        .action(Action::notify(
+            "sales",
+            "{{customer.code}}",
+            "{{customer.joined}}",
+        ));
     check(&rule, &facts, &[], Mode::Run, None).unwrap();
     fixture("owned_listing", "Listing", facts.listing());
 }

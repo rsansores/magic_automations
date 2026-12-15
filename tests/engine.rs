@@ -7,12 +7,13 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as Days, TimeZone, Utc};
 use magic_automations::engine::{
-    self, Action, ActionExecutor, Ai, AiCondition, CalculatedFact, CancelCause, Cause, Channel,
-    Channels, Content, Cost, Decision, Definition, Delivery, Document, DocumentRequest, Documents,
-    DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType, Execution, Failure,
-    Format, Formatter, Formatting, Guard, Guards, History, Interval, InvalidCode, JobState,
-    MissingKind, Named, Neutral, Notice, Notifier, Outcome, Question, QuietHours, Reply,
-    RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts, Trigger, Variable, Vocabulary,
+    self, Action, ActionExecutor, Ai, AiCondition, Block, CalculatedFact, CancelCause, Cause,
+    Channel, Channels, Content, Cost, Decision, Definition, Delivery, Document, DocumentRequest,
+    Documents, DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType,
+    Execution, Failure, Format, Formatter, Formatting, Guard, Guards, History, Interval,
+    InvalidCode, JobState, MissingKind, Named, Neutral, Notice, NoticeContent, Notifier, Outcome,
+    Question, QuietHours, Reply, Row, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts,
+    Trigger, Variable, Vocabulary,
 };
 use magic_automations::{
     Aggregation, Catalog, Facts, RlsBypass, Subject, Thresholds, Value, Window,
@@ -431,11 +432,11 @@ impl Shop {
 }
 
 fn notify(title: &str) -> Action {
-    Action::Notify {
-        audience: "collections".into(),
-        title: title.into(),
-        body: "{{name}} owes for {{overdue_days}} days".into(),
-    }
+    Action::notify(
+        "collections",
+        title,
+        "{{name}} owes for {{overdue_days}} days",
+    )
 }
 
 fn whatsapp(text: &str) -> Action {
@@ -576,14 +577,14 @@ async fn a_rule_that_does_not_check_is_not_saved(pool: PgPool) {
         .create("acme", "R", untold, None)
         .await
         .unwrap_err();
-    assert_eq!(refused(err), "actions[1].title");
+    assert_eq!(refused(err), "actions[1].content.subject");
     let no_answer = overdue().action(notify("{{ai.answer}}"));
     let err = shop
         .engine
         .create("acme", "R", no_answer, None)
         .await
         .unwrap_err();
-    assert_eq!(refused(err), "actions[1].title");
+    assert_eq!(refused(err), "actions[1].content.subject");
     let operation = overdue().action(Action::Execute {
         operation: "delete_everything".into(),
         input: json!({}),
@@ -3056,7 +3057,7 @@ async fn a_description_is_drafted_from_the_schema_and_checked(pool: PgPool) {
             "actions": [
                 {"do": "send", "channel": "whatsapp", "to": "{{phone}}",
                  "content": {"text": {"text": "{{name}}, you owe {{overdue_days}} days"}}},
-                {"do": "notify", "audience": "", "title": "{{name}} owes", "body": "-"},
+                {"do": "notify", "audience": "", "content": {"text": {"subject": "{{name}} owes", "text": "-"}}},
             ],
         },
         "unresolved": [{"part": "actions[1].audience", "question": "Who should be told?"}],
@@ -3380,11 +3381,11 @@ fn open_orders() -> Definition {
     Definition::new("customers", Trigger::Manual)
         .fact(CalculatedFact::new("open_30d", open.into()))
         .condition("open_30d >= 2")
-        .action(Action::Notify {
-            audience: "sales".into(),
-            title: "{{name}} has {{open_30d}} open orders".into(),
-            body: "-".into(),
-        })
+        .action(Action::notify(
+            "sales",
+            "{{name}} has {{open_30d}} open orders",
+            "-",
+        ))
 }
 
 #[sqlx::test]
@@ -3741,11 +3742,11 @@ async fn a_shared_fact_is_read_as_its_owner_shares_it_at_each_run(pool: PgPool) 
     anns_orders(&shop).await;
     let rule = Definition::new("orders", Trigger::Manual)
         .condition("customer.spent_7d > 5.0")
-        .action(Action::Notify {
-            audience: "sales".into(),
-            title: "{{customer.name}} spent {{customer.spent_7d}}".into(),
-            body: "-".into(),
-        });
+        .action(Action::notify(
+            "sales",
+            "{{customer.name}} spent {{customer.spent_7d}}",
+            "-",
+        ));
     let on_customers = Definition::new("customers", Trigger::Manual)
         .condition("spent_7d > 5.0")
         .action(notify("{{name}} spent {{spent_7d}}"));
@@ -5428,11 +5429,7 @@ impl Formatter for Bracketed {
 /// no birthday and no order. What runs after a document and a follow-up
 /// writes to `later`.
 fn formatted() -> Definition {
-    let later = |title: &str, body: &str| Action::Notify {
-        audience: "later".into(),
-        title: title.into(),
-        body: body.into(),
-    };
+    let later = |title: &str, body: &str| Action::notify("later", title, body);
     Definition::new("customers", Trigger::Manual)
         .time_zone("America/Mexico_City")
         .fact(CalculatedFact::new(
@@ -5444,13 +5441,12 @@ fn formatted() -> Definition {
             ["overdue_days"],
             0.5,
         ))
-        .action(Action::Notify {
-            audience: "collections".into(),
-            title: "{{name}} owes {{ overdue_days | money }}".into(),
-            body: "since {{created_at | datetime}}, on {{created_at|date}}, born \
-                   {{birthday | date}} ({{birthday | datetime}}), {{overdue_days}} days"
-                .into(),
-        })
+        .action(Action::notify(
+            "collections",
+            "{{name}} owes {{ overdue_days | money }}",
+            "since {{created_at | datetime}}, on {{created_at|date}}, born \
+             {{birthday | date}} ({{birthday | datetime}}), {{overdue_days}} days",
+        ))
         .action(whatsapp(
             "{{overdue_days | percent}} {{overdue_days|percent}}",
         ))
@@ -5669,7 +5665,7 @@ async fn a_format_that_does_not_write_its_fact_is_refused_when_saved(pool: PgPoo
             .unwrap_err();
         assert_eq!(
             refused(err),
-            ("actions[1].title".to_owned(), code),
+            ("actions[1].content.subject".to_owned(), code),
             "{text}"
         );
     }
@@ -5727,6 +5723,131 @@ async fn an_email_with_html_delivers_escaped_facts_in_body_html(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn blocks_go_as_html_by_email_as_text_by_whatsapp_and_with_a_notice(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    sqlx::query("UPDATE customers SET name = 'Ann & <b>Bo</b>', overdue_days = 3 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let body = vec![
+        Block::Heading {
+            text: "Hello {{name}}".into(),
+        },
+        Block::Table {
+            rows: vec![Row::new("Days", "{{overdue_days}}")],
+        },
+        Block::Button {
+            label: "Pay".into(),
+            url: "https://example.com/pay/{{id}}".into(),
+        },
+    ];
+    let content = Content::Blocks {
+        subject: Some("{{name}} owes".into()),
+        body: body.clone(),
+    };
+    let rule = shop
+        .engine
+        .create(
+            "acme",
+            "Blocks",
+            Definition::new("customers", Trigger::Manual)
+                .action(Action::Send {
+                    channel: Channel::Email,
+                    to: "{{email}}".into(),
+                    content: content.clone(),
+                })
+                .action(Action::Send {
+                    channel: Channel::WhatsApp,
+                    to: "+5215555555555".into(),
+                    content: content.clone(),
+                })
+                .action(Action::Notify {
+                    audience: "collections".into(),
+                    content: NoticeContent::Blocks {
+                        subject: "{{name}} owes".into(),
+                        body,
+                    },
+                }),
+            None,
+        )
+        .await
+        .unwrap();
+    shop.engine.activate(rule.id).await.unwrap();
+    shop.engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "blocks-1", None)
+        .await
+        .unwrap();
+    while shop.engine.work().await.unwrap() > 0 {}
+    let text = "Hello Ann & <b>Bo</b>\n\nDays: 3\n\nPay: https://example.com/pay/1";
+    let email = shop.outbox.sent("email");
+    let magic_channels::Content::Body(body) = &email[0].content else {
+        panic!("{:?}", email[0].content);
+    };
+    assert_eq!(body.subject.as_deref(), Some("Ann & <b>Bo</b> owes"));
+    assert_eq!(body.text, text);
+    let html = body.html.as_deref().unwrap();
+    assert!(
+        html.contains("Hello Ann &amp; &lt;b&gt;Bo&lt;/b&gt;</h2>"),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"href="https://example.com/pay/1""#),
+        "{html}"
+    );
+    let whatsapp = shop.outbox.sent("whatsapp");
+    let magic_channels::Content::Body(body) = &whatsapp[0].content else {
+        panic!("{:?}", whatsapp[0].content);
+    };
+    assert_eq!(body.text, text);
+    let notices = shop.notices.0.lock().unwrap().clone();
+    assert_eq!(notices[0].title, "Ann & <b>Bo</b> owes");
+    assert_eq!(notices[0].body, text);
+    assert_eq!(notices[0].html.as_deref(), Some(html));
+}
+
+#[sqlx::test]
+async fn a_button_filled_with_a_link_that_is_none_fails_its_job_for_good(pool: PgPool) {
+    let shop = shop(pool.clone()).await;
+    sqlx::query("UPDATE customers SET name = 'javascript:alert(1)' WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let rule = shop
+        .engine
+        .create(
+            "acme",
+            "Bad link",
+            Definition::new("customers", Trigger::Manual).action(Action::Send {
+                channel: Channel::Email,
+                to: "{{email}}".into(),
+                content: Content::Blocks {
+                    subject: None,
+                    body: vec![Block::Button {
+                        label: "Go".into(),
+                        url: "{{name}}".into(),
+                    }],
+                },
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    shop.engine.activate(rule.id).await.unwrap();
+    shop.engine
+        .run(rule.id, vec![vec![Value::Int(1)]], "link-1", None)
+        .await
+        .unwrap();
+    while shop.engine.work().await.unwrap() > 0 {}
+    assert!(shop.outbox.sent("email").is_empty());
+    let dead = shop
+        .engine
+        .jobs(rule.id, Some(JobState::Dead), 10)
+        .await
+        .unwrap();
+    assert_eq!(dead.len(), 1);
+}
+
+#[sqlx::test]
 async fn describe_with_refines_an_existing_rule(pool: PgPool) {
     let shop = shop(pool).await;
     *shop.oracle.draft.lock().unwrap() = json!({
@@ -5734,7 +5855,7 @@ async fn describe_with_refines_an_existing_rule(pool: PgPool) {
             "subject": "customers",
             "trigger": {"on": "sweep", "schedule": "daily 09:00"},
             "condition": "overdue_days > 0 || name == 'Ann'",
-            "actions": [{"do": "notify", "audience": "sales", "title": "{{name}}", "body": "Overdue"}],
+            "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{name}}", "text": "Overdue"}}}],
         },
         "unresolved": [],
     });

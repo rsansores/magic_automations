@@ -27,7 +27,9 @@ describe('the sentence a rule reads as', () => {
         'mistake?”: ask managers for approval, and once approved run hold_order; ask the AI, and send ' +
         '+5215512345678 a WhatsApp message with the template order_note. At most 20 times an hour.',
     )
-    expect(sentenceOf(welcome, english).text).toBe('When asked, for each row of customers: post in sales.')
+    expect(sentenceOf(welcome, english).text).toBe(
+      'When asked, for each row of customers: post in sales; email welcome@example.com; notify sales.',
+    )
   })
 
   it('gives each part apart, for a host that lays them out', () => {

@@ -6,6 +6,7 @@
 // change is the editor's; this only binds it.
 import { computed, useId } from 'vue'
 import type { InputField } from '../core/catalogue.js'
+import { blocksText } from '../core/blocks.js'
 import type { Action } from '../core/contract/types.js'
 import { holdsThen, partOf, type ActionPath } from '../core/rule.js'
 import ActionList from './ActionList.vue'
@@ -78,19 +79,52 @@ function updateTextContent(change: { subject?: string | null; text?: string; htm
   e.setContent(props.path, { text: next })
 }
 
+const notice = computed(() =>
+  action.value.do === 'notify' && 'text' in action.value.content ? action.value.content.text : null,
+)
+const noticeTitle = computed(() => {
+  if (action.value.do !== 'notify') return ''
+  const content = action.value.content
+  return ('text' in content ? content.text : content.blocks).subject
+})
+/** What a message or a notice written as blocks says, as any channel but
+ * email gets it: shown, not edited, here. */
+const blocksSaid = computed(() => {
+  const now = action.value
+  return (now.do === 'send' || now.do === 'notify') && 'blocks' in now.content
+    ? blocksText(now.content.blocks.body)
+    : null
+})
+
+/** A notice's title or text changed; one written as blocks keeps them, its
+ * title its subject. */
+function updateNotice(change: { subject?: string; text?: string }) {
+  if (action.value.do !== 'notify') return
+  const content = action.value.content
+  if ('blocks' in content) {
+    e.setContent(props.path, {
+      blocks: { ...content.blocks, subject: change.subject ?? content.blocks.subject },
+    })
+    return
+  }
+  e.setContent(props.path, { text: { ...content.text, ...change } })
+}
+
 /** The fields this action draws, by its kind: what is wrong with each is
  * shown beside it, and the rest of the action's problems are listed. */
 const shown = computed(() => {
   const own = (names: string[]) => names.map((n) => `${part.value}.${n}`)
   switch (action.value.do) {
     case 'notify':
-      return own(['audience', 'title', 'body'])
+      return own(['audience', 'content', 'content.subject', 'content.text'])
     case 'approval':
       return own(['audience', 'title', 'message', 'expires'])
     case 'send':
       return own([
         'to',
         'content',
+        'content.subject',
+        'content.text',
         'content.html',
         'content.name',
         ...(template.value?.variables ?? []).map((_, i) => `content.variables[${i}]`),
@@ -160,27 +194,60 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
         />
         <span v-if="problem('audience')" class="ma-problem" role="alert">{{ problem('audience') }}</span>
       </label>
-      <TextField
-        :model-value="action.title"
-        :label="t('action.title')"
-        :placeholders="placeholders"
-        :problem="problem('title')"
-        :t="t"
-        :fact-name="factName"
-        @update:model-value="set({ title: $event })"
-      />
-      <TextField
-        v-if="action.do === 'notify'"
-        :model-value="action.body"
-        :label="t('action.body')"
-        multiline
-        :placeholders="placeholders"
-        :problem="problem('body')"
-        :t="t"
-        :fact-name="factName"
-        @update:model-value="set({ body: $event })"
-      />
+      <template v-if="action.do === 'notify'">
+        <fieldset class="ma-choices">
+          <label>
+            <input
+              type="radio"
+              :name="`${group}-content`"
+              :checked="notice !== null"
+              @change="e.setContentKind(path, 'text')"
+            />
+            {{ t('action.content.text') }}
+          </label>
+          <label>
+            <input
+              type="radio"
+              :name="`${group}-content`"
+              :checked="blocksSaid !== null"
+              :disabled="notice?.html != null"
+              @change="e.setContentKind(path, 'blocks')"
+            />
+            {{ t('action.content.blocks') }}
+          </label>
+        </fieldset>
+        <TextField
+          :model-value="noticeTitle"
+          :label="t('action.title')"
+          :placeholders="placeholders"
+          :problem="problem('content.subject')"
+          :t="t"
+          :fact-name="factName"
+          @update:model-value="updateNotice({ subject: $event })"
+        />
+        <TextField
+          v-if="notice"
+          :model-value="notice.text"
+          :label="t('action.body')"
+          multiline
+          :placeholders="placeholders"
+          :problem="problem('content.text')"
+          :t="t"
+          :fact-name="factName"
+          @update:model-value="updateNotice({ text: $event })"
+        />
+        <pre v-else-if="blocksSaid !== null" class="ma-blocks">{{ blocksSaid }}</pre>
+      </template>
       <template v-else>
+        <TextField
+          :model-value="action.title"
+          :label="t('action.title')"
+          :placeholders="placeholders"
+          :problem="problem('title')"
+          :t="t"
+          :fact-name="factName"
+          @update:model-value="set({ title: $event })"
+        />
         <TextField
           :model-value="action.message"
           :label="t('action.message')"
@@ -242,13 +309,25 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           />
           {{ t('action.content.template') }}
         </label>
+        <label>
+          <input
+            type="radio"
+            :name="`${group}-content`"
+            :checked="blocksSaid !== null"
+            :disabled="text?.html != null"
+            @change="e.setContentKind(path, 'blocks')"
+          />
+          {{ t('action.content.blocks') }}
+        </label>
       </fieldset>
+      <pre v-if="blocksSaid !== null" class="ma-blocks">{{ blocksSaid }}</pre>
       <template v-if="text">
         <TextField
           v-if="send.channel === 'email'"
           :model-value="text.subject ?? ''"
           :label="t('action.subject')"
           :placeholders="placeholders"
+          :problem="problem('content.subject')"
           :t="t"
           :fact-name="factName"
           @update:model-value="updateTextContent({ subject: $event })"
@@ -258,7 +337,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           :label="t('action.body')"
           multiline
           :placeholders="placeholders"
-          :problem="problem('content')"
+          :problem="problem('content.text') ?? problem('content')"
           :t="t"
           :fact-name="factName"
           @update:model-value="e.setContent(path, { text: { ...text, text: $event } })"

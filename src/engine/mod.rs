@@ -31,11 +31,7 @@
 //!         "Big orders",
 //!         Definition::new("orders", Trigger::Event { types: vec!["order.placed.v1".into()], key: Default::default() })
 //!             .condition("total > 1000.0")
-//!             .action(Action::Notify {
-//!                 audience: "sales".into(),
-//!                 title: "A big order".into(),
-//!                 body: "Order {{id}}: {{total}}".into(),
-//!             }),
+//!             .action(Action::notify("sales", "A big order", "Order {{id}}: {{total}}")),
 //!         Some("ann"),
 //!     )
 //!     .await?;
@@ -73,9 +69,9 @@ mod contract_tests;
 pub use backtest::{Backtest, Explain, Firing};
 pub use check::{Invalid, InvalidCode, Unlisted, UnlistedKind, LONGEST_NAME};
 pub use definition::{
-    Action, AiCondition, CalculatedFact, Channel, Content, Definition, EventKey, Guards, OwnerFact,
-    QuietHours, Saving, Schedule, ScheduleError, SharedFact, TimeOfDay, TimeOfDayError, Trigger,
-    Variable,
+    Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
+    NoticeContent, OwnerFact, QuietHours, Row, Saving, Schedule, ScheduleError, SharedFact,
+    TimeOfDay, TimeOfDayError, Trigger, Variable,
 };
 pub use delivery::Delivery;
 pub use describe::{

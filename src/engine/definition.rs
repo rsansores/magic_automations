@@ -14,11 +14,7 @@ use std::str::FromStr;
 /// let rule = Definition::new("customers", Trigger::Sweep { schedule: "daily 09:00".parse().unwrap() })
 ///     .condition("days_overdue > 0")
 ///     .guards(Guards::default().cooldown(Interval::days(7)).max_per_run(500))
-///     .action(Action::Notify {
-///         audience: "collections".into(),
-///         title: "{{name}} is overdue".into(),
-///         body: "{{name}} owes {{balance}}.".into(),
-///     })
+///     .action(Action::notify("collections", "{{name}} is overdue", "{{name}} owes {{balance}}."))
 ///     .time_zone("America/Mexico_City");
 /// let json = serde_json::to_string(&rule).unwrap();
 /// assert_eq!(serde_json::from_str::<Definition>(&json).unwrap(), rule);
@@ -787,10 +783,9 @@ pub enum Action {
     Notify {
         /// Who: a name the notifier knows (a role, a group, a user).
         audience: String,
-        /// Its title.
-        title: String,
-        /// Its text.
-        body: String,
+        /// What it says, as a message written in the rule says it, with a
+        /// title.
+        content: NoticeContent,
     },
     /// A message through [`magic_channels`], with the owner's channel.
     Send {
@@ -859,6 +854,22 @@ pub enum Action {
 }
 
 impl Action {
+    /// A notice to `audience`, titled `title`, saying `text`.
+    pub fn notify(
+        audience: impl Into<String>,
+        title: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Action::Notify {
+            audience: audience.into(),
+            content: NoticeContent::Text {
+                subject: title.into(),
+                text: text.into(),
+                html: None,
+            },
+        }
+    }
+
     /// What runs after it.
     pub fn then(&self) -> &[Action] {
         match self {
@@ -941,6 +952,116 @@ pub enum Content {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         html: Option<String>,
     },
+    /// Blocks written in the rule: an email gets them as HTML that reads on
+    /// a phone, every other channel as text.
+    Blocks {
+        /// The subject, for an email.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+        /// Its blocks, in order.
+        body: Vec<Block>,
+    },
+}
+
+/// What a notice says: a message written in the rule, text or blocks, and
+/// its subject, which is the notice's title. Never a provider's template.
+// Read through `shapes::NoticeContentShape`, which holds how its JSON reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NoticeContent {
+    /// Text, as [`Content::Text`] with its subject.
+    Text {
+        /// The notice's title.
+        subject: String,
+        /// The text.
+        text: String,
+        /// An HTML version of it, filled as [`Content::Text`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<String>,
+    },
+    /// Blocks, as [`Content::Blocks`] with its subject.
+    Blocks {
+        /// The notice's title.
+        subject: String,
+        /// Its blocks, in order.
+        body: Vec<Block>,
+    },
+}
+
+impl NoticeContent {
+    /// The same, as a message's content.
+    pub fn content(&self) -> Content {
+        match self.clone() {
+            NoticeContent::Text {
+                subject,
+                text,
+                html,
+            } => Content::Text {
+                subject: Some(subject),
+                text,
+                html,
+            },
+            NoticeContent::Blocks { subject, body } => Content::Blocks {
+                subject: Some(subject),
+                body,
+            },
+        }
+    }
+}
+
+/// A part of a message written as [`Content::Blocks`]: every text of it
+/// may hold `{{…}}`, filled as any other.
+// Read through `shapes::BlockShape`, which holds how its JSON reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "block", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Block {
+    /// A heading.
+    Heading {
+        /// Its text.
+        text: String,
+    },
+    /// A paragraph: a line break in it is one in the message.
+    Paragraph {
+        /// Its text.
+        text: String,
+    },
+    /// Rows of a label and its value.
+    Table {
+        /// The rows, in order.
+        rows: Vec<Row>,
+    },
+    /// A link drawn as a button.
+    Button {
+        /// What it says.
+        label: String,
+        /// Where it goes: `https://`, `http://` or `mailto:`, once filled.
+        url: String,
+    },
+}
+
+/// A row of a [`Block::Table`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    /// What the value is.
+    pub label: String,
+    /// The value.
+    pub value: String,
+}
+
+impl Row {
+    /// `label` is `value`.
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Row {
+            label: label.into(),
+            value: value.into(),
+        }
+    }
 }
 
 /// A template's variable and its value.
@@ -968,7 +1089,10 @@ impl Variable {
 /// externally tagged mirror ([`crate::strict`]), so that a key no shape has
 /// is refused at its path.
 mod shapes {
-    use super::{Action, Channel, Content, EventKey, Interval, Schedule, Trigger, Variable};
+    use super::{
+        Action, Block, Channel, Content, EventKey, Interval, NoticeContent, Row, Schedule, Trigger,
+        Variable,
+    };
     use crate::strict::{externally_tagged, internally_tagged};
     use serde::{Deserialize, Deserializer};
 
@@ -998,8 +1122,7 @@ mod shapes {
     enum ActionShape {
         Notify {
             audience: String,
-            title: String,
-            body: String,
+            content: NoticeContent,
         },
         Send {
             channel: Channel,
@@ -1054,6 +1177,39 @@ mod shapes {
             #[serde(default)]
             html: Option<String>,
         },
+        Blocks {
+            #[serde(default)]
+            subject: Option<String>,
+            body: Vec<Block>,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "NoticeContent",
+        rename_all = "snake_case",
+        deny_unknown_fields
+    )]
+    enum NoticeContentShape {
+        Text {
+            subject: String,
+            text: String,
+            #[serde(default)]
+            html: Option<String>,
+        },
+        Blocks {
+            subject: String,
+            body: Vec<Block>,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(remote = "Block", rename_all = "snake_case", deny_unknown_fields)]
+    enum BlockShape {
+        Heading { text: String },
+        Paragraph { text: String },
+        Table { rows: Vec<Row> },
+        Button { label: String, url: String },
     }
 
     /// Reads `$ty` through its mirror `$shape`, at the JSON given.
@@ -1085,17 +1241,61 @@ mod shapes {
 
     impl<'de> Deserialize<'de> for Action {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            internally_tagged(deserializer, "do", through!(Action, "ActionShape"))
+            internally_tagged(deserializer, "do", |mut json| {
+                if let Some(notify) = json.get_mut("notify") {
+                    written_before(notify);
+                }
+                through!(Action, "ActionShape")(json)
+            })
         }
+    }
+
+    /// A notice as it was written before it took a message's content, a
+    /// `title` and a `body`, as the content it is: a text whose subject is
+    /// the title. One with its content is left as it is.
+    fn written_before(notify: &mut serde_json::Value) {
+        let Some(map) = notify.as_object_mut() else {
+            return;
+        };
+        if map.contains_key("content") || !(map.contains_key("title") || map.contains_key("body")) {
+            return;
+        }
+        let mut text = serde_json::Map::new();
+        if let Some(title) = map.remove("title") {
+            text.insert("subject".into(), title);
+        }
+        if let Some(body) = map.remove("body") {
+            text.insert("text".into(), body);
+        }
+        map.insert(
+            "content".into(),
+            serde_json::json!({ "text": serde_json::Value::Object(text) }),
+        );
     }
 
     impl<'de> Deserialize<'de> for Content {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             externally_tagged(
                 deserializer,
-                &["template", "text"],
+                &["template", "text", "blocks"],
                 through!(Content, "ContentShape"),
             )
+        }
+    }
+
+    impl<'de> Deserialize<'de> for NoticeContent {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            externally_tagged(
+                deserializer,
+                &["text", "blocks"],
+                through!(NoticeContent, "NoticeContentShape"),
+            )
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Block {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            internally_tagged(deserializer, "block", through!(Block, "BlockShape"))
         }
     }
 }
@@ -1103,6 +1303,59 @@ mod shapes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_written_with_a_title_and_a_body_reads_as_its_content() {
+        let before: Action = serde_json::from_value(serde_json::json!({
+            "do": "notify", "audience": "sales", "title": "{{name}}", "body": "owes"
+        }))
+        .unwrap();
+        assert_eq!(before, Action::notify("sales", "{{name}}", "owes"));
+        assert_eq!(
+            serde_json::to_value(&before).unwrap(),
+            serde_json::json!({
+                "do": "notify", "audience": "sales",
+                "content": {"text": {"subject": "{{name}}", "text": "owes"}}
+            })
+        );
+        for refused in [
+            serde_json::json!({"do": "notify", "audience": "a", "title": "t"}),
+            serde_json::json!({"do": "notify", "audience": "a", "title": "t", "body": "b",
+                "content": {"text": {"text": "b"}}}),
+            serde_json::json!({"do": "notify", "audience": "a"}),
+        ] {
+            assert!(
+                serde_json::from_value::<Action>(refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+        let blocks: Content = serde_json::from_value(serde_json::json!({"blocks": {"body": [
+            {"block": "heading", "text": "a"},
+            {"block": "table", "rows": [{"label": "l", "value": "v"}]},
+            {"block": "button", "label": "b", "url": "https://a.b"}
+        ]}}))
+        .unwrap();
+        assert_eq!(
+            blocks,
+            Content::Blocks {
+                subject: None,
+                body: vec![
+                    Block::Heading { text: "a".into() },
+                    Block::Table {
+                        rows: vec![Row::new("l", "v")]
+                    },
+                    Block::Button {
+                        label: "b".into(),
+                        url: "https://a.b".into()
+                    },
+                ],
+            }
+        );
+        let unknown = serde_json::from_value::<Content>(serde_json::json!({"blocks": {"body": [
+            {"block": "image", "src": "x"}
+        ]}}));
+        assert!(unknown.is_err());
+    }
 
     #[test]
     fn a_schedule_is_written_as_it_reads() {

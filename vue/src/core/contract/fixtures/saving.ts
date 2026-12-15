@@ -27,8 +27,12 @@ export default {
       {
         "do": "notify",
         "audience": "sales",
-        "title": "{{name}}",
-        "body": "{{district.customers_count}}"
+        "content": {
+          "text": {
+            "subject": "{{name}}",
+            "text": "{{district.customers_count}}"
+          }
+        }
       }
     ],
     "time_zone": "UTC"

@@ -80,8 +80,12 @@ export function draft(text: string): Drafted {
     definition.actions.push({
       do: 'notify',
       audience: '',
-      title: '{{customer.name}} was reminded of {{number}}',
-      body: '{{balance}} is due, {{days_overdue}} days late.',
+      content: {
+        text: {
+          subject: '{{customer.name}} was reminded of {{number}}',
+          text: '{{balance}} is due, {{days_overdue}} days late.',
+        },
+      },
     })
     missing.push({
       part: 'actions[1].audience',

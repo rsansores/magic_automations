@@ -253,11 +253,7 @@ fn paid() -> Definition {
             key: EventKey::Subject,
         },
     )
-    .action(Action::Notify {
-        audience: "sales".into(),
-        title: "{{name}} paid".into(),
-        body: "-".into(),
-    })
+    .action(Action::notify("sales", "{{name}} paid", "-"))
 }
 
 async fn active(engine: &Engine, definition: Definition) {
@@ -273,11 +269,7 @@ async fn an_owners_event_sets_its_rule_off_once(pool: PgPool) {
     let shop = shop(pool).await;
     active(
         &shop.engine,
-        paid().action(Action::Notify {
-            audience: "sales".into(),
-            title: "thanks {{name}}".into(),
-            body: "-".into(),
-        }),
+        paid().action(Action::notify("sales", "thanks {{name}}", "-")),
     )
     .await;
     let relay = shop.relay().await;

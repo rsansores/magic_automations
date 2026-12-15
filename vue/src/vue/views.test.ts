@@ -297,7 +297,13 @@ describe('the rule editor', () => {
       trigger: { on: 'manual' },
       condition: "customer.tier == 'gold' && express == true",
       guards: {},
-      actions: [{ do: 'notify', audience: 'managers', title: '{{customer.code}}', body: '-' }],
+      actions: [
+        {
+          do: 'notify',
+          audience: 'managers',
+          content: { text: { subject: '{{customer.code}}', text: '-' } },
+        },
+      ],
       time_zone: 'UTC',
     }
     const html = await render(RuleEditor, { definition, catalogue: { ...catalogue, facts: ownedListing } })

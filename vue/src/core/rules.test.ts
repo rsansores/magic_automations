@@ -17,7 +17,7 @@ describe('the list of rules', () => {
         'active',
       ],
       ['Big orders the AI doubts', 'orders', 'event', ['approval', 'execute', 'ask', 'send'], true, 'halted'],
-      ['Welcome', 'customers', 'manual', ['send'], false, 'archived'],
+      ['Welcome', 'customers', 'manual', ['send', 'notify'], false, 'archived'],
     ])
     expect(stateOf({ active: false, halted: true })).toBe('halted')
     expect(stateOf({ active: false, halted: false, archived_at: null })).toBe('inactive')

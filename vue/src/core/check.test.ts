@@ -20,7 +20,11 @@ describe('a draft', () => {
       ask: { question: '{{ai.x}}?', facts: ['name', 'gone'], fields: ['ok', 'ok', '1x'], threshold: 2 },
       guards: { cooldown: '0d', max_per_hour: 0, quiet_hours: { from: '21:00', to: '21:00' } },
       actions: [
-        { do: 'notify', audience: 'sales', title: ' ', body: '{{document.url}} {{nope}}' },
+        {
+          do: 'notify',
+          audience: 'sales',
+          content: { text: { subject: ' ', text: '{{document.url}} {{nope}}' } },
+        },
         {
           do: 'follow_up',
           after: '3x',
@@ -55,8 +59,8 @@ describe('a draft', () => {
       ['ask.fields[1]', 'field_name'],
       ['ask.fields[2]', 'field_name'],
       ['ask.question', 'placeholder'],
-      ['actions[0].title', 'empty'],
-      ['actions[0].body', 'placeholder'],
+      ['actions[0].content.subject', 'empty'],
+      ['actions[0].content.text', 'placeholder'],
       ['actions[1].after', 'interval'],
       ['actions[1].recheck', 'unknown_fact'],
       ['actions[1].then[0].content.name', 'empty'],
@@ -71,17 +75,17 @@ describe('a draft', () => {
   it('says the formats there are, and which a fact is not written as', () => {
     const notify = (title: string): Definition => ({
       ...emptyDefinition('customers'),
-      actions: [{ do: 'notify', audience: 'sales', title, body: '-' }],
+      actions: [{ do: 'notify', audience: 'sales', content: { text: { subject: title, text: '-' } } }],
     })
     expect(problemsOf(notify('{{orders_30d | euros}}'), catalogue)).toEqual([
       {
-        part: 'actions[0].title',
+        part: 'actions[0].content.subject',
         code: 'unknown_format',
         params: { name: 'orders_30d', format: 'euros', formats: 'number, money, percent, date, datetime' },
       },
     ])
     expect(problemsOf(notify('{{name | money}}'), catalogue)).toEqual([
-      { part: 'actions[0].title', code: 'format_type', params: { name: 'name', format: 'money' } },
+      { part: 'actions[0].content.subject', code: 'format_type', params: { name: 'name', format: 'money' } },
     ])
     expect(problemsOf(notify('{{orders_30d | money}} {{ orders_30d|percent }}'), catalogue)).toEqual([])
   })
@@ -107,7 +111,7 @@ describe('a draft', () => {
     const asking = (threshold: number): Definition => ({
       ...emptyDefinition('orders'),
       ask: { question: 'Late?', facts: [], fields: [], threshold },
-      actions: [{ do: 'notify', audience: 'a', title: 't', body: 'b' }],
+      actions: [{ do: 'notify', audience: 'a', content: { text: { subject: 't', text: 'b' } } }],
     })
     const narrowed = { facts: { ...listing, thresholds: { least: 0.5, most: 0.99 } } }
     const at = (threshold: number) =>
@@ -136,7 +140,7 @@ describe('a draft', () => {
     const event: Definition = {
       ...emptyDefinition('lines'),
       trigger: { on: 'event', types: ['line.added.v1'], key: 'subject' },
-      actions: [{ do: 'notify', audience: 'a', title: 't', body: 'b' }],
+      actions: [{ do: 'notify', audience: 'a', content: { text: { subject: 't', text: 'b' } } }],
     }
     expect(problemsOf(event, { facts: lines }).map((p) => [p.part, p.code])).toEqual([
       ['trigger.key', 'composite_key'],
@@ -146,7 +150,7 @@ describe('a draft', () => {
   it('nests four actions deep at most', () => {
     const nest = (depth: number): ReturnType<typeof newAction> =>
       depth === 0
-        ? { do: 'notify', audience: 'a', title: 't', body: 'b' }
+        ? { do: 'notify', audience: 'a', content: { text: { subject: 't', text: 'b' } } }
         : { do: 'follow_up', after: '1d', then: [nest(depth - 1)] }
     const draft = { ...emptyDefinition('customers'), actions: [nest(4)] }
     expect(problemsOf(draft, catalogue).map((p) => [p.part, p.code])).toEqual([

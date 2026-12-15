@@ -57,6 +57,8 @@ export type {
   DescribePhase,
   MissingItem,
 } from './vue/useDescribe.js'
+export { useBlocks } from './vue/useBlocks.js'
+export type { Blocks as BlocksState, BlocksEditor, BlockText } from './vue/useBlocks.js'
 export { useSpeech } from './vue/i18n.js'
 export type { Speech } from './vue/i18n.js'
 

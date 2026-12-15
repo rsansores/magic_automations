@@ -530,14 +530,23 @@ fn every_part() -> Value {
                 "then": [
                     {"do": "document", "kind": "statement", "then": [
                         {"do": "ask", "question": "q", "facts": ["name"], "then": [
-                            {"do": "notify", "audience": "sales", "title": "t", "body": "{{ai.answer}}"}
+                            {"do": "notify", "audience": "sales", "content": {"text": {"subject": "t", "text": "{{ai.answer}}", "html": "<p>{{ai.answer}}</p>"}}}
                         ]}
                     ]}
                 ]},
             {"do": "send", "channel": "email", "to": "a@b.c",
                 "content": {"text": {"subject": "Hi", "text": "hi", "html": "<p>hi</p>"}}},
             {"do": "execute", "operation": "hold",
-                "input": {"any": ["key", 1, 2.5, true, null, {"deep": "{{id}}"}]}}
+                "input": {"any": ["key", 1, 2.5, true, null, {"deep": "{{id}}"}]}},
+            {"do": "notify", "audience": "sales", "content": {"blocks": {"subject": "{{name}}", "body": [
+                {"block": "heading", "text": "{{name}}"},
+                {"block": "paragraph", "text": "Line one\nline two"},
+                {"block": "table", "rows": [{"label": "Ratio", "value": "{{ratio}}"}]},
+                {"block": "button", "label": "Open", "url": "https://example.com/{{id}}"}
+            ]}}},
+            {"do": "send", "channel": "email", "to": "a@b.c", "content": {"blocks": {"subject": "s", "body": [
+                {"block": "paragraph", "text": "{{name}}"}
+            ]}}}
         ],
         "time_zone": "America/Mexico_City"
     })
@@ -548,7 +557,7 @@ fn the_least() -> Vec<Value> {
     let least = |trigger: Value| {
         json!({
             "subject": "customers", "trigger": trigger,
-            "actions": [{"do": "notify", "audience": "a", "title": "t", "body": "b"}]
+            "actions": [{"do": "notify", "audience": "a", "content": {"text": {"subject": "t", "text": "b"}}}]
         })
     };
     vec![
@@ -781,9 +790,18 @@ fn what_the_engine_refuses_the_schemas_refuse() {
         ("/guards/max_per_run", json!(-1)),
         ("/ask/threshold", json!("high")),
         ("/actions", json!(null)),
+        ("/actions/4/content/blocks/body/0/block", json!("image")),
+        ("/actions/4/content/blocks/body/3/colour", json!("red")),
+        (
+            "/actions/4/content",
+            json!({"template": {"name": "x", "variables": []}}),
+        ),
+        ("/actions/4/content/blocks/subject", json!(null)),
     ];
     // Checked: read, and refused once checked.
     let types: Vec<String> = (0..=MOST_LISTED).map(|i| format!("t.{i}")).collect();
+    let headings = vec![json!({"block": "heading", "text": "h"}); MOST_LISTED + 1];
+    let rows = vec![json!({"label": "l", "value": "v"}); MOST_LISTED + 1];
     let checked: Vec<(&str, Value)> = vec![
         ("/condition", json!(long)),
         ("/actions/3/input/any/5/deep", json!(long)),
@@ -797,6 +815,12 @@ fn what_the_engine_refuses_the_schemas_refuse() {
         ("/actions", json!([])),
         ("/actions/0/then", json!([])),
         ("/actions/1/title", json!("")),
+        ("/actions/4/content/blocks/body", json!([])),
+        ("/actions/4/content/blocks/body/2/rows", json!([])),
+        ("/actions/4/content/blocks/body/0/text", json!("")),
+        ("/actions/4/content/blocks/body", json!(headings)),
+        ("/actions/4/content/blocks/body/2/rows", json!(rows)),
+        ("/actions/4/content/blocks/subject", json!("")),
         ("/facts/0/name", json!("1st")),
     ];
     for (reads, cases) in [(false, read), (true, checked)] {
@@ -1038,7 +1062,7 @@ fn what_the_engine_drafts_is_what_the_draft_schema_says() {
             "guards": {"max_per_run": 5},
             "time_zone": "America/Mexico_City",
             "actions": [
-                {"do": "notify", "audience": "", "title": "{{planet}}", "body": ""},
+                {"do": "notify", "audience": "", "content": {"text": {"subject": "{{planet}}", "text": ""}}},
                 {"do": "send", "channel": "whatsapp", "to": "",
                  "content": {"template": {"name": "made_up", "variables": []}}},
                 {"do": "send", "channel": "email", "to": "{{id}}",
@@ -1049,7 +1073,7 @@ fn what_the_engine_drafts_is_what_the_draft_schema_says() {
                 {"do": "follow_up", "after": "1d", "then": [
                     {"do": "approval", "audience": "", "title": "", "message": "",
                      "expires": "1d", "then": [
-                        {"do": "notify", "audience": "sales", "title": "t", "body": "b"},
+                        {"do": "notify", "audience": "sales", "content": {"text": {"subject": "t", "text": "b"}}},
                      ]},
                 ]},
             ],

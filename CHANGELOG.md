@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.19.0 — unreleased
+
+A message written as blocks, delivered as HTML that reads on a phone, and
+a notice that says what a message says.
+
+- **`Content::Blocks { subject, body: Vec<Block> }`**, **`Block`** (`Heading { text }`, `Paragraph { text }`, `Table { rows: Vec<Row> }`, `Button { label, url }`) and **`Row { label, value }`** (`Row::new`). Every text of a block takes `{{…}}` and its formats. An email gets blocks as an HTML fragment of one column — every style inline, tables `width="100%"` and fixed layout with long values wrapping, no image, no script, no class — and as text beside it (a blank line between blocks, a row as `label: value`, a button as `label: url`); every value filled in is HTML-escaped. Any other channel gets the text. A button whose link, filled, is not `https://`, `http://` or `mailto:` fails its job for good.
+- **`Action::Notify { audience, content: NoticeContent }`**: a notice says what a message says, written: **`NoticeContent`** (`Text { subject, text, html }`, `Blocks { subject, body }`) — its `subject`, required, the notice's title; never a template. `NoticeContent::content` is the same as a message's `Content`. **`Action::notify(audience, title, text)`** builds one of text. **`Notice::html`** (`Option<String>`) is the HTML of a notice written as blocks or with an HTML version. A notice stored as `{"do": "notify", "audience", "title", "body"}` still reads, as a text whose subject is the title, and is written back in the new shape.
+- Checks: new `InvalidCode`s **`no_blocks`** (a message of no blocks, a table of no rows, at `actions[i].content.body` or `…body[j].rows`), **`link`** (a button's link that is no web page or address, at `…body[j].url`; one that starts with `{{…}}` is checked once filled). More than 64 blocks, or rows of a table, are `too_many`, at `…content.body` / `…body[j].rows`. A notice's blank title is `empty`, at `actions[i].content.subject`. A `{{…}}` a button's link starts with fills as the link itself; every other one in it is percent-encoded.
+- The texts of written content are named by their own parts: `actions[i].content.subject`, `actions[i].content.text`, `actions[i].content.html`, `actions[i].content.body[j].text`, `…body[j].rows[k].label` / `.value`, `…body[j].label` / `.url`. A template's variables stay at `actions[i].content`. What is too long or too many in a content is named the same way when a rule is saved (`actions[i].content.html`, `actions[i].content.variables`, not `…content.text.html`, `…content.template.variables`).
+- The AI draft schema asks for blocks or a short text, for a message and a notice alike, and no longer for free HTML; a draft with `html` is still read, checked and repaired alone. A notice's `subject` is required; a drafted notice without one keeps its text and says its title missing. The prompt says so.
+- OpenAPI: `AutomationBlocksContent`, `AutomationBlock` (`AutomationHeadingBlock`, `AutomationParagraphBlock`, `AutomationTableBlock`, `AutomationButtonBlock`), `AutomationRow`, `AutomationNoticeContent` (`AutomationNoticeTextContent`, `AutomationNoticeBlocksContent`, `subject` required), and their `AutomationDraft…` twins; `AutomationNotifyAction` has `content` (an `AutomationNoticeContent`) in place of `title` and `body`.
+- **`magic_automations_vue`**:
+  - **`useBlocks(editor, path)`**: a message's or a notice's blocks — `start` (a text becomes its paragraphs; one with an HTML version, `hasHtml`, only with `{ dropHtml: true }`, and it says whether it did), `setSubject` (a notice's kept even blank, and said missing), `add(kind, at?)`, `remove`, `move`, `addRow`, `removeRow`, `moveRow`, `updateRow`, `textAt` / `setText` of a `BlockText`, `insert(at, fact, { format?, caret? })` (a fact's value put at the caret, the new caret returned), `problemAt` / `rowsProblem` / `partAt`, and `text`, what any channel but email gets.
+  - Core: `BLOCK_KINDS`, `newBlock`, `addBlock`, `removeBlock`, `moveBlock`, `updateBlock`, `addRow`, `removeRow`, `updateRow`, `moveRow`, `insertValue`, `blocksOf`, `asBlocks`, `blocksText`, `isLink`. `problemsOf` checks blocks and notices as the crate does.
+  - `setContentKind` takes `'blocks'`: a text becomes blocks keeping its subject and its paragraphs, and one with an HTML version is left as it is (`useBlocks().start({ dropHtml: true })` drops it); a notice keeps its title, and takes no template. `setContent` refuses a template on a notice and gives a notice left without a title a blank one; `newAction('notify')` is `{ audience: '', content: { text: { subject: '', text: '' } } }`. `ActionItem` edits a notice's title and text through its content, and offers blocks for a message and a notice (not while it has an HTML version), showing their text.
+
+Upgrading:
+
+- **`Action::Notify` has `content` in place of `title` and `body`**: build one with `Action::notify(audience, title, text)`, or match `content`. A `Notifier` reads `Notice::title` and `Notice::body` as before, and may read `Notice::html`.
+- A part named `actions[i].title` / `.body` of a notice is now `actions[i].content.subject` / `.content.text`, and a message's text, at `actions[i].content` until now, is `actions[i].content.subject` / `.content.text`: a front end that maps refusals to fields follows.
+- New messages a host may reword: `problem.no_blocks`, `problem.link`, `action.content.blocks`.
+- What the package reads changed (`vue/src/core/contract/`): `Content` has `blocks`, `Action` `notify` has `content` (a `NoticeContent`), `InvalidCode` has `no_blocks`, `link`; `Block`, `Row` and `NoticeContent` are new.
+
 ## 0.18.0 — 2026-12-14
 
 The Vue editor as logic: everything a host needs to draw each step with its

@@ -11,9 +11,13 @@ export default {
     "actions": [
       {
         "audience": "sales",
-        "body": "-",
-        "do": "notify",
-        "title": "{{name}} paid"
+        "content": {
+          "text": {
+            "subject": "{{name}} paid",
+            "text": "-"
+          }
+        },
+        "do": "notify"
       }
     ],
     "condition": "paid > 0",

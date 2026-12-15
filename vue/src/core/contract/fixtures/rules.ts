@@ -49,8 +49,12 @@ export default [
             {
               "do": "notify",
               "audience": "sales",
-              "title": "{{name}} still has not ordered",
-              "body": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+              "content": {
+                "text": {
+                  "subject": "{{name}} still has not ordered",
+                  "text": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+                }
+              }
             }
           ]
         }
@@ -167,6 +171,59 @@ export default [
           "content": {
             "text": {
               "text": "Say hello to {{name}}."
+            }
+          }
+        },
+        {
+          "do": "send",
+          "channel": "email",
+          "to": "welcome@example.com",
+          "content": {
+            "blocks": {
+              "subject": "Welcome, {{name}}",
+              "body": [
+                {
+                  "block": "heading",
+                  "text": "Welcome, {{name}}"
+                },
+                {
+                  "block": "paragraph",
+                  "text": "Your account is ready.\nThis is what we have:"
+                },
+                {
+                  "block": "table",
+                  "rows": [
+                    {
+                      "label": "Name",
+                      "value": "{{name}}"
+                    },
+                    {
+                      "label": "Customer",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                {
+                  "block": "button",
+                  "label": "Open your account",
+                  "url": "https://example.com/customers/{{id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "do": "notify",
+          "audience": "sales",
+          "content": {
+            "blocks": {
+              "subject": "{{name}} joined",
+              "body": [
+                {
+                  "block": "paragraph",
+                  "text": "Say hello to {{name}}."
+                }
+              ]
             }
           }
         }

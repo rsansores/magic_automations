@@ -182,7 +182,7 @@ describe('useRuleEditor', () => {
     const saved: Definition = {
       ...emptyDefinition('orders'),
       ask: { question: 'Late?', facts: [], fields: [], threshold: 0.3 },
-      actions: [{ do: 'notify', audience: 'sales', title: 't', body: 'b' }],
+      actions: [{ do: 'notify', audience: 'sales', content: { text: { subject: 't', text: 'b' } } }],
     }
     const scope = effectScope()
     const e = scope.run(() =>
@@ -266,6 +266,33 @@ describe('useRuleEditor', () => {
     expect(e.draft.value.guards.max_per_run).toBeUndefined()
     e.setMost('max_per_hour', '1.5')
     expect(e.problemAt('guards.max_per_hour')).toBe('A most is 1 or more.')
+    scope.stop()
+  })
+
+  it('switches a message to blocks keeping what it says, and a notice keeps its shape', () => {
+    const { e, scope } = editor()
+    e.add([], 'send')
+    e.setContent([2], { text: { subject: 'S', text: 'Hello {{name}}\n\nBye' } })
+    e.setContentKind([2], 'blocks')
+    expect(e.action([2])).toMatchObject({
+      content: {
+        blocks: {
+          subject: 'S',
+          body: [
+            { block: 'paragraph', text: 'Hello {{name}}' },
+            { block: 'paragraph', text: 'Bye' },
+          ],
+        },
+      },
+    })
+    e.setContent([2], { text: { subject: 'S', text: 'Hi', html: '<p>Hi</p>' } })
+    e.setContentKind([2], 'blocks')
+    expect(e.action([2])).toMatchObject({ content: { text: { html: '<p>Hi</p>' } } })
+    e.add([], 'notify')
+    e.setContent([3], { template: { name: 'reminder', variables: [] } })
+    expect(e.action([3])).not.toMatchObject({ content: { template: {} } })
+    e.setContent([3], { blocks: { body: [] } })
+    expect(e.action([3])).toMatchObject({ content: { blocks: { subject: '', body: [] } } })
     scope.stop()
   })
 
@@ -423,7 +450,9 @@ describe('useRuleEditor', () => {
     await nextTick()
     expect(e.draft.value).toEqual(rules[2]!.definition)
     expect(e.condition.clauses.value).toEqual([])
-    expect(e.sentence.value.text).toBe('When asked, for each row of customers: post in sales.')
+    expect(e.sentence.value.text).toBe(
+      'When asked, for each row of customers: post in sales; email welcome@example.com; notify sales.',
+    )
     scope.stop()
   })
 
@@ -507,7 +536,7 @@ describe('useRuleEditor', () => {
       subject: 'orders',
       trigger: { on: 'manual' },
       guards: {},
-      actions: [{ do: 'notify', audience: 'managers', title: 'x', body: '-' }],
+      actions: [{ do: 'notify', audience: 'managers', content: { text: { subject: 'x', text: '-' } } }],
       time_zone: 'UTC',
     })
     const { e, scope } = editor(definition)
@@ -657,7 +686,9 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     trigger: { on: 'manual' },
     condition: 'spent_30d > 100.0',
     guards: {},
-    actions: [{ do: 'notify', audience: 'sales', title: '{{spent_30d}}', body: '-' }],
+    actions: [
+      { do: 'notify', audience: 'sales', content: { text: { subject: '{{spent_30d}}', text: '-' } } },
+    ],
     time_zone: 'UTC',
     ...patch,
   })
@@ -732,7 +763,7 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     e.copyShared('spent_30d')
     expect(e.draft.value.facts).toEqual([{ name: 'spent_30d_1', formula: sharedFacts.shared[0]!.formula }])
     expect(e.draft.value.condition).toBe('spent_30d_1 > 100.0')
-    expect(e.draft.value.actions[0]).toMatchObject({ title: '{{spent_30d_1}}' })
+    expect(e.draft.value.actions[0]).toMatchObject({ content: { text: { subject: '{{spent_30d_1}}' } } })
     expect(e.saving.value.update).toBeUndefined()
     expect(e.sharedNamed.value).toEqual([])
     scope.stop()
