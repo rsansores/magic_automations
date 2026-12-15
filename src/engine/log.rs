@@ -148,8 +148,9 @@ pub enum Entry {
     /// fires there, not here.
     Entered,
     /// The row fired already in this window, or — a sweep that fires at
-    /// every run — the message of an earlier firing has not gone out yet
-    /// (quiet hours, a retry): nothing runs again.
+    /// every run — what an earlier firing queued has not finished yet (a
+    /// message in quiet hours, a retry, a wait, an approval): nothing runs
+    /// again.
     Repeated {
         /// The window that fired: this one, or the earlier firing's.
         window: String,

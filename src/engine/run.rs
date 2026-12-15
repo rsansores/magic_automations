@@ -1018,9 +1018,9 @@ impl Gate {
 }
 
 /// Why `firing` does not fire, if it does not: it fired in its window
-/// already, another sweep found it entered, its message of an earlier run
-/// has not gone out yet (quiet hours, a retry, the worker's queue), or a
-/// guard holds it back.
+/// already, another sweep found it entered, a job of an earlier run has not
+/// finished yet (a message in quiet hours, a retry, a wait, an approval, the
+/// worker's queue), or a guard holds it back.
 async fn gate(
     conn: &mut PgConnection,
     definition: &Definition,
@@ -1043,8 +1043,9 @@ async fn gate(
                 $5 AND EXISTS (SELECT 1 FROM magic_automations.holding \
                                WHERE rule_id = $1 AND subject = $3), \
                 CASE WHEN $9 THEN (SELECT window_key FROM magic_automations.jobs \
-                                   WHERE rule_id = $1 AND subject = $3 AND kind = 'send' \
-                                     AND state IN ('pending', 'running') LIMIT 1) END, \
+                                   WHERE rule_id = $1 AND subject = $3 \
+                                     AND state IN ('pending', 'running', 'waiting') \
+                                   LIMIT 1) END, \
                 CASE WHEN $6 THEN (SELECT max(at) FROM magic_automations.fired \
                                    WHERE rule_id = $1 AND subject = $3) END, \
                 (SELECT count(*) FROM (SELECT 1 FROM magic_automations.fired \

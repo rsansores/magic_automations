@@ -504,7 +504,10 @@ pub enum SweepFires {
     /// each time it enters the state. A rule that does not say fires so.
     #[default]
     Entering,
-    /// Each row the condition is true of, at every sweep.
+    /// Each row the condition is true of, at every sweep — except a row
+    /// whose earlier firing has not finished yet (a message waiting for
+    /// quiet hours, a wait, an approval): it fires again once that has, and
+    /// its run logs [`Entry::Repeated`](crate::engine::Entry::Repeated).
     EveryRun,
 }
 

@@ -666,7 +666,9 @@ fn sweep_fires() -> RefOr<Schema> {
         .description(Some(
             "Which rows a sweep fires for: `entering`, each row the condition became true of \
              since the last sweep, once each time it does; `every_run`, each row it is true of, \
-             at every sweep.",
+             at every sweep, except a row whose earlier firing has not finished yet (a message \
+             waiting for quiet hours, a wait, an approval): it fires again once that has, and \
+             its run logs `repeated`.",
         ))
         .into()
 }

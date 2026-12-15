@@ -825,6 +825,8 @@ async fn a_sweep_that_fires_at_every_run_fires_for_every_row_in_the_state(pool: 
     shop.owes("Ann", 1).await;
     let first = shop.engine.sweep(rule.id).await.unwrap();
     assert_eq!(outcome(&shop.engine.log(first).await.unwrap()).1, 1);
+    // A row fires again once what it started has run.
+    shop.work().await;
 
     shop.clock.advance(Duration::from_secs(60));
     shop.owes("Bob", 3).await;
@@ -834,11 +836,13 @@ async fn a_sweep_that_fires_at_every_run_fires_for_every_row_in_the_state(pool: 
         (2, 2, RunOutcome::Completed),
         "Ann again, and Bob"
     );
+    shop.work().await;
 
     shop.clock.advance(Duration::from_secs(60));
     shop.owes("Ann", 0).await;
     let third = shop.engine.sweep(rule.id).await.unwrap();
     assert_eq!(outcome(&shop.engine.log(third).await.unwrap()).1, 1, "Bob");
+    shop.work().await;
 
     // Edited back to firing on entering, it fires for no row already in
     // the state.
@@ -909,6 +913,7 @@ async fn the_guards_hold_a_sweep_that_fires_at_every_run(pool: PgPool) {
 
     let first = shop.engine.sweep(cooled.id).await.unwrap();
     assert_eq!(outcome(&shop.engine.log(first).await.unwrap()).1, 2);
+    shop.work().await;
     shop.clock.advance(Duration::from_secs(15 * 60));
     let second = shop.engine.sweep(cooled.id).await.unwrap();
     let log = shop.engine.log(second).await.unwrap();
@@ -929,6 +934,7 @@ async fn the_guards_hold_a_sweep_that_fires_at_every_run(pool: PgPool) {
         outcome(&shop.engine.log(first).await.unwrap()),
         (2, 1, RunOutcome::LimitReached)
     );
+    shop.work().await;
     shop.clock.advance(Duration::from_secs(60));
     let second = shop.engine.sweep(per_run.id).await.unwrap();
     assert_eq!(
@@ -1001,6 +1007,61 @@ async fn a_message_of_a_sweep_that_fires_at_every_run_waits_for_quiet_hours_to_e
     assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 1, "at 08:15");
     shop.work().await;
     assert_eq!(shop.outbox.sent("whatsapp").len(), 2, "the next at 08:15");
+}
+
+#[sqlx::test]
+async fn a_sweep_that_fires_at_every_run_waits_for_a_follow_up_it_started(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        Definition::new(
+            "customers",
+            Trigger::sweep_every_run("every 15m".parse().unwrap()),
+        )
+        .condition("overdue_days > 0")
+        .guards(Guards::default().quiet_hours(QuietHours {
+            from: "21:00".parse().unwrap(),
+            to: "08:00".parse().unwrap(),
+        }))
+        .action(Action::FollowUp {
+            after: Interval::hours(1),
+            recheck: None,
+            then: vec![whatsapp("You owe us, {{name}}")],
+        })
+        .time_zone("America/Mexico_City"),
+    )
+    .await;
+    shop.owes("Ann", 1).await;
+    // 21:00 in Mexico City is 03:00 UTC: the follow-up waits until 22:00.
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2026, 12, 3, 3, 0, 0).unwrap());
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 1, "at 21:00");
+    shop.work().await;
+
+    // The sweeps before the follow-up runs, and after it queued her message
+    // for the morning, start no other chain.
+    for (hour, minute) in [(3, 15), (3, 30), (3, 45), (4, 0), (4, 15)] {
+        shop.clock
+            .set(Utc.with_ymd_and_hms(2026, 12, 3, hour, minute, 0).unwrap());
+        let run = shop.engine.sweep(rule.id).await.unwrap();
+        assert_eq!(
+            fired(&shop.engine.log(run).await.unwrap()),
+            0,
+            "at {hour}:{minute} UTC"
+        );
+        shop.work().await;
+    }
+    assert!(shop.outbox.sent("whatsapp").is_empty(), "it waits");
+    shop.clock
+        .set(Utc.with_ymd_and_hms(2026, 12, 3, 14, 0, 0).unwrap());
+    shop.work().await;
+    assert_eq!(
+        shop.outbox.sent("whatsapp").len(),
+        1,
+        "one message at 08:00"
+    );
 }
 
 // Events and requests.
