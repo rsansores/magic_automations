@@ -1218,8 +1218,8 @@ fn reuse_shared(
     // Its own, read without the shared facts, so a name it shares with one
     // names it.
     let rename = |definition: &Definition, from: &str, to: &str| {
-        uses::rewrite(definition, facts, &[], |s, name| {
-            (s == subject && name == from).then(|| to.to_owned())
+        uses::rewrite(definition, facts, &[], |target, s, name| {
+            (uses::is_calculated(target) && s == subject && name == from).then(|| to.to_owned())
         })
     };
     for i in 0..definition.facts.len() {

@@ -1,12 +1,12 @@
-//! The calculated facts a rule names, wherever it names them — its
-//! condition, its question to the AI and the facts it is told, every
+//! The calculated and owner's facts a rule names, wherever it names them —
+//! its condition, its question to the AI and the facts it is told, every
 //! `{{…}}` of its actions, its follow-ups' rechecks — and those names
 //! rewritten: what an owner needs to know which rules use a shared fact,
-//! and to rename one.
+//! and to rename one, and which of its own facts a rule reads.
 
 use super::check;
 use super::template::{is_context, split, Bindings};
-use super::{Action, Definition, SharedFact};
+use super::{Action, Definition, OwnerFact, SharedFact};
 use crate::expr;
 use crate::facts::Target;
 use crate::model::Subject;
@@ -37,8 +37,8 @@ impl Definition {
     /// ```
     pub fn shared_uses(&self, facts: &Facts, shared: &[SharedFact]) -> Vec<String> {
         let mut named = Vec::new();
-        rewrite(self, facts, shared, |subject, name| {
-            if !self.owns(subject, name) {
+        rewrite(self, facts, shared, |target, subject, name| {
+            if is_calculated(target) && !self.owns(subject, name) {
                 named.push((subject.to_owned(), name.to_owned()));
             }
             None
@@ -51,6 +51,54 @@ impl Definition {
                     .any(|(sub, n)| *sub == s.subject && *n == s.name)
             })
             .map(|s| s.name.clone())
+            .collect()
+    }
+
+    /// The facts of `owned` — the facts the rule's owner declares of its
+    /// own ([`OwnerFacts`](super::OwnerFacts)) — that the rule names, in the
+    /// order of `owned`, wherever [`Definition::shared_uses`] looks: a path
+    /// from its subject (`region`) or through its relations
+    /// (`company.region`), the value a method is called on included
+    /// (`company.region.startsWith('N')`). An owner's fact that one of
+    /// `shared` or a fact of the rule's own takes the place of is not named,
+    /// nor is a name in a quoted text, nor anything a text that does not
+    /// parse names. `facts` are those the owner's rules are read with,
+    /// [`Engine::facts_for`](super::Engine::facts_for)`(owned)`.
+    ///
+    /// What an application asks to say which of its own values a rule
+    /// reads: one the rule's runs cannot read reads as nothing.
+    ///
+    /// ```
+    /// use magic_automations::engine::{Definition, OwnerFact, Trigger};
+    /// use magic_automations::{Facts, KeyedValue};
+    ///
+    /// # fn f(facts: &Facts, value: KeyedValue) {
+    /// let owned = [OwnerFact::new("customers", "region", value)];
+    /// let rule = Definition::new("orders", Trigger::Manual)
+    ///     .condition("customer.region.startsWith('N')");
+    /// assert_eq!(rule.owner_uses(facts, &[], &owned), [&owned[0]]);
+    /// # }
+    /// ```
+    pub fn owner_uses<'o>(
+        &self,
+        facts: &Facts,
+        shared: &[SharedFact],
+        owned: &'o [OwnerFact],
+    ) -> Vec<&'o OwnerFact> {
+        let mut named = Vec::new();
+        rewrite(self, facts, shared, |target, subject, name| {
+            if matches!(target, Target::Keyed(_)) {
+                named.push((subject.to_owned(), name.to_owned()));
+            }
+            None
+        });
+        owned
+            .iter()
+            .filter(|o| {
+                named
+                    .iter()
+                    .any(|(sub, n)| *sub == o.subject && *n == o.name)
+            })
             .collect()
     }
 
@@ -86,9 +134,12 @@ impl Definition {
         let Some(fact) = shared.iter().find(|s| s.name == from) else {
             return self.clone();
         };
-        rewrite(self, facts, shared, |subject, name| {
-            (subject == fact.subject && name == from && !self.owns(subject, name))
-                .then(|| to.to_owned())
+        rewrite(self, facts, shared, |target, subject, name| {
+            (is_calculated(target)
+                && subject == fact.subject
+                && name == from
+                && !self.owns(subject, name))
+            .then(|| to.to_owned())
         })
     }
 
@@ -98,14 +149,19 @@ impl Definition {
     }
 }
 
-/// `definition` with each path that names a calculated fact — its own, a
-/// shared one, or one of `facts` — named anew where `rename` says, given
-/// the subject the fact is of and its name.
+/// Whether a path ends on a calculated fact.
+pub(crate) fn is_calculated(target: Target<'_>) -> bool {
+    matches!(target, Target::Calculated(_))
+}
+
+/// `definition` with each path that names a fact — a field, a keyed value,
+/// a calculated or a registered fact — named anew where `rename` says,
+/// given what the path ends on, the subject it is of and its name.
 pub(crate) fn rewrite(
     definition: &Definition,
     facts: &Facts,
     shared: &[SharedFact],
-    rename: impl FnMut(&str, &str) -> Option<String>,
+    rename: impl FnMut(Target<'_>, &str, &str) -> Option<String>,
 ) -> Definition {
     let context = check::context(definition, facts, shared);
     let Some(root) = context.catalog().subject(&definition.subject) else {
@@ -154,9 +210,12 @@ pub(crate) fn rename_jobs<J>(
     let mut rewriter = Rewriter {
         context: &context,
         root,
-        rename: |subject: &str, name: &str| {
-            (subject == fact.subject && name == from && !definition.owns(subject, name))
-                .then(|| to.to_owned())
+        rename: |target: Target<'_>, subject: &str, name: &str| {
+            (is_calculated(target)
+                && subject == fact.subject
+                && name == from
+                && !definition.owns(subject, name))
+            .then(|| to.to_owned())
         },
     };
     let mut found = Vec::new();
@@ -197,20 +256,16 @@ struct Rewriter<'a, F> {
     rename: F,
 }
 
-impl<F: FnMut(&str, &str) -> Option<String>> Rewriter<'_, F> {
-    /// The new name of what `path` ends on, when it is a calculated fact
-    /// `rename` renames.
+impl<F: FnMut(Target<'_>, &str, &str) -> Option<String>> Rewriter<'_, F> {
+    /// The new name of what `path` ends on, when `rename` renames it.
     fn renamed(&mut self, path: &str) -> Option<String> {
         let names: Vec<&str> = path.split('.').collect();
         if names.iter().any(|n| n.is_empty()) {
             return None;
         }
         let resolved = self.context.resolve_fact(self.root, &names, false).ok()?;
-        if !matches!(resolved.target, Target::Calculated(_)) {
-            return None;
-        }
         let last = names[names.len() - 1];
-        (self.rename)(resolved.subject.name(), last)
+        (self.rename)(resolved.target, resolved.subject.name(), last)
     }
 
     /// Every string under `value`, a part of a rule: a list of facts told
@@ -486,6 +541,77 @@ mod tests {
         let rule = everywhere("customers", "spent");
         assert_eq!(rule.rename_shared(&facts, &shared, "nothing", "x"), rule);
         assert_eq!(rule.rename_shared(&facts, &[], "spent", "x"), rule);
+    }
+
+    #[test]
+    fn a_rule_says_which_owner_facts_it_names_wherever_it_names_them() {
+        use crate::catalog::tests::with_values;
+        use crate::{KeyedType, KeyedValue};
+        let value = |list: &str, ty| {
+            let key = match list {
+                "customer_values_by_customer" => "6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c",
+                _ => "3",
+            };
+            KeyedValue::new(list, "field_id", key, "value", ty)
+        };
+        let owned = [
+            OwnerFact::new(
+                "customers",
+                "tier",
+                value("customer_values_by_customer", KeyedType::Text),
+            ),
+            OwnerFact::new(
+                "customers",
+                "visits",
+                value("customer_values_by_customer", KeyedType::Integer),
+            ),
+            OwnerFact::new(
+                "orders",
+                "express",
+                value("order_values_by_order", KeyedType::Boolean),
+            ),
+        ];
+        let facts = check::owned(&Facts::new(with_values()), &owned);
+        let names = |rule: &Definition, shared: &[SharedFact]| -> Vec<String> {
+            rule.owner_uses(&facts, shared, &owned)
+                .iter()
+                .map(|f| format!("{}.{}", f.subject, f.name))
+                .collect()
+        };
+        // Through a relation, and the value a method is called on.
+        let rule = Definition::new("orders", Trigger::Manual)
+            .condition("express && customer.tier.startsWith('g') && name != 'visits'");
+        assert_eq!(names(&rule, &[]), ["customers.tier", "orders.express"]);
+        // In a text, a question to the AI and a recheck, in the order of `owned`.
+        let elsewhere = Definition::new("customers", Trigger::Manual)
+            .ask(AiCondition::new("Loyal?", ["visits"], 0.5))
+            .action(notify("{{tier}}"));
+        assert_eq!(
+            names(&elsewhere, &[]),
+            ["customers.tier", "customers.visits"]
+        );
+        assert_eq!(
+            names(&everywhere("orders", "customer.visits"), &[]),
+            ["customers.visits"]
+        );
+        // A fact of the rule's own, or a shared one, of its name takes its place.
+        let own = Definition::new("customers", Trigger::Manual)
+            .condition("visits > 2 && tier == 'gold'")
+            .fact(CalculatedFact::new(
+                "visits",
+                Aggregation::count("orders_by_customer").into(),
+            ));
+        assert_eq!(names(&own, &[]), ["customers.tier"]);
+        let visits = SharedFact::new(
+            "customers",
+            "visits",
+            Aggregation::count("orders_by_customer").into(),
+        );
+        let rule = Definition::new("customers", Trigger::Manual).condition("visits > 2");
+        assert!(names(&rule, &[visits]).is_empty());
+        // A text that does not parse names nothing.
+        let broken = Definition::new("customers", Trigger::Manual).condition("tier ==");
+        assert!(names(&broken, &[]).is_empty());
     }
 
     #[test]
