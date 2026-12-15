@@ -17,6 +17,7 @@ export {
   blocksOf,
   asBlocks,
   blocksText,
+  blocksHtml,
 } from './blocks.js'
 export type { BlockKind } from './blocks.js'
 export {

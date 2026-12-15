@@ -1,10 +1,11 @@
 // A message written as blocks — a heading, a paragraph, a table of rows,
 // a button — as an editor changes it: each change a new list, the one it
 // was left as it was. What the crate writes of them as text is here too,
-// for a host's preview of what any channel but email gets.
+// for a host's preview of what any channel but email gets, and the HTML
+// the crate writes of them for an email.
 
 import type { Block, Content, NoticeContent, Row } from './contract/types.js'
-import { pieceText } from './rule.js'
+import { pieces, pieceText } from './rule.js'
 
 /** The kinds of block, in the order an editor offers them. */
 export const BLOCK_KINDS = [
@@ -178,4 +179,86 @@ export function blocksText(body: readonly Block[]): string {
       }
     })
     .join('\n\n')
+}
+
+const FONT = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
+
+/** `text` with `&`, `<`, `>`, `"` and `'` escaped, as the crate escapes
+ * HTML text and quoted attributes. */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+/** `value` with every byte but RFC 3986's unreserved ones as `%XX`, as the
+ * crate encodes a value inside a link. */
+function percentEncode(value: string): string {
+  let out = ''
+  for (const byte of new TextEncoder().encode(value)) {
+    const ch = String.fromCharCode(byte)
+    out += /[A-Za-z0-9\-._~]/.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+  }
+  return out
+}
+
+/** `text`, every `{{…}}` `values` names filled with its value, the others
+ * as written; each value passed through `encode`. */
+function fill(text: string, values: Readonly<Record<string, string>>, encode = (v: string) => v): string {
+  return pieces(text)
+    .map((piece) =>
+      'name' in piece && Object.hasOwn(values, piece.name)
+        ? encode(values[piece.name] ?? '')
+        : pieceText(piece),
+    )
+    .join('')
+}
+
+/** A button's link filled as the crate fills it: a `{{…}}` it starts with
+ * is the link itself, every other value a part of it, percent-encoded. */
+function fillLink(url: string, values: Readonly<Record<string, string>>): string {
+  const link = url.trim()
+  const end = link.startsWith('{{') ? link.indexOf('}}', 2) : -1
+  const head = end === -1 ? 0 : end + 2
+  return fill(link.slice(0, head), values).trim() + fill(link.slice(head), values, percentEncode)
+}
+
+/** `body` as the HTML the crate sends by email — one column, every style
+ * inline, tables as wide as the screen and no wider, no image and no
+ * script, every text escaped: a fragment a host puts in its own frame, so
+ * its preview is what is sent. Each `{{…}}` `values` names is filled with
+ * its value as given (a format it names is not applied), the rest left as
+ * written. */
+export function blocksHtml(body: readonly Block[], values: Readonly<Record<string, string>> = {}): string {
+  const text = (t: string) => escapeHtml(fill(t, values))
+  return body
+    .map((block) => {
+      switch (block.block) {
+        case 'heading':
+          return `<h2 style="margin:0 0 12px;${FONT}font-size:20px;line-height:1.3;font-weight:600;">${text(block.text)}</h2>\n`
+        case 'paragraph':
+          return `<p style="margin:0 0 16px;${FONT}font-size:14px;line-height:1.5;">${text(block.text).replace(/\n/g, '<br>')}</p>\n`
+        case 'table':
+          return (
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 16px;">\n' +
+            block.rows
+              .map(
+                (row) =>
+                  `<tr><td style="width:40%;padding:6px 8px 6px 0;vertical-align:top;${FONT}font-size:14px;line-height:1.4;color:#6b7280;word-break:break-word;overflow-wrap:anywhere;">${text(row.label)}</td>` +
+                  `<td style="padding:6px 0;vertical-align:top;${FONT}font-size:14px;line-height:1.4;word-break:break-word;overflow-wrap:anywhere;">${text(row.value)}</td></tr>\n`,
+              )
+              .join('') +
+            '</table>\n'
+          )
+        case 'button':
+          return (
+            `<p style="margin:0 0 16px;"><a href="${escapeHtml(fillLink(block.url, values))}" style="display:inline-block;padding:10px 18px;border-radius:6px;` +
+            `background-color:#111827;color:#ffffff;text-decoration:none;${FONT}font-size:14px;font-weight:600;">${text(block.label)}</a></p>\n`
+          )
+      }
+    })
+    .join('')
 }

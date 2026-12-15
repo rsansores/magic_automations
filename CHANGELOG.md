@@ -10,6 +10,7 @@ Schedules on some days of the week, and a sweep that fires at every run.
   - `parseSchedule` and `scheduleOf` read and write a daily schedule's **`days`** (`When` of kind `daily` has `days: Weekday[]`, Monday first, all seven when it names none); **`WEEKDAYS`** and the type **`Weekday`** are exported, and `readWhen` gives `days` too.
   - `useRuleEditor` keeps a sweep's `fires` as its schedule changes, and gives **`fires`** and **`setFires(fires)`** (entering is not written) and **`toggleWeekday(day, on)`** (the last day is never taken away); `setDailyTimes` keeps the days. `WhenStep` draws the days and the choice.
   - The sentence says the days — "Every Monday, Wednesday, and Friday at 09:00" — and, for a sweep that fires at every run, "at every run while that holds" where one that fires on entering says "once each time that becomes true".
+  - **`blocksHtml(body, values?)`**: a message's blocks as the HTML the crate sends by email, byte for byte (held to the crate's `src/engine/snapshots/blocks.html` by a test of the package), so a host previews what is sent rather than a copy of it. Each `{{…}}` `values` names is filled with its value as given — escaped, and in a button's link percent-encoded unless the link starts with it, as the crate does — and the rest is left as written.
 
 Upgrading:
 

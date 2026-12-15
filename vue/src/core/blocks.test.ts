@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   addBlock,
   addRow,
   asBlocks,
+  blocksHtml,
   blocksOf,
   blocksText,
   insertValue,
@@ -137,5 +139,54 @@ describe('blocks', () => {
     const welcome = rules.find((r) => r.name === 'Welcome')!.definition as Definition
     expect(welcome.actions.some((a) => a.do === 'send' && 'blocks' in a.content)).toBe(true)
     expect(problemsOf(welcome, catalogue)).toEqual([])
+  })
+})
+
+describe('blocksHtml', () => {
+  // The crate's own test message and values (`engine/template.rs`), and
+  // the HTML it holds them to: the package writes the same bytes.
+  const order: Block[] = [
+    { block: 'heading', text: 'Order {{id}}' },
+    { block: 'paragraph', text: 'Hello {{customer.name}},\nyour order is on its way.' },
+    {
+      block: 'table',
+      rows: [
+        { label: 'Total', value: '{{total}}' },
+        { label: 'Address', value: '{{address}}' },
+      ],
+    },
+    { block: 'button', label: 'Track it', url: 'https://example.com/orders/{{id}}' },
+  ]
+  const values = {
+    id: '42',
+    'customer.name': 'Ann <b>&</b> Bo',
+    total: '$1,250.00',
+    address: '"Main" St. 1',
+  }
+
+  it('is the HTML the crate sends', () => {
+    const snapshot = readFileSync(
+      new URL('../../../src/engine/snapshots/blocks.html', import.meta.url),
+      'utf8',
+    )
+    expect(blocksHtml(order, values)).toBe(snapshot)
+  })
+
+  it('leaves a name it is not given as written, escaped', () => {
+    const html = blocksHtml([{ block: 'paragraph', text: '{{total | money}} <now>' }])
+    expect(html).toContain('>{{total | money}} &lt;now&gt;</p>')
+    expect(blocksHtml([])).toBe('')
+  })
+
+  it('fills a link as the crate does: a leading name as the link, any other value encoded', () => {
+    const link = (url: string, vals: Record<string, string>) =>
+      /href="([^"]*)"/.exec(blocksHtml([{ block: 'button', label: 'Go', url }], vals))?.[1]
+    expect(link('{{doc}}', { doc: 'https://example.com/a?b=1&c=2' })).toBe(
+      'https://example.com/a?b=1&amp;c=2',
+    )
+    expect(link(' https://example.com/?q={{name}} ', { name: 'Ann & Bo/ñ' })).toBe(
+      'https://example.com/?q=Ann%20%26%20Bo%2F%C3%B1',
+    )
+    expect(link('https://example.com/{{id}}', {})).toBe('https://example.com/{{id}}')
   })
 })
