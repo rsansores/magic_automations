@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.19.0 — unreleased
+## 0.19.0 — 2026-12-15
 
 A message written as blocks, delivered as HTML that reads on a phone, and
 a notice that says what a message says.
