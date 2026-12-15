@@ -95,13 +95,7 @@ impl Engine {
         definition: &Definition,
         previous: Option<&Definition>,
     ) -> Result<(), Error> {
-        check::check(
-            definition,
-            &self.facts_for(owned),
-            shared,
-            check::Mode::Save(previous, self.0.settings.thresholds),
-            self.0.executor.as_deref(),
-        )?;
+        self.check_with(definition, shared, owned, previous)?;
         let (zone, offset) = crate::query::time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
         if !offset {

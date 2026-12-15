@@ -147,7 +147,10 @@ export interface RuleEditorOptions extends Speech {
   /** Where the application's events name the rows they are about: their
    * subject (the default), or a JSON pointer into their body. It is the
    * application's, never a person's: every event rule the editor makes or
-   * opens carries it, and a body that is no JSON pointer throws. */
+   * opens carries it, and a body that is no JSON pointer throws. An event
+   * type the application registers with a key of its own is read at that
+   * key by the engine, whatever the rule stores, so a rule keeps this one
+   * for the other types it listens to. */
   eventKey?: MaybeRefOrGetter<EventKey | undefined>
 }
 

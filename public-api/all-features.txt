@@ -9,6 +9,7 @@ pub async fn magic_automations::engine::jetstream::Listener::listen(&self, &asyn
 pub fn magic_automations::engine::jetstream::Listener::max_age(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::jetstream::Listener::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::engine::jetstream::Listener::owner(self, impl core::ops::function::Fn(&async_nats::message::Message) -> core::option::Option<alloc::string::String> + core::marker::Send + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe + 'static) -> Self
+pub fn magic_automations::engine::jetstream::Listener::source(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for magic_automations::engine::jetstream::Listener
 pub fn magic_automations::engine::jetstream::Listener::clone(&self) -> Self
 impl core::fmt::Debug for magic_automations::engine::jetstream::Listener
@@ -678,6 +679,30 @@ impl core::marker::Unpin for magic_automations::engine::Outcome
 impl core::marker::UnsafeUnpin for magic_automations::engine::Outcome
 impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Outcome
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Outcome
+#[non_exhaustive] pub enum magic_automations::engine::OwnerAt
+pub magic_automations::engine::OwnerAt::Attribute
+pub magic_automations::engine::OwnerAt::Body(alloc::string::String)
+impl magic_automations::engine::OwnerAt
+pub fn magic_automations::engine::OwnerAt::read(&self, core::option::Option<&str>, &serde_json::value::Value) -> core::option::Option<alloc::string::String>
+impl core::clone::Clone for magic_automations::engine::OwnerAt
+pub fn magic_automations::engine::OwnerAt::clone(&self) -> Self
+impl core::cmp::Eq for magic_automations::engine::OwnerAt
+impl core::cmp::PartialEq for magic_automations::engine::OwnerAt
+pub fn magic_automations::engine::OwnerAt::eq(&self, &Self) -> bool
+impl core::fmt::Debug for magic_automations::engine::OwnerAt
+pub fn magic_automations::engine::OwnerAt::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for magic_automations::engine::OwnerAt
+impl serde_core::ser::Serialize for magic_automations::engine::OwnerAt
+pub fn magic_automations::engine::OwnerAt::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for magic_automations::engine::OwnerAt
+pub fn magic_automations::engine::OwnerAt::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for magic_automations::engine::OwnerAt
+impl core::marker::Send for magic_automations::engine::OwnerAt
+impl core::marker::Sync for magic_automations::engine::OwnerAt
+impl core::marker::Unpin for magic_automations::engine::OwnerAt
+impl core::marker::UnsafeUnpin for magic_automations::engine::OwnerAt
+impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::OwnerAt
+impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::OwnerAt
 #[non_exhaustive] pub enum magic_automations::engine::RuleStatus
 pub magic_automations::engine::RuleStatus::Archived
 pub magic_automations::engine::RuleStatus::Live
@@ -981,6 +1006,7 @@ pub fn magic_automations::engine::Builder::build(self) -> magic_automations::eng
 pub fn magic_automations::engine::Builder::channels(self, impl magic_automations::engine::Channels + 'static) -> Self
 pub fn magic_automations::engine::Builder::clock(self, impl core::ops::function::Fn() -> std::time::SystemTime + core::marker::Send + core::marker::Sync + 'static) -> Self
 pub fn magic_automations::engine::Builder::documents(self, impl magic_automations::engine::Documents + 'static) -> Self
+pub fn magic_automations::engine::Builder::event(self, magic_automations::engine::EventType) -> Self
 pub fn magic_automations::engine::Builder::executor(self, impl magic_automations::engine::ActionExecutor + 'static) -> Self
 pub fn magic_automations::engine::Builder::formatter(self, impl magic_automations::engine::Formatter + 'static) -> Self
 pub fn magic_automations::engine::Builder::history(self, impl magic_automations::engine::History + 'static) -> Self
@@ -1295,6 +1321,8 @@ pub fn magic_automations::engine::Engine::check_owner_fact(&self, &magic_automat
 pub fn magic_automations::engine::Engine::check_saving(&self, &magic_automations::engine::Saving, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::check_shared(&self, &magic_automations::engine::SharedFact, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact]) -> core::result::Result<(), magic_automations::engine::Invalid>
 pub fn magic_automations::engine::Engine::check_with(&self, &magic_automations::engine::Definition, &[magic_automations::engine::SharedFact], &[magic_automations::engine::OwnerFact], core::option::Option<&magic_automations::engine::Definition>) -> core::result::Result<(), magic_automations::engine::Invalid>
+pub fn magic_automations::engine::Engine::event_type(&self, &str) -> core::option::Option<&magic_automations::engine::EventType>
+pub fn magic_automations::engine::Engine::events(&self) -> &[magic_automations::engine::EventType]
 pub fn magic_automations::engine::Engine::facts(&self) -> alloc::rcs::arc::Arc<magic_automations::Facts>
 pub fn magic_automations::engine::Engine::facts_for(&self, &[magic_automations::engine::OwnerFact]) -> magic_automations::Facts
 pub async fn magic_automations::engine::Engine::listing(&self, &str) -> core::result::Result<magic_automations::Listing, magic_automations::engine::Error>
@@ -1354,13 +1382,17 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::Even
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::Event
 #[non_exhaustive] pub struct magic_automations::engine::EventType
 pub magic_automations::engine::EventType::description: core::option::Option<alloc::string::String>
+pub magic_automations::engine::EventType::key: core::option::Option<magic_automations::engine::EventKey>
 pub magic_automations::engine::EventType::label: core::option::Option<alloc::string::String>
+pub magic_automations::engine::EventType::owner: core::option::Option<magic_automations::engine::OwnerAt>
 pub magic_automations::engine::EventType::subject: core::option::Option<alloc::string::String>
 pub magic_automations::engine::EventType::ty: alloc::string::String
 impl magic_automations::engine::EventType
 pub fn magic_automations::engine::EventType::description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn magic_automations::engine::EventType::key(self, magic_automations::engine::EventKey) -> Self
 pub fn magic_automations::engine::EventType::label(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::engine::EventType::new(impl core::convert::Into<alloc::string::String>, core::option::Option<&str>) -> Self
+pub fn magic_automations::engine::EventType::owner(self, magic_automations::engine::OwnerAt) -> Self
 impl core::clone::Clone for magic_automations::engine::EventType
 pub fn magic_automations::engine::EventType::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::EventType

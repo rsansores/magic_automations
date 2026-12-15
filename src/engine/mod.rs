@@ -76,7 +76,7 @@ pub use definition::{
 pub use delivery::Delivery;
 pub use describe::{
     DraftDefinition, Drafted, EventType, MessageTemplate, Method, Missing, MissingKind, Named,
-    Operation, Vocabulary,
+    Operation, OwnerAt, Vocabulary,
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
@@ -405,6 +405,7 @@ struct Inner {
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
     clock: Arc<Clock>,
+    events: Vec<EventType>,
     settings: Settings,
 }
 
@@ -457,6 +458,7 @@ pub struct Builder {
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
     clock: Option<Arc<Clock>>,
+    events: Vec<EventType>,
     settings: Settings,
 }
 
@@ -486,8 +488,19 @@ impl Engine {
             shared: None,
             owned: None,
             clock: None,
+            events: Vec::new(),
             settings: Settings::default(),
         }
+    }
+
+    /// The event types the application registered ([`Builder::event`]).
+    pub fn events(&self) -> &[EventType] {
+        &self.0.events
+    }
+
+    /// The registered event type `ty`, if the application registered it.
+    pub fn event_type(&self, ty: &str) -> Option<&EventType> {
+        self.0.events.iter().find(|e| e.ty == ty)
     }
 
     /// The confidences an AI condition's threshold may be when a rule is
@@ -553,8 +566,33 @@ impl Engine {
             shared,
             check::Mode::Save(previous, self.0.settings.thresholds),
             self.0.executor.as_deref(),
-        )
-        .map(drop)
+        )?;
+        self.check_registered(definition)
+    }
+
+    /// Refuses a rule that listens to a registered event type whose rows
+    /// are of another subject than the rule's.
+    fn check_registered(&self, definition: &Definition) -> Result<(), Invalid> {
+        let Trigger::Event { types, .. } = &definition.trigger else {
+            return Ok(());
+        };
+        for (i, ty) in types.iter().enumerate() {
+            let Some(subject) = self.event_type(ty).and_then(|t| t.subject.as_ref()) else {
+                continue;
+            };
+            if *subject != definition.subject {
+                return Err(Invalid::new(
+                    InvalidCode::NotListed,
+                    format!("trigger.types[{i}]"),
+                    format!(
+                        "`{ty}` names rows of `{subject}`, and the rule is about `{}`",
+                        definition.subject
+                    ),
+                )
+                .naming(UnlistedKind::Event, ty));
+            }
+        }
+        Ok(())
     }
 
     /// Checks `fact` as a shared fact of an owner whose other shared facts
@@ -642,14 +680,17 @@ impl Engine {
         owned: &[OwnerFact],
         previous: Option<&Definition>,
     ) -> Result<Vec<SharedFact>, Invalid> {
-        check::saving(
+        let after = check::saving(
             saving,
             &self.facts_for(owned),
             shared,
             previous,
             self.0.settings.thresholds,
             self.0.executor.as_deref(),
-        )
+        )?;
+        self.check_registered(&saving.definition)
+            .map_err(|e| e.within("definition"))?;
+        Ok(after)
     }
 
     /// The facts `owner` shares, as the application's [`SharedFacts`]
@@ -982,6 +1023,69 @@ impl Builder {
         self
     }
 
+    /// Registers the event type `event`: the subject whose rows it names,
+    /// where it names them ([`EventType::key`]) and its owner
+    /// ([`EventType::owner`]). A rule listening to it reads its rows there,
+    /// whatever key the rule stored, and a rule about another subject than
+    /// `event`'s is refused when it is saved — and, saved before, each
+    /// event, logged; the `jetstream` feature's
+    /// listener reads its owner there. What
+    /// [`Engine::events`] answers, for an editor's catalogue.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, EventKey, EventType, OwnerAt};
+    /// # fn f(pool: sqlx::PgPool, facts: magic_automations::Facts) {
+    /// let engine = Engine::builder(pool, facts)
+    ///     .event(
+    ///         EventType::new("order.delivered.v1", Some("orders"))
+    ///             .label("The order was delivered")
+    ///             .key(EventKey::Body("/ids".into()))
+    ///             .owner(OwnerAt::Body("/tenant".into())),
+    ///     )
+    ///     .build();
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When another registered type has its `ty`, when it has a key and no
+    /// subject — a key names rows of its subject —, or when its key or its
+    /// owner is at a JSON pointer that is neither empty nor starts with `/`.
+    #[must_use]
+    pub fn event(mut self, event: EventType) -> Self {
+        assert!(
+            self.events.iter().all(|e| e.ty != event.ty),
+            "the event type `{}` is registered twice",
+            event.ty
+        );
+        assert!(
+            event.key.is_none() || event.subject.is_some(),
+            "the event type `{}` has a key and no subject, whose rows it would name",
+            event.ty
+        );
+        for pointer in [
+            match &event.key {
+                Some(EventKey::Body(p)) => Some(p),
+                _ => None,
+            },
+            match &event.owner {
+                Some(OwnerAt::Body(p)) => Some(p),
+                _ => None,
+            },
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(
+                check::is_pointer(pointer),
+                "the event type `{}` reads `{pointer}`, which is no JSON pointer: one is empty or starts with /",
+                event.ty
+            );
+        }
+        self.events.push(event);
+        self
+    }
+
     /// The engine.
     pub fn build(self) -> Engine {
         let session = self
@@ -1001,6 +1105,7 @@ impl Builder {
             shared: self.shared,
             owned: self.owned,
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
+            events: self.events,
             settings: self.settings,
         }))
     }

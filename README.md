@@ -930,6 +930,17 @@ it — a token of the subject, for a magic_events relay, which writes no
 `ce-owner`: `subject = "customers.{tenant}.{id}.paid"` is published as
 `shop_events.customers.<tenant>.<id>.paid`, the relay's prefix a token of
 its own. An event with no owner is acknowledged, logged, and runs no rule.
+`Listener::source` adds another stream — the business events of an
+application beside its changes, say — and the engine hears both.
+
+An application registers the event types it emits with the engine —
+`Engine::builder(..).event(EventType::new("order.delivered.v1",
+Some("orders")).key(EventKey::Body("/ids".into())).owner(OwnerAt::Body("/tenant".into())))`
+— and a rule listening to one reads its rows where its type says, whatever
+key it stored, and the listener its owner there (`OwnerAt::Attribute` is
+`ce-owner`); a rule about another subject is refused when saved and, saved
+before the type was registered, each such event, in its log. `Engine::events` lists them, for an editor's catalogue, whose event
+types take the same `key` and `owner`; the AI is told neither.
 
 ### Evaluation
 

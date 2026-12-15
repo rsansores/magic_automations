@@ -261,7 +261,9 @@ impl Engine {
                     if event.owner != rule.owner || !types.contains(&event.ty) {
                         continue;
                     }
-                    if let Ok(keys) = super::run::keys_of(definition, &event) {
+                    if let Ok(keys) =
+                        super::run::keys_of(definition, &event, self.event_type(&event.ty))
+                    {
                         moments.push(Moment {
                             at,
                             scope: Scope::Keys(keys),

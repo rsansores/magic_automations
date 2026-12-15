@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.21.0 — unreleased
+
+Business events from more than one stream, registered by the application
+with the subject they are about, where they name its rows and their owner.
+
+- **`Builder::event(EventType)`** registers an event type with the engine: its subject, its words, **`EventType::key`** (`Option<EventKey>`, where it names the rows of its subject; `.key(EventKey)`) and **`EventType::owner`** (`Option<OwnerAt>`, where it names its owner; `.owner(OwnerAt)`). A rule listening to a registered type reads its rows at the type's key, whatever key it stored — by `Engine::handle` and by a backtest —, and a rule about another subject than the type's is refused when saved (`not_listed`, at `trigger.types[i]`) and, saved before the type was registered, each event, its run failed and logged. A type registered twice, one with a key and no subject, or a key or an owner at a pointer that is neither empty nor starts with `/`, panics. **`Engine::events()`** and **`Engine::event_type(ty)`** answer what was registered.
+- **`OwnerAt`**: `Attribute` (the CloudEvents attribute `owner`, `ce-owner`) or `Body(pointer)` (a string, or a number as its digits, at a JSON pointer of the body); **`OwnerAt::read(attribute, body)`** reads it, `None` for none or an empty one. In JSON, `"attribute"` or `{"body": "/tenant"}`.
+- `jetstream::Listener` reads the owner of an event whose type is registered with one where it says, and every other event's as before (`ce-owner`, or `Listener::owner`). **`Listener::source(stream)`** sources another stream too, from the moment it is first sourced; `Listener::filter` filters the stream named last. The engine's stream is brought to the streams named: one kept keeps its moment, one no longer named is taken out.
+- A vocabulary's event types take `key` and `owner` (the Vue package's `Catalogue` too, and its fixtures say both); the AI is told neither.
+- **`magic_automations_vue`**: `EventType` has `key?: EventKey` and `owner?: OwnerAt` (the type **`OwnerAt`** is exported). `useRuleEditor` keys every event rule by `eventKey` still: the engine reads a registered type at its own key, and the rule's key is for the other types it listens to.
+
 ## 0.20.0 — 2026-12-15
 
 Schedules on some days of the week, and a sweep that fires at every run.

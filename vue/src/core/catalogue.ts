@@ -4,11 +4,13 @@
 // documents, audiences and templates.
 //
 // The facts are the crate's (`Facts::listing`). The rest is the host's: the
-// crate knows no event type, operation, document or audience of the
-// application, nor the facts its owners share among their rules, so the
-// host lists them in the same answer, as it knows them.
+// crate knows no operation, document or audience of the application, nor
+// the facts its owners share among their rules, so the host lists them in
+// the same answer, as it knows them — the event types too, those it
+// registered with the engine (`Engine::events`) among them.
 
 import type {
+  EventKey,
   FactKind,
   FieldKind,
   Listing,
@@ -30,7 +32,18 @@ export interface EventType {
   /** What a person calls it; the type when none. */
   label?: string
   description?: string
+  /** Where it names the rows of its subject, when the application
+   * registered it so with the engine: a rule listening to it is keyed
+   * there, whatever the editor's `eventKey`. */
+  key?: EventKey
+  /** Where it names its owner, when the application registered it so: the
+   * engine's, which an editor does not read. */
+  owner?: OwnerAt
 }
+
+/** Where an event names its owner: its `ce-owner` attribute, or a JSON
+ * pointer into its body. */
+export type OwnerAt = 'attribute' | { body: string }
 
 /** A JSON Schema, as far as an editor draws a form from it: an object's
  * properties, each a string, a number, an integer, a boolean or one of an

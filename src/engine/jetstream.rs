@@ -1,24 +1,27 @@
 //! The trigger on events in NATS JetStream (the `jetstream` feature): a
 //! durable consumer of a stream of the engine's own, which sources the
-//! events' stream — the CloudEvents a [magic_events] relay publishes, or
-//! any other publisher's in its binary mode — and keeps each message until
-//! the engine has handled it.
+//! events' streams — the CloudEvents a [magic_events] relay publishes, or
+//! any other publisher's in its binary mode, from one stream or several —
+//! and keeps each message until the engine has handled it.
 //!
-//! Each event runs only its owner's rules. The owner is the CloudEvents
-//! extension attribute `owner` — the header [`OWNER_HEADER`], `ce-owner`, as
-//! every attribute in binary mode — unless the application reads it
-//! otherwise ([`Listener::owner`]): from a token of the subject, say, where
-//! its publisher names the tenant. A message with no owner is acknowledged
-//! and logged, and runs no rule.
+//! Each event runs only its owner's rules. The owner is where the event's
+//! type, registered with the engine
+//! ([`Builder::event`](super::Builder::event)), says it is
+//! ([`EventType::owner`](super::EventType::owner)); for any other event,
+//! the CloudEvents extension attribute `owner` — the header
+//! [`OWNER_HEADER`], `ce-owner`, as every attribute in binary mode — unless
+//! the application reads it otherwise ([`Listener::owner`]): from a token
+//! of the subject, say, where its publisher names the tenant. A message
+//! with no owner is acknowledged and logged, and runs no rule.
 //!
 //! The engine's stream keeps a message while a consumer still has to
 //! acknowledge it (interest retention), and no longer than its `max_age`: an
-//! engine away longer misses what expired. The events' stream is left as it
-//! is, for its other readers.
+//! engine away longer misses what expired. The events' streams are left as
+//! they are, for their other readers.
 //!
 //! [magic_events]: https://github.com/rsansores/magic_events
 
-use super::{Engine, Error, Event};
+use super::{Engine, Error, Event, OwnerAt};
 use async_nats::jetstream::consumer::{pull, AckPolicy, Consumer};
 use async_nats::jetstream::context::GetStreamErrorKind;
 use async_nats::jetstream::stream::{Config, RetentionPolicy, Source, StorageType};
@@ -48,7 +51,7 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 /// The longest wait before an event the engine failed on is delivered again.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
-/// The engine's stream and its consumer.
+/// The engine's stream, the streams it sources and its consumer.
 ///
 /// ```no_run
 /// use magic_automations::engine::{jetstream::Listener, Engine};
@@ -65,11 +68,18 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub struct Listener {
     name: String,
-    source: String,
-    filter: Option<String>,
+    sources: Vec<Sourced>,
     durable: String,
     max_age: Duration,
     owner: Option<OwnerOf>,
+}
+
+/// A stream the engine's sources, and the subjects of it it takes: every
+/// one when no filter.
+#[derive(Debug, Clone, PartialEq)]
+struct Sourced {
+    stream: String,
+    filter: Option<String>,
 }
 
 /// How a listener reads an event's owner off its message, when not from
@@ -94,19 +104,54 @@ impl Listener {
     pub fn new(name: impl Into<String>, source: impl Into<String>) -> Self {
         Listener {
             name: name.into(),
-            source: source.into(),
-            filter: None,
+            sources: vec![Sourced {
+                stream: source.into(),
+                filter: None,
+            }],
             durable: "engine".to_owned(),
             max_age: Duration::from_secs(7 * 24 * 60 * 60),
             owner: None,
         }
     }
 
-    /// Only the events of `source` on subjects under `filter`
-    /// (`shop_events.orders.>`).
+    /// Only the events on subjects under `filter` (`shop_events.orders.>`)
+    /// of the stream named last — by [`Listener::new`], or by
+    /// [`Listener::source`].
     #[must_use]
     pub fn filter(mut self, filter: impl Into<String>) -> Self {
-        self.filter = Some(filter.into());
+        if let Some(last) = self.sources.last_mut() {
+            last.filter = Some(filter.into());
+        }
+        self
+    }
+
+    /// Every event of the stream `source` too, from the moment the engine's
+    /// stream first sources it: the engine hears events from each stream
+    /// named, one at a time, as they come. A stream named no more is no
+    /// longer sourced once the listener sets the engine's stream up.
+    ///
+    /// ```
+    /// use magic_automations::engine::jetstream::Listener;
+    ///
+    /// Listener::new("AUTOMATIONS", "CHANGES")
+    ///     .source("ORDERS")
+    ///     .filter("orders.*.delivered");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When `source` is named already: a stream is sourced once.
+    #[must_use]
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        let stream = source.into();
+        assert!(
+            self.sources.iter().all(|s| s.stream != stream),
+            "the stream `{stream}` is sourced twice"
+        );
+        self.sources.push(Sourced {
+            stream,
+            filter: None,
+        });
         self
     }
 
@@ -126,8 +171,10 @@ impl Listener {
         self
     }
 
-    /// Reads each event's owner with `owner` — from its subject, its
-    /// headers or its body — rather than from [`OWNER_HEADER`]: for a
+    /// Reads the owner of each event whose type is not registered with one
+    /// ([`EventType::owner`](super::EventType::owner)) with `owner` — from
+    /// its subject, its headers or its body — rather than from
+    /// [`OWNER_HEADER`]: for a
     /// publisher that names the owner otherwise, as a
     /// [magic_events](https://github.com/rsansores/magic_events) event whose
     /// subject holds its tenant. What `owner` answers is the owner as it
@@ -161,18 +208,18 @@ impl Listener {
     /// for it does not fire again. While the engine works, the broker is
     /// told so every 10 seconds. A message that is no event (no `ce-id`, no
     /// `ce-type`, a body that is not JSON) is logged and never delivered
-    /// again; one with no owner ([`OWNER_HEADER`], or what
-    /// [`Listener::owner`] reads, empty or absent) is
-    /// logged, acknowledged, and handed to no rule — never to every
+    /// again; one with no owner (where its registered type says, else
+    /// [`OWNER_HEADER`] or what [`Listener::owner`] reads; empty or absent)
+    /// is logged, acknowledged, and handed to no rule — never to every
     /// owner's. The stream and the consumer are made, or brought to these
     /// settings, first. Runs until the broker ends the consumer; spawn it,
     /// and abort it to stop.
     ///
     /// # Errors
     ///
-    /// [`Error::Broker`] when the streams cannot be read or set up, the
-    /// engine's stream is not one of interest retention, or the broker ends
-    /// the consumer.
+    /// [`Error::Broker`] when the streams cannot be read or set up — a
+    /// source stream that is not there, say —, the engine's stream is not
+    /// one of interest retention, or the broker ends the consumer.
     pub async fn listen(&self, jetstream: &Context, engine: &Engine) -> Result<(), Error> {
         let consumer = self.ensure(jetstream).await?;
         let mut messages = consumer
@@ -200,9 +247,10 @@ impl Listener {
     }
 
     /// Makes the engine's stream and its consumer, or brings them to the
-    /// settings. The source is added once the consumer is there, from that
+    /// settings. A source is added once the consumer is there, from that
     /// moment: a stream of interest retention keeps nothing that no
-    /// consumer is there to read, and an event before it is no news.
+    /// consumer is there to read, and an event before it is no news. A
+    /// source kept keeps its moment; one no longer named is taken out.
     async fn ensure(&self, jetstream: &Context) -> Result<Consumer<pull::Config>, Error> {
         let found = match jetstream.get_stream(&self.name).await {
             Ok(stream) => Some(stream.cached_info().config.clone()),
@@ -274,20 +322,29 @@ impl Listener {
             )));
         }
 
-        let sources = config.sources.get_or_insert_with(Vec::new);
-        let kept = sources
+        let found = config.sources.take().unwrap_or_default();
+        let sources: Vec<Source> = self
+            .sources
             .iter()
-            .any(|s| s.name == self.source && s.filter_subject == self.filter);
-        let changed = !kept || config.max_age != self.max_age;
-        if !kept {
-            sources.retain(|s| s.name != self.source);
-            sources.push(Source {
-                name: self.source.clone(),
-                filter_subject: self.filter.clone(),
-                start_time: Some(async_nats::datetime::now()),
-                ..Default::default()
-            });
-        }
+            .map(|wanted| {
+                found
+                    .iter()
+                    .find(|s| s.name == wanted.stream && s.filter_subject == wanted.filter)
+                    .cloned()
+                    .unwrap_or_else(|| Source {
+                        name: wanted.stream.clone(),
+                        filter_subject: wanted.filter.clone(),
+                        start_time: Some(async_nats::datetime::now()),
+                        ..Default::default()
+                    })
+            })
+            .collect();
+        let same =
+            |a: &Source, b: &Source| a.name == b.name && a.filter_subject == b.filter_subject;
+        let changed = found.len() != sources.len()
+            || found.iter().zip(&sources).any(|(a, b)| !same(a, b))
+            || config.max_age != self.max_age;
+        config.sources = Some(sources);
         config.max_age = self.max_age;
         if changed {
             jetstream
@@ -301,7 +358,7 @@ impl Listener {
     /// Hands one message to the engine, and tells the broker what became of
     /// it.
     async fn deliver(&self, message: &Message, engine: &Engine) {
-        let event = match self.event_of(message) {
+        let event = match self.event_of(message, engine) {
             Ok(event) => event,
             Err(Unread::NoEvent) => {
                 tracing::error!(subject = %message.subject, "automations: a message that is no event — terminated");
@@ -362,14 +419,19 @@ enum Unread {
 }
 
 impl Listener {
-    /// The event a message carries, and its owner as the listener reads it.
-    fn event_of(&self, message: &Message) -> Result<Event, Unread> {
+    /// The event a message carries, and its owner: where its type,
+    /// registered with `engine`, says, else as the listener reads it.
+    fn event_of(&self, message: &Message, engine: &Engine) -> Result<Event, Unread> {
         let headers = message.headers.as_ref();
-        let owner = match &self.owner {
-            Some(OwnerOf(owner)) => owner(message),
-            None => header(headers, OWNER_HEADER),
-        };
-        event_from(headers, &message.payload, owner)
+        let registered = header(headers, "ce-type")
+            .and_then(|ty| engine.event_type(&ty).and_then(|t| t.owner.clone()));
+        event_from(headers, &message.payload, |body| {
+            match (&registered, &self.owner) {
+                (Some(at), _) => owner_at(at, headers, body),
+                (None, Some(OwnerOf(owner))) => owner(message),
+                (None, None) => header(headers, OWNER_HEADER),
+            }
+        })
     }
 }
 
@@ -380,19 +442,24 @@ fn header(headers: Option<&HeaderMap>, name: &str) -> Option<String> {
         .map(|v| decoded(v.as_str()))
 }
 
-/// `owner`'s event, as a message carries it in CloudEvents' binary mode:
-/// `ce-id`, `ce-type`, `ce-subject` and `ce-time` headers, percent-encoded,
-/// and a JSON body.
+/// The owner an event names `at`, given its headers and its body.
+fn owner_at(at: &OwnerAt, headers: Option<&HeaderMap>, body: &serde_json::Value) -> Option<String> {
+    at.read(header(headers, OWNER_HEADER).as_deref(), body)
+}
+
+/// The event a message carries in CloudEvents' binary mode: `ce-id`,
+/// `ce-type`, `ce-subject` and `ce-time` headers, percent-encoded, and a
+/// JSON body; its owner what `owner` reads of the body.
 fn event_from(
     headers: Option<&HeaderMap>,
     payload: &[u8],
-    owner: Option<String>,
+    owner: impl FnOnce(&serde_json::Value) -> Option<String>,
 ) -> Result<Event, Unread> {
     let body = serde_json::from_slice(payload).map_err(|_| Unread::NoEvent)?;
     let (Some(id), Some(ty)) = (header(headers, "ce-id"), header(headers, "ce-type")) else {
         return Err(Unread::NoEvent);
     };
-    let Some(owner) = owner.filter(|o| !o.is_empty()) else {
+    let Some(owner) = owner(&body).filter(|o| !o.is_empty()) else {
         return Err(Unread::NoOwner { id });
     };
     let mut event = Event::new(owner, id, ty, body);
@@ -447,8 +514,9 @@ mod tests {
             }
             h
         };
-        let read =
-            |h: Option<&HeaderMap>, payload: &[u8]| event_from(h, payload, header(h, OWNER_HEADER));
+        let read = |h: Option<&HeaderMap>, payload: &[u8]| {
+            event_from(h, payload, |_| header(h, OWNER_HEADER))
+        };
         let event = read(Some(&headers(Some("acme%20north"))), b"{}").unwrap();
         assert_eq!(
             (event.owner.as_str(), event.id.as_str()),
@@ -465,5 +533,33 @@ mod tests {
             Err(Unread::NoEvent)
         );
         assert_eq!(read(None, b"{}"), Err(Unread::NoEvent));
+    }
+
+    #[test]
+    fn a_registered_event_is_the_owners_its_type_names() {
+        let mut headers = HeaderMap::new();
+        headers.insert("ce-id", "e-1");
+        headers.insert("ce-type", "order.delivered.v1");
+        headers.insert(OWNER_HEADER, "header%20owner");
+        let read = |at: OwnerAt, payload: &[u8]| {
+            event_from(Some(&headers), payload, |body| {
+                owner_at(&at, Some(&headers), body)
+            })
+            .map(|e| e.owner)
+        };
+        let body = br#"{"tenant": "acme", "number": 7, "list": ["x"], "blank": ""}"#;
+        assert_eq!(
+            read(OwnerAt::Body("/tenant".into()), body),
+            Ok("acme".into())
+        );
+        assert_eq!(read(OwnerAt::Body("/number".into()), body), Ok("7".into()));
+        assert_eq!(read(OwnerAt::Attribute, body), Ok("header owner".into()));
+        for pointer in ["/list", "/blank", "/missing"] {
+            assert_eq!(
+                read(OwnerAt::Body(pointer.into()), body),
+                Err(Unread::NoOwner { id: "e-1".into() }),
+                "{pointer}"
+            );
+        }
     }
 }

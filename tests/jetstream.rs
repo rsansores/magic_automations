@@ -9,8 +9,8 @@ use async_nats::jetstream::Context;
 use async_trait::async_trait;
 use magic_automations::engine::jetstream::{Listener, OWNER_HEADER};
 use magic_automations::engine::{
-    self, Action, Ai, AiCondition, Cost, Decision, Definition, Engine, Error, EventKey, Failure,
-    Notice, Notifier, Question, Reply, Trigger,
+    self, Action, Ai, AiCondition, Cost, Decision, Definition, Engine, Error, EventKey, EventType,
+    Failure, Notice, Notifier, OwnerAt, Question, Reply, Trigger,
 };
 use magic_automations::{Catalog, Facts};
 use sqlx::PgPool;
@@ -86,6 +86,7 @@ struct Shop {
     ai: Flaky,
     jetstream: Context,
     events: String,
+    business: String,
     automations: String,
 }
 
@@ -122,6 +123,11 @@ async fn shop(pool: PgPool) -> Shop {
         .notifier(notices.clone())
         .ai(ai.clone())
         .poll(Duration::from_millis(20))
+        .event(
+            EventType::new("customer.promoted.v1", Some("customers"))
+                .key(EventKey::Body("/ids".into()))
+                .owner(OwnerAt::Body("/tenant".into())),
+        )
         .build();
     Shop {
         pool,
@@ -130,6 +136,7 @@ async fn shop(pool: PgPool) -> Shop {
         ai,
         jetstream: jetstream().await,
         events: named("EVENTS"),
+        business: named("BUSINESS"),
         automations: named("AUTOMATIONS"),
     }
 }
@@ -239,9 +246,44 @@ impl Shop {
         titles
     }
 
+    /// Publishes a business event of `tenant`'s customers `ids` promoted
+    /// to the business stream, made first: the owner and the rows in its
+    /// body, and no `ce-owner`, no `ce-subject`.
+    async fn promote(&self, tenant: &str, ids: &[i64]) {
+        let subjects = format!("{}.>", self.business.to_lowercase());
+        self.jetstream
+            .get_or_create_stream(async_nats::jetstream::stream::Config {
+                name: self.business.clone(),
+                subjects: vec![subjects],
+                storage: async_nats::jetstream::stream::StorageType::Memory,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let event = named("promoted");
+        let mut headers = async_nats::HeaderMap::new();
+        headers.insert("ce-specversion", "1.0");
+        headers.insert("ce-id", event.as_str());
+        headers.insert("ce-source", "//crm");
+        headers.insert("ce-type", "customer.promoted.v1");
+        self.jetstream
+            .publish_with_headers(
+                format!("{}.{tenant}.promoted", self.business.to_lowercase()),
+                headers,
+                serde_json::to_vec(&serde_json::json!({ "tenant": tenant, "ids": ids }))
+                    .unwrap()
+                    .into(),
+            )
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+    }
+
     async fn clean(self) {
         let _ = self.jetstream.delete_stream(&self.automations).await;
         let _ = self.jetstream.delete_stream(&self.events).await;
+        let _ = self.jetstream.delete_stream(&self.business).await;
     }
 }
 
@@ -474,5 +516,81 @@ async fn a_stream_of_that_name_that_is_not_of_interest_is_refused(pool: PgPool) 
         matches!(&refused, Err(Error::Broker(why)) if why.contains("by interest")),
         "{refused:?}"
     );
+    shop.clean().await;
+}
+
+/// The engine hears two streams: a payment with its owner in `ce-owner`, and
+/// a business event registered with its owner and its rows in its body.
+#[sqlx::test]
+async fn events_of_two_streams_set_their_rules_off(pool: PgPool) {
+    let shop = shop(pool).await;
+    active(&shop.engine, paid()).await;
+    let promoted = Definition::new(
+        "customers",
+        Trigger::Event {
+            types: vec!["customer.promoted.v1".into()],
+            key: EventKey::Subject,
+        },
+    )
+    .action(Action::notify("sales", "{{name}} promoted", "-"));
+    let rule = shop
+        .engine
+        .create("acme", "Promoted", promoted, None)
+        .await
+        .unwrap();
+    shop.engine.activate(rule.id).await.unwrap();
+    // The business stream is there before the listener sources it.
+    shop.promote("globex", &[]).await;
+    let relay = shop.relay().await;
+    let listener = shop.listener().source(shop.business.clone());
+    let listening = tokio::spawn({
+        let (jetstream, engine) = (shop.jetstream.clone(), shop.engine.clone());
+        async move { listener.listen(&jetstream, &engine).await }
+    });
+    let running = shop.engine.start().await.unwrap();
+    for _ in 0..500 {
+        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.publish("acme", &[1]).await;
+    shop.promote("acme", &[1, 2]).await;
+    shop.promote("globex", &[1]).await;
+
+    assert_eq!(
+        shop.notices(3).await,
+        ["Ann paid", "Ann promoted", "Bob promoted"]
+    );
+    assert_eq!(shop.acknowledged(3).await, (3, 0), "globex's ran no rule");
+    let mut stream = shop.jetstream.get_stream(&shop.automations).await.unwrap();
+    let sources = stream.info().await.unwrap().config.sources.clone().unwrap();
+    let mut names: Vec<&str> = sources.iter().map(|s| s.name.as_str()).collect();
+    names.sort_unstable();
+    let mut expected = [shop.events.as_str(), shop.business.as_str()];
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    listening.abort();
+
+    // Listening to the payments alone takes the business stream out.
+    let again = tokio::spawn({
+        let (listener, jetstream, engine) =
+            (shop.listener(), shop.jetstream.clone(), shop.engine.clone());
+        async move { listener.listen(&jetstream, &engine).await }
+    });
+    let mut sourced = Vec::new();
+    for _ in 0..500 {
+        sourced = stream.info().await.unwrap().config.sources.clone().unwrap();
+        if sourced.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(sourced.len(), 1);
+    assert_eq!(sourced[0].name, shop.events);
+    again.abort();
+    running.stop().await;
+    relay.stop().await;
     shop.clean().await;
 }
