@@ -736,21 +736,21 @@ impl Engine {
         let origin = job.origin(&definition.subject);
         let missing = |what: &str| Failure::permanent(format!("the engine has no {what}"));
         match &job.action {
-            Action::Notify {
-                audience,
-                title,
-                body,
-            } => {
+            Action::Notify { audience, content } => {
                 let notifier = self
                     .0
                     .notifier
                     .as_ref()
                     .ok_or_else(|| missing("notifier"))?;
+                let written = template::write(content, &variables)
+                    .map_err(Failure::permanent)?
+                    .ok_or_else(|| Failure::permanent("a notice is written, not a template"))?;
                 let notice = Notice {
                     origin,
                     audience: fill(audience)?,
-                    title: fill(title)?,
-                    body: fill(body)?,
+                    title: written.subject.unwrap_or_default(),
+                    body: written.text,
+                    html: written.html,
                     approval: None,
                 };
                 notifier.notify(&notice).await?;
@@ -778,20 +778,16 @@ impl Engine {
                         }
                         message
                     }
-                    Content::Text {
-                        subject,
-                        text,
-                        html,
-                    } => {
-                        let mut body = Body::text(fill(text)?);
-                        if let Some(subject) = subject {
-                            body = body.subject(fill(subject)?);
+                    written => {
+                        let written = template::write(written, &variables)
+                            .map_err(Failure::permanent)?
+                            .expect("only a template is not written");
+                        let mut body = Body::text(written.text);
+                        if let Some(subject) = written.subject {
+                            body = body.subject(subject);
                         }
-                        if let Some(html) = html {
-                            body = body.html(
-                                template::fill_html(html, &variables)
-                                    .map_err(Failure::permanent)?,
-                            );
+                        if let Some(html) = written.html {
+                            body = body.html(html);
                         }
                         Message::new(fill(to)?, body)
                     }
@@ -933,6 +929,7 @@ impl Engine {
                     audience: fill(audience)?,
                     title: fill(title)?,
                     body: fill(message)?,
+                    html: None,
                     approval: Some(job.id),
                 };
                 notifier.notify(&notice).await?;

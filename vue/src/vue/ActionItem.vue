@@ -78,19 +78,40 @@ function updateTextContent(change: { subject?: string | null; text?: string; htm
   e.setContent(props.path, { text: next })
 }
 
+const notice = computed(() =>
+  action.value.do === 'notify' && 'text' in action.value.content ? action.value.content.text : null,
+)
+
+/** A notice's title or text changed; one written as blocks keeps them, its
+ * title its subject. */
+function updateNotice(change: { subject?: string; text?: string }) {
+  if (action.value.do !== 'notify') return
+  const content = action.value.content
+  if ('blocks' in content) {
+    e.setContent(props.path, {
+      blocks: { ...content.blocks, subject: change.subject ?? content.blocks.subject },
+    })
+    return
+  }
+  const now = 'text' in content ? content.text : { text: '' }
+  e.setContent(props.path, { text: { ...now, ...change } })
+}
+
 /** The fields this action draws, by its kind: what is wrong with each is
  * shown beside it, and the rest of the action's problems are listed. */
 const shown = computed(() => {
   const own = (names: string[]) => names.map((n) => `${part.value}.${n}`)
   switch (action.value.do) {
     case 'notify':
-      return own(['audience', 'title', 'body'])
+      return own(['audience', 'content', 'content.subject', 'content.text'])
     case 'approval':
       return own(['audience', 'title', 'message', 'expires'])
     case 'send':
       return own([
         'to',
         'content',
+        'content.subject',
+        'content.text',
         'content.html',
         'content.name',
         ...(template.value?.variables ?? []).map((_, i) => `content.variables[${i}]`),
@@ -160,27 +181,38 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
         />
         <span v-if="problem('audience')" class="ma-problem" role="alert">{{ problem('audience') }}</span>
       </label>
-      <TextField
-        :model-value="action.title"
-        :label="t('action.title')"
-        :placeholders="placeholders"
-        :problem="problem('title')"
-        :t="t"
-        :fact-name="factName"
-        @update:model-value="set({ title: $event })"
-      />
-      <TextField
-        v-if="action.do === 'notify'"
-        :model-value="action.body"
-        :label="t('action.body')"
-        multiline
-        :placeholders="placeholders"
-        :problem="problem('body')"
-        :t="t"
-        :fact-name="factName"
-        @update:model-value="set({ body: $event })"
-      />
+      <template v-if="action.do === 'notify'">
+        <TextField
+          :model-value="notice?.subject ?? ''"
+          :label="t('action.title')"
+          :placeholders="placeholders"
+          :problem="problem('content.subject') ?? problem('content')"
+          :t="t"
+          :fact-name="factName"
+          @update:model-value="updateNotice({ subject: $event })"
+        />
+        <TextField
+          v-if="notice"
+          :model-value="notice.text"
+          :label="t('action.body')"
+          multiline
+          :placeholders="placeholders"
+          :problem="problem('content.text')"
+          :t="t"
+          :fact-name="factName"
+          @update:model-value="updateNotice({ text: $event })"
+        />
+      </template>
       <template v-else>
+        <TextField
+          :model-value="action.title"
+          :label="t('action.title')"
+          :placeholders="placeholders"
+          :problem="problem('title')"
+          :t="t"
+          :fact-name="factName"
+          @update:model-value="set({ title: $event })"
+        />
         <TextField
           :model-value="action.message"
           :label="t('action.message')"
@@ -249,6 +281,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           :model-value="text.subject ?? ''"
           :label="t('action.subject')"
           :placeholders="placeholders"
+          :problem="problem('content.subject')"
           :t="t"
           :fact-name="factName"
           @update:model-value="updateTextContent({ subject: $event })"
@@ -258,7 +291,7 @@ const thenLabel = (a: Action) => t(`action.then.${a.do}`)
           :label="t('action.body')"
           multiline
           :placeholders="placeholders"
-          :problem="problem('content')"
+          :problem="problem('content.text') ?? problem('content')"
           :t="t"
           :fact-name="factName"
           @update:model-value="e.setContent(path, { text: { ...text, text: $event } })"

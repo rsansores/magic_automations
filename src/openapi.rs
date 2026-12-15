@@ -23,10 +23,10 @@ use crate::engine::check::{
 };
 use crate::engine::interval::LONGEST;
 use crate::engine::{
-    Action, AiCondition, CalculatedFact, Channel, Content, Definition, DraftDefinition, EventKey,
-    Guards, Interval, Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId, RuleStatus, Saving,
-    Schedule, SharedFact, TimeOfDay, Trigger, Unlisted, UnlistedKind, Variable, Version,
-    WaitingApproval,
+    Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, DraftDefinition,
+    EventKey, Guards, Interval, Invalid, InvalidCode, QuietHours, Renamed, Rule, RuleId,
+    RuleStatus, Saving, Schedule, SharedFact, TimeOfDay, Trigger, Unlisted, UnlistedKind, Variable,
+    Version, WaitingApproval,
 };
 use crate::{Aggregation, Formula, Function, Thresholds, Window};
 use std::borrow::Cow;
@@ -52,6 +52,12 @@ const ACTION_FOLLOW_UP: &str = "AutomationFollowUpAction";
 const ACTION_APPROVAL: &str = "AutomationApprovalAction";
 const TEMPLATE_CONTENT: &str = "AutomationTemplateContent";
 const TEXT_CONTENT: &str = "AutomationTextContent";
+const BLOCKS_CONTENT: &str = "AutomationBlocksContent";
+const BLOCK_HEADING: &str = "AutomationHeadingBlock";
+const BLOCK_PARAGRAPH: &str = "AutomationParagraphBlock";
+const BLOCK_TABLE: &str = "AutomationTableBlock";
+const BLOCK_BUTTON: &str = "AutomationButtonBlock";
+const ROW: &str = "AutomationRow";
 const OPERATION_INPUT: &str = "AutomationOperationInput";
 const AI_CONDITION: &str = "AutomationAiCondition";
 const DRAFT_AI_CONDITION: &str = "AutomationDraftAiCondition";
@@ -59,7 +65,7 @@ const DRAFT_AI_CONDITION: &str = "AutomationDraftAiCondition";
 /// The schemas of a rule a draft has its own of, `AutomationDraft…`: those
 /// that hold a text or a list a draft leaves empty, and those that name
 /// them.
-const DRAFTED: [&str; 17] = [
+const DRAFTED: [&str; 24] = [
     "AutomationDefinition",
     "AutomationTrigger",
     TRIGGER_EVENT,
@@ -75,6 +81,13 @@ const DRAFTED: [&str; 17] = [
     "AutomationContent",
     TEMPLATE_CONTENT,
     TEXT_CONTENT,
+    BLOCKS_CONTENT,
+    "AutomationBlock",
+    BLOCK_HEADING,
+    BLOCK_PARAGRAPH,
+    BLOCK_TABLE,
+    BLOCK_BUTTON,
+    ROW,
     "AutomationVariable",
     OPERATION_INPUT,
 ];
@@ -794,7 +807,7 @@ fn threshold(thresholds: Thresholds) -> ObjectBuilder {
 }
 
 component!(Action, "AutomationAction", action, |s: &mut Schemas| {
-    add(s, ACTION_NOTIFY, notify, none);
+    add(s, ACTION_NOTIFY, notify, add_type::<Content>);
     add(s, ACTION_SEND, send, |s| {
         add_type::<Channel>(s);
         add_type::<Content>(s);
@@ -863,10 +876,14 @@ fn notify() -> RefOr<Schema> {
         ),
     )
     .required("audience")
-    .property("title", text(1, "Its title."))
-    .required("title")
-    .property("body", text(1, "Its text."))
-    .required("body")
+    .property(
+        "content",
+        of::<Content>(
+            "What it says, written as a message is: `text` or `blocks`, never a template. Its \
+             `subject` is the notice's title, and it has one.",
+        ),
+    )
+    .required("content")
     .into()
 }
 
@@ -1085,12 +1102,13 @@ component!(Content, "AutomationContent", content, |s: &mut Schemas| {
         add_type::<Variable>(s)
     });
     add(s, TEXT_CONTENT, text_content, none);
+    add(s, BLOCKS_CONTENT, blocks_content, add_type::<Block>);
 });
 
 fn content() -> RefOr<Schema> {
     object(
-        "What a message says: an object of exactly one of its properties, `template` or \
-         `text`.",
+        "What a message says: an object of exactly one of its properties, `template`, `text` \
+         or `blocks`.",
     )
     .property(
         "template",
@@ -1100,6 +1118,14 @@ fn content() -> RefOr<Schema> {
         ),
     )
     .property("text", to(TEXT_CONTENT, "Text written in the rule."))
+    .property(
+        "blocks",
+        to(
+            BLOCKS_CONTENT,
+            "Blocks written in the rule: HTML that reads on a phone for an email, text for \
+             any other channel.",
+        ),
+    )
     .min_properties(Some(1))
     .max_properties(Some(1))
     .into()
@@ -1147,6 +1173,119 @@ fn text_content() -> RefOr<Schema> {
         )
         .required("text")
         .into()
+}
+
+fn blocks_content() -> RefOr<Schema> {
+    object(
+        "Blocks written in the rule, in order. An email gets them as HTML of one column that \
+         reads on a phone, every value in it escaped, and as text beside it; any other channel \
+         as the text: a blank line between blocks, a row as `label: value`, a button as \
+         `label: url`.",
+    )
+    .property(
+        "subject",
+        text_or_null(1, "The subject, for an email. None when absent."),
+    )
+    .property(
+        "body",
+        list(
+            Ref::from_schema_name(Block::name()),
+            1,
+            MOST_LISTED,
+            &format!("Its blocks, in order: at least one, at most {MOST_LISTED}."),
+        ),
+    )
+    .required("body")
+    .into()
+}
+
+component!(Block, "AutomationBlock", block, |s: &mut Schemas| {
+    add(s, BLOCK_HEADING, heading_block, none);
+    add(s, BLOCK_PARAGRAPH, paragraph_block, none);
+    add(s, BLOCK_TABLE, table_block, |s| add(s, ROW, row, none));
+    add(s, BLOCK_BUTTON, button_block, none);
+});
+
+fn block() -> RefOr<Schema> {
+    union(
+        "block",
+        &[
+            ("heading", BLOCK_HEADING),
+            ("paragraph", BLOCK_PARAGRAPH),
+            ("table", BLOCK_TABLE),
+            ("button", BLOCK_BUTTON),
+        ],
+        "A part of a message written as blocks, as `block` says. Each text of it may hold \
+         `{{…}}`, filled as any other.",
+    )
+}
+
+const BLOCK: &str = "What the block is.";
+
+fn heading_block() -> RefOr<Schema> {
+    tag(object("A heading."), "block", "heading", BLOCK)
+        .property("text", text(1, "Its text."))
+        .required("text")
+        .into()
+}
+
+fn paragraph_block() -> RefOr<Schema> {
+    tag(object("A paragraph."), "block", "paragraph", BLOCK)
+        .property(
+            "text",
+            text(1, "Its text: a line break in it is one in the message."),
+        )
+        .required("text")
+        .into()
+}
+
+fn table_block() -> RefOr<Schema> {
+    tag(
+        object("Rows of a label and its value."),
+        "block",
+        "table",
+        BLOCK,
+    )
+    .property(
+        "rows",
+        list(
+            Ref::from_schema_name(ROW),
+            1,
+            MOST_LISTED,
+            &format!("The rows, in order: at least one, at most {MOST_LISTED}."),
+        ),
+    )
+    .required("rows")
+    .into()
+}
+
+fn row() -> RefOr<Schema> {
+    object("A row of a table: a label and its value.")
+        .property("label", text(1, "What the value is."))
+        .required("label")
+        .property("value", text(1, "The value."))
+        .required("value")
+        .into()
+}
+
+fn button_block() -> RefOr<Schema> {
+    tag(
+        object("A link drawn as a button."),
+        "block",
+        "button",
+        BLOCK,
+    )
+    .property("label", text(1, "What it says."))
+    .required("label")
+    .property(
+        "url",
+        text(
+            1,
+            "Where it goes: a link that is `https://`, `http://` or `mailto:` once filled.",
+        ),
+    )
+    .required("url")
+    .into()
 }
 
 component!(Variable, "AutomationVariable", variable, none);

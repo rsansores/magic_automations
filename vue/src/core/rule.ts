@@ -56,7 +56,7 @@ export function newTrigger(kind: TriggerKind): Trigger {
 export function newAction(kind: ActionKind): Action {
   switch (kind) {
     case 'notify':
-      return { do: 'notify', audience: '', title: '', body: '' }
+      return { do: 'notify', audience: '', content: { text: { subject: '', text: '' } } }
     case 'send':
       return { do: 'send', channel: 'email', to: '', content: { text: { text: '' } } }
     case 'execute':

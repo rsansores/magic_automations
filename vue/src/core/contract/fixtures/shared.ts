@@ -13,9 +13,13 @@ export default {
             "then": [
               {
                 "audience": "sales",
-                "body": "-",
-                "do": "notify",
-                "title": "{{spent_30d}} by {{name}}, 'spent_30d', {{ spent_30d | money }}"
+                "content": {
+                  "text": {
+                    "subject": "{{spent_30d}} by {{name}}, 'spent_30d', {{ spent_30d | money }}",
+                    "text": "-"
+                  }
+                },
+                "do": "notify"
               },
               {
                 "do": "execute",
@@ -56,9 +60,13 @@ export default {
             "then": [
               {
                 "audience": "sales",
-                "body": "-",
-                "do": "notify",
-                "title": "{{spent_month}} by {{name}}, 'spent_30d', {{ spent_month | money }}"
+                "content": {
+                  "text": {
+                    "subject": "{{spent_month}} by {{name}}, 'spent_30d', {{ spent_month | money }}",
+                    "text": "-"
+                  }
+                },
+                "do": "notify"
               },
               {
                 "do": "execute",
@@ -99,9 +107,13 @@ export default {
         "actions": [
           {
             "audience": "sales",
-            "body": "-",
-            "do": "notify",
-            "title": "{{customer.district.customers_count}}"
+            "content": {
+              "text": {
+                "subject": "{{customer.district.customers_count}}",
+                "text": "-"
+              }
+            },
+            "do": "notify"
           }
         ],
         "condition": "customer.spent_30d > 1.0 && customer.name.startsWith(\"spent_30d\")",
@@ -116,9 +128,13 @@ export default {
         "actions": [
           {
             "audience": "sales",
-            "body": "-",
-            "do": "notify",
-            "title": "{{customer.district.customers_count}}"
+            "content": {
+              "text": {
+                "subject": "{{customer.district.customers_count}}",
+                "text": "-"
+              }
+            },
+            "do": "notify"
           }
         ],
         "condition": "customer.spent_month > 1.0 && customer.name.startsWith(\"spent_30d\")",
@@ -139,9 +155,13 @@ export default {
         "actions": [
           {
             "audience": "sales",
-            "body": "-",
-            "do": "notify",
-            "title": "{{spent_30d}}"
+            "content": {
+              "text": {
+                "subject": "{{spent_30d}}",
+                "text": "-"
+              }
+            },
+            "do": "notify"
           }
         ],
         "condition": "spent_30d > 2",
@@ -167,9 +187,13 @@ export default {
         "actions": [
           {
             "audience": "sales",
-            "body": "-",
-            "do": "notify",
-            "title": "{{spent_30d}}"
+            "content": {
+              "text": {
+                "subject": "{{spent_30d}}",
+                "text": "-"
+              }
+            },
+            "do": "notify"
           }
         ],
         "condition": "spent_30d > 2",
@@ -198,9 +222,13 @@ export default {
         "actions": [
           {
             "audience": "sales",
-            "body": "-",
-            "do": "notify",
-            "title": "x"
+            "content": {
+              "text": {
+                "subject": "x",
+                "text": "-"
+              }
+            },
+            "do": "notify"
           }
         ],
         "condition": "district.customers_count > 1",
@@ -215,9 +243,13 @@ export default {
         "actions": [
           {
             "audience": "sales",
-            "body": "-",
-            "do": "notify",
-            "title": "x"
+            "content": {
+              "text": {
+                "subject": "x",
+                "text": "-"
+              }
+            },
+            "do": "notify"
           }
         ],
         "condition": "district.customers_count > 1",

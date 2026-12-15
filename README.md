@@ -531,11 +531,7 @@ let events = Aggregation::count("events_by_device")
 let rule = Definition::new("devices", Trigger::Manual)
     .fact(CalculatedFact::new("events_24h", events.into()))
     .condition("events_24h >= 5")
-    .action(Action::Notify {
-        audience: "operations".into(),
-        title: "{{name}}: {{events_24h}} events in 24 hours".into(),
-        body: "-".into(),
-    });
+    .action(Action::notify("operations", "{{name}}: {{events_24h}} events in 24 hours", "-"));
 # let _ = rule;
 ```
 
@@ -892,11 +888,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
         .action(Action::FollowUp {
             after: Interval::days(3),
             recheck: None,
-            then: vec![Action::Notify {
-                audience: "collections".into(),
-                title: "{{name}} still owes".into(),
-                body: "{{days_overdue}} days overdue".into(),
-            }],
+            then: vec![Action::notify("collections", "{{name}} still owes", "{{days_overdue}} days overdue")],
         })
         .time_zone("America/Mexico_City");
     let rule = engine.create("acme", "Overdue accounts", overdue, Some("ann")).await?;
@@ -968,13 +960,43 @@ every rule's: nothing fires and no job runs until it is off.
 
 | Action | Does | What runs after it has |
 |---|---|---|
-| `Notify` | a notice, by the application's `Notifier` | — |
+| `Notify` | a notice, by the application's `Notifier`, written as a message is | — |
 | `Send` | a message through `magic_channels`, by the owner's `Channels` | — |
 | `Execute` | a write of the application, by its `ActionExecutor` | — |
 | `Document` | a document, by its `Documents` | `{{document.name}}`, `{{document.url}}` |
 | `Ask` | a question to the `Ai` | `{{ai.answer}}` |
 | `FollowUp` | waits, then reads the row again | runs only if the condition still holds |
 | `Approval` | asks people (`Engine::approve_in`, `Engine::reject_in`) | runs once approved; expires unanswered |
+
+What a message says (`Content`) is a provider's template and its
+variables, a text (`Content::Text`, with an optional HTML version), or
+blocks (`Content::Blocks`): a heading, a paragraph, a table of a label and
+its value per row, a button to an `https://`, `http://` or `mailto:` link.
+An email gets blocks as HTML of one column that reads on a phone — every
+style inline, tables as wide as the screen, no image and no script, every
+value filled in escaped — with their text beside it, a fragment the
+application puts in its own frame; any other channel gets the text. A
+notice (`Notify`) takes the same content but a template: its subject is
+the notice's title, and `Notice::html` carries the HTML. A notice stored
+with a `title` and a `body` reads as a text of that subject.
+
+```rust
+use magic_automations::engine::{Action, Block, Channel, Content, Row};
+
+let receipt = Action::Send {
+    channel: Channel::Email,
+    to: "{{customer.email}}".into(),
+    content: Content::Blocks {
+        subject: Some("Your order {{id}}".into()),
+        body: vec![
+            Block::Heading { text: "Thank you, {{customer.name}}".into() },
+            Block::Table { rows: vec![Row::new("Total", "{{total | money}}")] },
+            Block::Button { label: "See your order".into(), url: "https://example.com/orders/{{id}}".into() },
+        ],
+    },
+};
+# let _ = receipt;
+```
 
 Each action of a firing is a job, its idempotency key the rule's version,
 the row, the window (the event, the sweep's tick, the request) and its

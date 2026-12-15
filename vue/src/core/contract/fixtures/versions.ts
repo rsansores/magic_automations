@@ -40,8 +40,12 @@ export default [
             {
               "do": "notify",
               "audience": "sales",
-              "title": "{{name}} still has not ordered",
-              "body": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+              "content": {
+                "text": {
+                  "subject": "{{name}} still has not ordered",
+                  "text": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+                }
+              }
             }
           ]
         }
@@ -93,8 +97,12 @@ export default [
             {
               "do": "notify",
               "audience": "sales",
-              "title": "{{name}} still has not ordered",
-              "body": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+              "content": {
+                "text": {
+                  "subject": "{{name}} still has not ordered",
+                  "text": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+                }
+              }
             }
           ]
         }
@@ -150,8 +158,12 @@ export default [
             {
               "do": "notify",
               "audience": "sales",
-              "title": "{{name}} still has not ordered",
-              "body": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+              "content": {
+                "text": {
+                  "subject": "{{name}} still has not ordered",
+                  "text": "{{name}}, of {{district.name}}, has not ordered in 33 days."
+                }
+              }
             }
           ]
         }

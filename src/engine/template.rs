@@ -5,7 +5,7 @@
 
 use super::hooks::{Failure, Formatter, Formatting};
 use super::log::json;
-use super::Action;
+use super::{Action, Block, Content, Row};
 use crate::{Value, ValueType};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -398,53 +398,219 @@ fn strings(value: &serde_json::Value, out: &mut Vec<String>) {
 
 /// The text of `action` itself, not of what runs after it, with where each
 /// is in it.
-pub(crate) fn texts(action: &Action) -> Vec<(&'static str, String)> {
+pub(crate) fn texts(action: &Action) -> Vec<(String, String)> {
+    let at = |field: &str, text: &String| (field.to_owned(), text.clone());
     match action {
-        Action::Notify {
-            audience,
-            title,
-            body,
-        } => vec![
-            ("audience", audience.clone()),
-            ("title", title.clone()),
-            ("body", body.clone()),
-        ],
+        Action::Notify { audience, content } => {
+            let mut out = vec![at("audience", audience)];
+            out.extend(content_texts(content));
+            out
+        }
         Action::Send { to, content, .. } => {
-            let mut out = vec![("to", to.clone())];
-            match content {
-                super::Content::Template { variables, .. } => {
-                    out.extend(variables.iter().map(|v| ("content", v.value.clone())));
-                }
-                super::Content::Text {
-                    subject,
-                    text,
-                    html,
-                } => {
-                    out.extend(subject.iter().map(|s| ("content", s.clone())));
-                    out.push(("content", text.clone()));
-                    out.extend(html.iter().map(|h| ("content.html", h.clone())));
-                }
-            }
+            let mut out = vec![at("to", to)];
+            out.extend(content_texts(content));
             out
         }
         Action::Execute { input, .. } => {
             let mut found = Vec::new();
             strings(input, &mut found);
-            found.into_iter().map(|s| ("input", s)).collect()
+            found.into_iter().map(|s| ("input".to_owned(), s)).collect()
         }
-        Action::Ask { question, .. } => vec![("question", question.clone())],
+        Action::Ask { question, .. } => vec![at("question", question)],
         Action::Approval {
             audience,
             title,
             message,
             ..
         } => vec![
-            ("audience", audience.clone()),
-            ("title", title.clone()),
-            ("message", message.clone()),
+            at("audience", audience),
+            at("title", title),
+            at("message", message),
         ],
         Action::Document { .. } | Action::FollowUp { .. } => Vec::new(),
     }
+}
+
+/// The texts of `content`, with where each is in it.
+fn content_texts(content: &Content) -> Vec<(String, String)> {
+    let at = |field: &str, text: &String| (field.to_owned(), text.clone());
+    match content {
+        Content::Template { variables, .. } => {
+            variables.iter().map(|v| at("content", &v.value)).collect()
+        }
+        Content::Text {
+            subject,
+            text,
+            html,
+        } => {
+            let mut out: Vec<_> = subject.iter().map(|s| at("content.subject", s)).collect();
+            out.push(at("content.text", text));
+            out.extend(html.iter().map(|h| at("content.html", h)));
+            out
+        }
+        Content::Blocks { subject, body } => {
+            let mut out: Vec<_> = subject.iter().map(|s| at("content.subject", s)).collect();
+            for (i, block) in body.iter().enumerate() {
+                let here = format!("content.body[{i}]");
+                match block {
+                    Block::Heading { text } | Block::Paragraph { text } => {
+                        out.push((format!("{here}.text"), text.clone()));
+                    }
+                    Block::Table { rows } => {
+                        for (j, row) in rows.iter().enumerate() {
+                            out.push((format!("{here}.rows[{j}].label"), row.label.clone()));
+                            out.push((format!("{here}.rows[{j}].value"), row.value.clone()));
+                        }
+                    }
+                    Block::Button { label, url } => {
+                        out.push((format!("{here}.label"), label.clone()));
+                        out.push((format!("{here}.url"), url.clone()));
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
+/// A message's text, as the channel takes it: its subject, its text, and
+/// for an email its HTML. A provider's template has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub subject: Option<String>,
+    pub text: String,
+    pub html: Option<String>,
+}
+
+/// `content` written, every name filled from `variables`; `None` for a
+/// provider's template.
+pub(crate) fn write(content: &Content, variables: &Variables) -> Result<Option<Written>, String> {
+    let subject =
+        |subject: &Option<String>| subject.as_deref().map(|s| fill(s, variables)).transpose();
+    Ok(match content {
+        Content::Template { .. } => None,
+        Content::Text {
+            subject: s,
+            text,
+            html,
+        } => Some(Written {
+            subject: subject(s)?,
+            text: fill(text, variables)?,
+            html: html
+                .as_deref()
+                .map(|h| fill_html(h, variables))
+                .transpose()?,
+        }),
+        Content::Blocks { subject: s, body } => {
+            let filled = body
+                .iter()
+                .map(|b| filled(b, variables))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Written {
+                subject: subject(s)?,
+                text: blocks_text(&filled),
+                html: Some(blocks_html(&filled)),
+            })
+        }
+    })
+}
+
+/// `block`, every text of it filled; a button's link refused unless it is
+/// `https://`, `http://` or `mailto:`.
+fn filled(block: &Block, variables: &Variables) -> Result<Block, String> {
+    let fill = |text: &str| fill(text, variables);
+    Ok(match block {
+        Block::Heading { text } => Block::Heading { text: fill(text)? },
+        Block::Paragraph { text } => Block::Paragraph { text: fill(text)? },
+        Block::Table { rows } => Block::Table {
+            rows: rows
+                .iter()
+                .map(|r| Ok(Row::new(fill(&r.label)?, fill(&r.value)?)))
+                .collect::<Result<_, String>>()?,
+        },
+        Block::Button { label, url } => {
+            let url = fill(url)?.trim().to_owned();
+            if !is_link(&url) {
+                return Err(format!(
+                    "a button's link is `https://`, `http://` or `mailto:`, not `{url}`"
+                ));
+            }
+            Block::Button {
+                label: fill(label)?,
+                url,
+            }
+        }
+    })
+}
+
+/// Whether `url` is a link a button may go to: `https://`, `http://` or
+/// `mailto:`, any case.
+pub(crate) fn is_link(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
+}
+
+/// `blocks` as plain text: a blank line between blocks, a row as
+/// `label: value`, a button as `label: url`.
+pub(crate) fn blocks_text(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Heading { text } | Block::Paragraph { text } => text.clone(),
+            Block::Table { rows } => rows
+                .iter()
+                .map(|r| format!("{}: {}", r.label, r.value))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Block::Button { label, url } => format!("{label}: {url}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// `blocks` as HTML that reads on a phone: one column, tables as wide as
+/// the screen and no wider, every style inline, no image and no script —
+/// a fragment the application puts in its own frame. Every text of them
+/// is escaped.
+pub(crate) fn blocks_html(blocks: &[Block]) -> String {
+    const FONT: &str = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
+    let mut out = String::new();
+    for block in blocks {
+        match block {
+            Block::Heading { text } => out.push_str(&format!(
+                "<h2 style=\"margin:0 0 12px;{FONT}font-size:20px;line-height:1.3;font-weight:600;\">{}</h2>\n",
+                escape_html(text)
+            )),
+            Block::Paragraph { text } => out.push_str(&format!(
+                "<p style=\"margin:0 0 16px;{FONT}font-size:14px;line-height:1.5;\">{}</p>\n",
+                escape_html(text).replace('\n', "<br>")
+            )),
+            Block::Table { rows } => {
+                out.push_str(
+                    "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" \
+                     style=\"width:100%;max-width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 16px;\">\n",
+                );
+                for row in rows {
+                    out.push_str(&format!(
+                        "<tr><td style=\"width:40%;padding:6px 8px 6px 0;vertical-align:top;{FONT}font-size:14px;line-height:1.4;color:#6b7280;word-break:break-word;overflow-wrap:anywhere;\">{}</td>\
+                         <td style=\"padding:6px 0;vertical-align:top;{FONT}font-size:14px;line-height:1.4;word-break:break-word;overflow-wrap:anywhere;\">{}</td></tr>\n",
+                        escape_html(&row.label),
+                        escape_html(&row.value)
+                    ));
+                }
+                out.push_str("</table>\n");
+            }
+            Block::Button { label, url } => out.push_str(&format!(
+                "<p style=\"margin:0 0 16px;\"><a href=\"{}\" style=\"display:inline-block;padding:10px 18px;border-radius:6px;\
+                 background-color:#111827;color:#ffffff;text-decoration:none;{FONT}font-size:14px;font-weight:600;\">{}</a></p>\n",
+                escape_html(url),
+                escape_html(label)
+            )),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -521,5 +687,154 @@ mod tests {
         assert_eq!(values["missing"], Value::Null);
         let told = bindings.told(&["count".to_owned()]).variables();
         assert_eq!(told.keys().collect::<Vec<_>>(), ["ai.answer", "count"]);
+    }
+
+    fn order() -> Vec<Block> {
+        vec![
+            Block::Heading {
+                text: "Order {{id}}".into(),
+            },
+            Block::Paragraph {
+                text: "Hello {{customer.name}},\nyour order is on its way.".into(),
+            },
+            Block::Table {
+                rows: vec![
+                    Row::new("Total", "{{total}}"),
+                    Row::new("Address", "{{address}}"),
+                ],
+            },
+            Block::Button {
+                label: "Track it".into(),
+                url: "https://example.com/orders/{{id}}".into(),
+            },
+        ]
+    }
+
+    fn values() -> Variables {
+        Variables::from([
+            ("id".to_owned(), "42".to_owned()),
+            ("customer.name".to_owned(), "Ann <b>&</b> Bo".to_owned()),
+            ("total".to_owned(), "$1,250.00".to_owned()),
+            ("address".to_owned(), "\"Main\" St. 1".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn blocks_are_written_as_html_of_one_column_that_reads_on_a_phone() {
+        let content = Content::Blocks {
+            subject: Some("Order {{id}}".into()),
+            body: order(),
+        };
+        let written = write(&content, &values()).unwrap().unwrap();
+        assert_eq!(written.subject.as_deref(), Some("Order 42"));
+        let html = written.html.unwrap();
+        let expected = include_str!("snapshots/blocks.html");
+        if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/engine/snapshots/blocks.html"
+                ),
+                &html,
+            )
+            .unwrap();
+        } else {
+            assert_eq!(html, expected, "UPDATE_SNAPSHOTS=1 rewrites it");
+        }
+        // One column, as wide as the screen and no wider: no fixed width
+        // but a fraction, nothing that loads, nothing that runs.
+        assert!(html.contains(r#"width="100%""#));
+        for absent in [
+            "<img",
+            "<script",
+            "<style",
+            "<link",
+            "url(",
+            "width:600",
+            "px;width",
+            "class=",
+        ] {
+            assert!(!html.contains(absent), "{absent}");
+        }
+        assert!(html.matches("<table").count() == 1);
+        assert!(html.contains("word-break:break-word"));
+    }
+
+    #[test]
+    fn what_fills_a_block_is_escaped_and_what_it_says_is_its_text() {
+        let content = Content::Blocks {
+            subject: None,
+            body: order(),
+        };
+        let written = write(&content, &values()).unwrap().unwrap();
+        let html = written.html.unwrap();
+        assert!(html.contains("Hello Ann &lt;b&gt;&amp;&lt;/b&gt; Bo,<br>your order"));
+        assert!(html.contains("&quot;Main&quot; St. 1"));
+        assert!(!html.contains("<b>"));
+        assert_eq!(
+            written.text,
+            "Order 42\n\nHello Ann <b>&</b> Bo,\nyour order is on its way.\n\n\
+             Total: $1,250.00\nAddress: \"Main\" St. 1\n\nTrack it: https://example.com/orders/42"
+        );
+    }
+
+    #[test]
+    fn a_button_goes_only_to_a_web_page_or_an_address() {
+        let button = |url: &str| Content::Blocks {
+            subject: None,
+            body: vec![Block::Button {
+                label: "Go".into(),
+                url: url.into(),
+            }],
+        };
+        let link = Variables::from([
+            ("site".to_owned(), "javascript:alert(1)".to_owned()),
+            (
+                "page".to_owned(),
+                "https://example.com/a?b=1&c=\"2\"".to_owned(),
+            ),
+        ]);
+        assert!(write(&button("{{site}}"), &link).is_err());
+        assert!(write(&button("data:text/html,x"), &link).is_err());
+        let html = write(&button("{{page}}"), &link)
+            .unwrap()
+            .unwrap()
+            .html
+            .unwrap();
+        assert!(html.contains(r#"href="https://example.com/a?b=1&amp;c=&quot;2&quot;""#));
+        for fine in ["https://a.b", "HTTP://a.b", "mailto:a@b.c"] {
+            assert!(is_link(fine), "{fine}");
+        }
+        for not in ["https://", "ftp://a.b", "javascript:x", "//a.b", ""] {
+            assert!(!is_link(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_notice_and_a_message_say_their_blocks_where_they_are() {
+        let content = Content::Blocks {
+            subject: Some("s".into()),
+            body: order(),
+        };
+        let notice = Action::Notify {
+            audience: "sales".into(),
+            content: content.clone(),
+        };
+        let parts: Vec<String> = texts(&notice).into_iter().map(|(at, _)| at).collect();
+        assert_eq!(
+            parts,
+            [
+                "audience",
+                "content.subject",
+                "content.body[0].text",
+                "content.body[1].text",
+                "content.body[2].rows[0].label",
+                "content.body[2].rows[0].value",
+                "content.body[2].rows[1].label",
+                "content.body[2].rows[1].value",
+                "content.body[3].label",
+                "content.body[3].url",
+            ]
+        );
     }
 }

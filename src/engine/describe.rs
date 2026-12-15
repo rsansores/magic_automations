@@ -619,7 +619,7 @@ A rule is about one subject, a table of the application; each run is about rows 
 2. `condition`, a CEL expression over the subject's facts, or null for every row. Write clauses joined by `&&` (all must hold) or `||` (any must hold): `status == "sent"`, `days_overdue >= 3`, `customer.balance > 500.0` (a decimal fact compares with a decimal: `500.0`), `district.name in ["North", "South"]`, `name.contains("x")`, `placed_at < now - duration("72h")`, `note != null`. A fact whose `kind` is `keyed` is one the owner keeps of its own: name it as a field of its `value_type`, and where it lists `values`, compare it with those alone.
    When the condition needs what no listed fact is — how many, how much, the average, least, greatest or latest of the rows of a list (a relation whose `many` is true) — add a calculated fact to `facts` and name it in the condition as any fact: `{{"name": "events_24h", "formula": {{"aggregate": {{"function": "count", "list": "events_by_device", "filter": "type in [\"A\", \"B\"]", "window": "24h", "time": "recorded_at"}}}}}}`. `function` is `count` (no `field`), `sum` or `avg` (a number field), `min`, `max` or `last` (any field; `last` needs `time`); `list` is a path of relations to the rows; `field`, `time` and `filter`'s facts are fields of a row of the list (and of the rows its many-to-one relations reach); `filter` is clauses as a condition's; `window` is `<n>h`, `<n>d` (days, from midnight) or `<n>sw` (the same weekday of the last n weeks) and needs `time`, a timestamp or date field. A formula may also be a field of the subject's own row, `{{"field": "credit_limit"}}` (one of its fields, no path; a number where arithmetic takes it), `{{"number": 4}}` or arithmetic of two formulas: `{{"divide": [a, b]}}`, `add`, `subtract`, `multiply`. A name is letters, digits and `_`, no word CEL reserves and not `now`, and no fact of the subject or shared fact has it. The vocabulary's `shared` facts are calculated facts the owner has already, listed among the facts of their subject: where one says what the description needs, name it rather than add a fact that computes the same. At most {MOST_FACTS} facts, each of {MOST_TERMS} aggregations, fields and numbers at most.
 3. `ask`, a yes-or-no question to an AI, asked only of the rows the condition holds of, or null. Only when the description needs judgement in words that no condition can make. `facts` lists every fact the question quotes as `{{{{path}}}}`: a fact it does not list it never sees, and quoting one is an error. `fields` names what a yes extracts, used later as `{{{{ai.<field>}}}}`. `threshold` is the least confidence that fires, from {least} to {most}.
-4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or written `text` with optional `subject` and `html` for email), `execute` (one of the operations: one with a `subject` on a rule about that subject alone, but one whose `method` is `create`, which makes a record of its subject, on any rule; its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.
+4. `actions`, what it does for each row it fires for, in order: `notify` (a notice to an audience, its content written as a message's, its `subject` the notice's title), `send` (a message by `email`, `whatsapp` or `chat`, its content a template and its variables, or written: `blocks`, a `subject` and a `body` of blocks — `heading` and `paragraph` with `text`, `table` with `rows` of `label` and `value`, `button` with `label` and a `url` that is `https://`, `http://` or `mailto:` — which is how an email is written, or `text`, a `subject` and a plain `text`, for a short message), `execute` (one of the operations: one with a `subject` on a rule about that subject alone, but one whose `method` is `create`, which makes a record of its subject, on any rule; its input as its schema says), `document` (then `{{{{document.name}}}}` and `{{{{document.url}}}}` in what runs after it), `ask` (a question to the AI, telling it `facts`, every quoted fact among them; then `{{{{ai.answer}}}}`), `follow_up` (waits `after`, then runs `then` if `recheck`, or the rule's condition when null, still holds) and `approval` (asks an audience; `then` runs once approved, and it expires after `expires`). An interval is a whole number and `s`, `m`, `h` or `d`: `3d`, `24h`.
 5. `guards`, its limits: `cooldown` (an interval in which it does not fire for a row again), `max_per_hour`, `max_per_run` (1 or more), `quiet_hours` (`{{"from": "21:00", "to": "08:00"}}`, when a message waits). Leave `guards` out when the description states no limit, and write `{{}}` only when it says there is none.
 6. `time_zone`, of its schedule and quiet hours: leave it out unless the description states one.
 
@@ -711,14 +711,53 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
         );
     }
 
+    // Written content: blocks, or a short text. The AI writes no HTML of
+    // its own; a draft that has some is still read.
+    let block = |kind: &str, properties: Value, required: &[&str]| {
+        let mut properties = properties;
+        properties["block"] = json!({ "const": kind });
+        let required: Vec<&str> = ["block"].iter().chain(required).copied().collect();
+        json!({
+            "type": "object", "additionalProperties": false,
+            "properties": properties, "required": required,
+        })
+    };
+    let written = [
+        json!({
+            "type": "object", "additionalProperties": false, "required": ["blocks"],
+            "properties": { "blocks": {
+                "type": "object", "additionalProperties": false, "required": ["body"],
+                "properties": {
+                    "subject": text,
+                    "body": { "type": "array", "items": { "anyOf": [
+                        block("heading", json!({ "text": text }), &["text"]),
+                        block("paragraph", json!({ "text": text }), &["text"]),
+                        block("table", json!({ "rows": { "type": "array", "items": {
+                            "type": "object", "additionalProperties": false,
+                            "required": ["label", "value"],
+                            "properties": { "label": text, "value": text },
+                        } } }), &["rows"]),
+                        block("button", json!({ "label": text, "url": text }), &["label", "url"]),
+                    ] } },
+                },
+            } },
+        }),
+        json!({
+            "type": "object", "additionalProperties": false, "required": ["text"],
+            "properties": { "text": {
+                "type": "object", "additionalProperties": false, "required": ["text"],
+                "properties": { "subject": text, "text": text },
+            } },
+        }),
+    ];
     let mut actions = vec![
         object(
             "notify",
             json!({
                 "audience": named(vocabulary.audiences.iter().map(|a| a.name.as_str()).collect()),
-                "title": text, "body": text,
+                "content": { "anyOf": written },
             }),
-            &["audience", "title", "body"],
+            &["audience", "content"],
         ),
         object(
             "send",
@@ -726,6 +765,8 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
                 "channel": { "type": "string", "enum": channels },
                 "to": text,
                 "content": { "anyOf": [
+                    written[0],
+                    written[1],
                     {
                         "type": "object", "additionalProperties": false, "required": ["template"],
                         "properties": { "template": {
@@ -740,13 +781,6 @@ fn schema(listing: &Listing, vocabulary: &Vocabulary) -> Value {
                                     "properties": { "name": { "type": "string" }, "value": text },
                                 } },
                             },
-                        } },
-                    },
-                    {
-                        "type": "object", "additionalProperties": false, "required": ["text"],
-                        "properties": { "text": {
-                            "type": "object", "additionalProperties": false, "required": ["text"],
-                            "properties": { "subject": text, "text": text, "html": text },
                         } },
                     },
                 ] },
@@ -1510,10 +1544,13 @@ fn render(segments: &[Segment]) -> String {
 /// part does not name the variant of.
 fn value_at<'a>(rule: &'a Value, at: &[Segment]) -> Option<&'a Value> {
     at.iter().try_fold(rule, |value, segment| match segment {
-        Segment::Field(name) => value.get(name.as_str()).or_else(|| {
-            let object = value.as_object()?;
-            (object.len() == 1).then(|| object.values().next()?.get(name.as_str()))?
-        }),
+        Segment::Field(name) => {
+            let variant = value
+                .as_object()
+                .filter(|o| o.len() == 1)
+                .and_then(|o| o.values().next()?.get(name.as_str()));
+            variant.or_else(|| value.get(name.as_str()))
+        }
         Segment::Index(i) => value.get(*i),
     })
 }
@@ -1644,15 +1681,23 @@ fn field_mut<'a>(at: &'a mut Value, name: &str) -> Option<&'a mut Value> {
     holder(at, name)?.get_mut(name)
 }
 
-/// The object that holds `name`: `at`, or the one variant it is.
+/// The object that holds `name`: the one variant `at` is when that has
+/// it — a part does not name a message's content's variant, so `text` of
+/// `{"text": {"text": …}}` is the inner one — or else `at`.
 fn holder<'a>(at: &'a mut Value, name: &str) -> Option<&'a mut Map<String, Value>> {
     let Value::Object(object) = at else {
         return None;
     };
-    if object.contains_key(name) || object.len() != 1 {
-        return Some(object);
+    let inner = object.len() == 1
+        && object
+            .values()
+            .next()
+            .and_then(Value::as_object)
+            .is_some_and(|variant| variant.contains_key(name));
+    if inner || (!object.contains_key(name) && object.len() == 1) {
+        return object.values_mut().next()?.as_object_mut();
     }
-    object.values_mut().next()?.as_object_mut()
+    Some(object)
 }
 
 fn replace(value: &mut Value, with: Value) -> bool {
@@ -1854,7 +1899,7 @@ fn foreign(definition: &Definition, vocabulary: &Vocabulary) -> Vec<Invalid> {
 mod tests {
     use super::*;
     use crate::catalog::tests::sample;
-    use crate::engine::{template, Ai, Decision, DraftReply, Question, Reply};
+    use crate::engine::{template, Ai, Block, Decision, DraftReply, Question, Reply, Row};
     use std::sync::Mutex;
 
     fn vocabulary() -> Vocabulary {
@@ -1898,7 +1943,7 @@ mod tests {
             "trigger": {"on": "event", "types": ["order.placed.v1"], "key": "subject"},
             "condition": "total > 1000.0",
             "actions": [
-                {"do": "notify", "audience": "", "title": "Order {{id}}", "body": "{{total}}"},
+                {"do": "notify", "audience": "", "content": {"text": {"subject": "Order {{id}}", "text": "{{total}}"}}},
                 {"do": "execute", "operation": "hold_order", "input": {"order": "{{id}}"}},
             ],
         });
@@ -1944,10 +1989,10 @@ mod tests {
                 },
                 "guards": {"max_per_run": 0, "cooldown": "1d"},
                 "actions": [
-                    {"do": "notify", "audience": "everyone", "title": "{{planet}}", "body": "{{status}}"},
+                    {"do": "notify", "audience": "everyone", "content": {"text": {"subject": "{{planet}}", "text": "{{status}}"}}},
                     {"do": "execute", "operation": "drop_tables", "input": {"why": "{{id}}"}},
                     {"do": "ask", "question": "Summarise {{status}}", "facts": [], "then": [
-                        {"do": "notify", "audience": "sales", "title": "{{ai.answer}}", "body": "-"},
+                        {"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{ai.answer}}", "text": "-"}}},
                     ]},
                     {"do": "launch"},
                 ],
@@ -1965,7 +2010,7 @@ mod tests {
                 ("ask.facts", MissingKind::Refused),
                 ("actions", MissingKind::Refused),
                 ("actions[0].audience", MissingKind::Refused),
-                ("actions[0].title", MissingKind::Refused),
+                ("actions[0].content.subject", MissingKind::Refused),
                 ("actions[1].operation", MissingKind::Refused),
                 ("actions[2].question", MissingKind::Refused),
                 ("guards.max_per_run", MissingKind::Refused),
@@ -1983,16 +2028,14 @@ mod tests {
         );
         let Action::Notify {
             audience,
-            title,
-            body,
-            ..
+            content: Content::Text { subject, text, .. },
         } = &definition.actions[0]
         else {
             panic!()
         };
         assert_eq!(
-            (audience.as_str(), title.as_str(), body.as_str()),
-            ("", "", "{{status}}")
+            (audience.as_str(), subject.as_deref(), text.as_str()),
+            ("", Some(""), "{{status}}")
         );
         let Action::Execute { operation, input } = &definition.actions[1] else {
             panic!()
@@ -2019,9 +2062,9 @@ mod tests {
             "definition": {
                 "subject": "planets",
                 "trigger": {"on": "manual"},
-                "actions": [{"do": "notify", "audience": "sales", "title": "x", "body": "y"}],
+                "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "y"}}}],
             },
-            "unresolved": [{"part": "actions[0].title", "question": "What?"}],
+            "unresolved": [{"part": "actions[0].content.subject", "question": "What?"}],
         }));
         assert_eq!(
             definition,
@@ -2121,7 +2164,7 @@ mod tests {
         let answer = json!({"definition": {
             "subject": "orders", "trigger": {"on": "manual"},
             "ask": {"question": "Late?", "facts": [], "fields": [], "threshold": 0.4},
-            "actions": [{"do": "notify", "audience": "sales", "title": "{{id}}", "body": "-"}],
+            "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{id}}", "text": "-"}}}],
         }, "unresolved": []});
         let (definition, missing) = settle(
             answer.as_object().unwrap(),
@@ -2149,7 +2192,7 @@ mod tests {
                 "trigger": {"on": "manual"},
                 "facts": [fact("weekly_open", "orders_by_customer")],
                 "condition": "weekly_open > 1.0",
-                "actions": [{"do": "notify", "audience": "sales", "title": "{{weekly_open}}", "body": "-"}],
+                "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{weekly_open}}", "text": "-"}}}],
             },
             "unresolved": [],
         }));
@@ -2167,7 +2210,7 @@ mod tests {
                     fact("weekly_open", "orders_by_customer"),
                 ],
                 "condition": "made_up > 1.0 && weekly_open > 1.0",
-                "actions": [{"do": "notify", "audience": "sales", "title": "x", "body": "-"}],
+                "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "-"}}}],
             },
             "unresolved": [],
         }));
@@ -2213,7 +2256,7 @@ mod tests {
             Ok(DraftReply::new(
                 json!({"definition": {
                     "subject": "orders", "trigger": {"on": "manual"},
-                    "actions": [{"do": "notify", "audience": "sales", "title": "{{id}}", "body": "-"}],
+                    "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{id}}", "text": "-"}}}],
                 }, "unresolved": []}),
                 Cost::new(1200, 300, 0.01),
             ))
@@ -2288,10 +2331,10 @@ mod tests {
             "definition": {
                 "subject": "orders", "trigger": {"on": "manual"},
                 "actions": [
-                    {"do": "notify", "audience": "sales", "title": "{{planet}}", "body": "-"},
+                    {"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{planet}}", "text": "-"}}},
                     {"do": "send", "channel": "whatsapp", "to": "{{id}}",
                      "content": {"text": {"text": "{{status}}"}}},
-                    {"do": "notify", "audience": "", "title": "x", "body": "y"},
+                    {"do": "notify", "audience": "", "content": {"text": {"subject": "x", "text": "y"}}},
                 ],
             },
             "unresolved": [{"part": "actions[2].audience", "question": "Who?"}],
@@ -2308,7 +2351,7 @@ mod tests {
             parts(&missing),
             [
                 ("actions", MissingKind::Refused),
-                ("actions[0].title", MissingKind::Refused),
+                ("actions[0].content.subject", MissingKind::Refused),
                 ("actions[1].audience", MissingKind::Unresolved),
             ]
         );
@@ -2323,16 +2366,16 @@ mod tests {
                 "subject": "orders", "trigger": {"on": "manual"},
                 "actions": [
                     {"do": "follow_up", "after": "4000d", "then": [
-                        {"do": "notify", "audience": "sales", "title": "x", "body": "y"},
+                        {"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "y"}}},
                     ]},
-                    {"do": "notify", "audience": "sales", "title": "{{id}}", "body": "-"},
-                    {"do": "notify", "audience": "", "title": "x", "body": "y"},
+                    {"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{id}}", "text": "-"}}},
+                    {"do": "notify", "audience": "", "content": {"text": {"subject": "x", "text": "y"}}},
                     {"do": "launch"},
                 ],
             },
             "unresolved": [
                 {"part": "actions[2].audience", "question": "Who?"},
-                {"part": "actions[0].then[0].body", "question": "What?"},
+                {"part": "actions[0].then[0].content.text", "question": "What?"},
             ],
         }));
         assert_eq!(definition.actions.len(), 2);
@@ -2355,10 +2398,10 @@ mod tests {
                 "actions": [
                     {"do": "follow_up", "after": "4000d", "then": [
                         {"do": "launch"},
-                        {"do": "notify", "audience": "sales", "title": "x", "body": "y"},
+                        {"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "y"}}},
                     ]},
                     {"do": "ask", "question": "?", "facts": [], "then": [
-                        {"do": "notify", "audience": "", "title": "x", "body": "y"},
+                        {"do": "notify", "audience": "", "content": {"text": {"subject": "x", "text": "y"}}},
                     ]},
                 ],
             },
@@ -2380,7 +2423,7 @@ mod tests {
 
     #[test]
     fn a_key_no_rule_has_is_taken_out_and_said() {
-        let notify = json!({"do": "notify", "audience": "sales", "title": "x", "body": "y"});
+        let notify = json!({"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "y"}}});
         let mut odd = notify.clone();
         odd["colour"] = "red".into();
         let (definition, missing) = settled(json!({
@@ -2444,7 +2487,7 @@ mod tests {
                 "facts": [{"name": "made_up", "formula": {"aggregate": {
                     "function": "count", "list": "purchases"
                 }}}],
-                "actions": [{"do": "notify", "audience": "sales", "title": "x", "body": "-"}],
+                "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "-"}}}],
                 "actions[0]": {},
             },
             "unresolved": [],
@@ -2468,7 +2511,7 @@ mod tests {
 
     #[test]
     fn a_draft_past_the_limits_is_cut_to_them() {
-        let notify = json!({"do": "notify", "audience": "sales", "title": "x", "body": "y"});
+        let notify = json!({"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "y"}}});
         let mut deep = notify.clone();
         for _ in 0..DEEPEST + 2 {
             deep = json!({"do": "ask", "question": "?", "facts": [], "then": [deep]});
@@ -2507,7 +2550,7 @@ mod tests {
             "definition": {
                 "subject": "orders",
                 "trigger": {"on": "event", "types": ["order.placed.v1"], "key": {"body": "id"}},
-                "actions": [{"do": "notify", "audience": "sales", "title": "x", "body": "y"}],
+                "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "x", "text": "y"}}}],
             },
             "unresolved": [],
         }));
@@ -2559,7 +2602,7 @@ mod tests {
                     {"name": "spent", "formula": count},
                 ],
                 "condition": "money_in > 100.0 && spent > 2",
-                "actions": [{"do": "notify", "audience": "sales", "title": "{{money_in}} in {{spent}} orders", "body": "-"}],
+                "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{money_in}} in {{spent}} orders", "text": "-"}}}],
             },
             "unresolved": [{"part": "facts[1].name", "question": "A better name?"}],
         });
@@ -2685,7 +2728,7 @@ mod tests {
             json!([""])
         );
         assert_eq!(
-            action("send")["properties"]["content"]["anyOf"][0]["properties"]["template"]
+            action("send")["properties"]["content"]["anyOf"][2]["properties"]["template"]
                 ["properties"]["name"]["enum"],
             json!([""])
         );
@@ -2735,7 +2778,7 @@ mod tests {
                 "trigger": {"on": "event", "types": ["order.shipped.v1"]},
                 "condition": "colour == 'red'",
                 "actions": [
-                    {"do": "notify", "audience": "everyone", "title": "{{planet.name}}", "body": "-"},
+                    {"do": "notify", "audience": "everyone", "content": {"text": {"subject": "{{planet.name}}", "text": "-"}}},
                     {"do": "execute", "operation": "drop_tables", "input": {}},
                     {"do": "send", "channel": "whatsapp", "to": "{{id}}", "content": {
                         "template": {"name": "order_note", "variables": [{"name": "9", "value": "x"}]},
@@ -2744,7 +2787,7 @@ mod tests {
                 ],
                 "guards": {"max_per_day": 3},
             },
-            "unresolved": [{"part": "actions[0].body", "question": "What?"}],
+            "unresolved": [{"part": "actions[0].content.text", "question": "What?"}],
         }));
         let said: Vec<_> = missing
             .iter()
@@ -2775,12 +2818,12 @@ mod tests {
                     Some(InvalidCode::NotListed),
                     Some((UnlistedKind::Audience, "everyone"))
                 ),
-                ("actions[0].body", None, None),
                 (
-                    "actions[0].title",
+                    "actions[0].content.subject",
                     Some(InvalidCode::Placeholder),
                     Some((UnlistedKind::Fact, "planet.name"))
                 ),
+                ("actions[0].content.text", None, None),
                 (
                     "actions[1].operation",
                     Some(InvalidCode::NotListed),
@@ -2835,7 +2878,7 @@ mod tests {
         let draft = |extra: Value| {
             let mut rule = json!({
                 "subject": "orders", "trigger": {"on": "manual"},
-                "actions": [{"do": "notify", "audience": "sales", "title": "{{id}}", "body": "-"}],
+                "actions": [{"do": "notify", "audience": "sales", "content": {"text": {"subject": "{{id}}", "text": "-"}}}],
             });
             for (key, value) in extra.as_object().unwrap() {
                 rule[key] = value.clone();
@@ -2921,11 +2964,11 @@ mod tests {
             .build();
         let current = Definition::new("orders", Trigger::Manual)
             .condition("total > 500.0")
-            .action(Action::Notify {
-                audience: "sales".into(),
-                title: "Big order {{id}}".into(),
-                body: "Total: {{total}}".into(),
-            })
+            .action(Action::notify(
+                "sales",
+                "Big order {{id}}",
+                "Total: {{total}}",
+            ))
             .time_zone("America/Mexico_City");
         let change = "Also notify managers";
         engine
@@ -2959,7 +3002,7 @@ mod tests {
     }
 
     #[test]
-    fn html_email_content_is_in_the_schema_checked_and_repaired_alone() {
+    fn html_email_content_is_not_asked_for_but_read_checked_and_repaired_alone() {
         let listing = Facts::new(sample()).listing();
         let built = schema(&listing, &vocabulary());
         let actions = built["$defs"]["action"]["anyOf"].as_array().unwrap();
@@ -2969,7 +3012,8 @@ mod tests {
             .unwrap();
         let text_props =
             &send["properties"]["content"]["anyOf"][1]["properties"]["text"]["properties"];
-        assert!(text_props.get("html").is_some(), "{text_props}");
+        assert!(text_props.get("text").is_some(), "{text_props}");
+        assert!(text_props.get("html").is_none(), "{text_props}");
 
         // Valid HTML with placeholders stays intact.
         let (draft, missing) = settled(json!({"definition": {
@@ -3049,6 +3093,90 @@ mod tests {
         assert_eq!(
             missing[0].unlisted,
             Some(Unlisted::new(UnlistedKind::Fact, "unknown_field"))
+        );
+    }
+
+    #[test]
+    fn an_email_is_drafted_as_blocks_and_a_block_is_repaired_alone() {
+        let listing = Facts::new(sample()).listing();
+        let built = schema(&listing, &vocabulary());
+        let actions = built["$defs"]["action"]["anyOf"].as_array().unwrap();
+        let of = |kind: &str| {
+            actions
+                .iter()
+                .find(|a| a["properties"]["do"]["const"] == kind)
+                .unwrap()
+                .clone()
+        };
+        let blocks = &of("send")["properties"]["content"]["anyOf"][0]["properties"]["blocks"];
+        let kinds: Vec<&Value> = blocks["properties"]["body"]["items"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| &b["properties"]["block"]["const"])
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                &json!("heading"),
+                &json!("paragraph"),
+                &json!("table"),
+                &json!("button")
+            ]
+        );
+        // A notice is written as a message is, never a template.
+        let notice = of("notify")["properties"]["content"]["anyOf"].clone();
+        assert_eq!(notice.as_array().unwrap().len(), 2);
+        assert!(!notice.to_string().contains("template"));
+
+        let (draft, missing) = settled(json!({"definition": {
+            "subject": "orders", "trigger": {"on": "manual"},
+            "actions": [{
+                "do": "send", "channel": "email", "to": "ops@example.com",
+                "content": {"blocks": {
+                    "subject": "Order {{id}}",
+                    "body": [
+                        {"block": "heading", "text": "Order {{id}}"},
+                        {"block": "table", "rows": [
+                            {"label": "Total", "value": "{{total | money}}"},
+                            {"label": "Planet", "value": "{{planet}}"},
+                        ]},
+                        {"block": "button", "label": "Open", "url": "https://example.com/{{id}}"},
+                    ],
+                }},
+            }],
+        }, "unresolved": []}));
+        assert_eq!(
+            parts(&missing),
+            [(
+                "actions[0].content.body[1].rows[1].value",
+                MissingKind::Refused
+            )]
+        );
+        assert_eq!(
+            draft.actions[0],
+            Action::Send {
+                channel: Channel::Email,
+                to: "ops@example.com".into(),
+                content: Content::Blocks {
+                    subject: Some("Order {{id}}".into()),
+                    body: vec![
+                        Block::Heading {
+                            text: "Order {{id}}".into()
+                        },
+                        Block::Table {
+                            rows: vec![
+                                Row::new("Total", "{{total | money}}"),
+                                Row::new("Planet", ""),
+                            ],
+                        },
+                        Block::Button {
+                            label: "Open".into(),
+                            url: "https://example.com/{{id}}".into(),
+                        },
+                    ],
+                },
+            }
         );
     }
 }

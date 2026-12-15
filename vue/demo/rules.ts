@@ -40,8 +40,12 @@ const reminder: Definition = {
         {
           do: 'notify',
           audience: 'account_managers',
-          title: '{{customer.name}} still hasn’t paid {{number}}',
-          body: 'Reminded on WhatsApp two days ago; {{balance}} is still due.',
+          content: {
+            text: {
+              subject: '{{customer.name}} still hasn’t paid {{number}}',
+              text: 'Reminded on WhatsApp two days ago; {{balance}} is still due.',
+            },
+          },
         },
       ],
     },
@@ -193,8 +197,12 @@ export const rules: Rule[] = [
         {
           do: 'notify',
           audience: 'account_managers',
-          title: '{{name}} has {{late_invoices}} invoices unpaid 15 days past due',
-          body: '{{balance}} is due in all. Call them before sending anything else.',
+          content: {
+            text: {
+              subject: '{{name}} has {{late_invoices}} invoices unpaid 15 days past due',
+              text: '{{balance}} is due in all. Call them before sending anything else.',
+            },
+          },
         },
       ],
       time_zone: 'UTC',

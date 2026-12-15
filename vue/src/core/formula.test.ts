@@ -183,7 +183,13 @@ describe('a rule’s own facts', () => {
         do: 'follow_up',
         after: '1d',
         recheck: 'open > 3',
-        then: [{ do: 'notify', audience: 'sales', title: '{{ open }} open of {{name}}', body: '-' }],
+        then: [
+          {
+            do: 'notify',
+            audience: 'sales',
+            content: { text: { subject: '{{ open }} open of {{name}}', text: '-' } },
+          },
+        ],
       },
     ],
     time_zone: 'UTC',
@@ -217,7 +223,7 @@ describe('a rule’s own facts', () => {
     const followUp = renamed.actions[0]!
     expect(followUp).toMatchObject({ recheck: 'open_orders > 3' })
     expect(followUp.do === 'follow_up' && followUp.then[0]).toMatchObject({
-      title: '{{open_orders}} open of {{name}}',
+      content: { text: { subject: '{{open_orders}} open of {{name}}' } },
     })
     // A format is kept, the renamed fact's and every other's.
     const formatted: Definition = {
@@ -226,13 +232,12 @@ describe('a rule’s own facts', () => {
         {
           do: 'notify',
           audience: 'sales',
-          title: '{{open | money}} of {{ name }}, {{orders_30d|percent}}',
-          body: '-',
+          content: { text: { subject: '{{open | money}} of {{ name }}, {{orders_30d|percent}}', text: '-' } },
         },
       ],
     }
     expect(renameFact(listing, formatted, 0, 'open_orders').actions[0]).toMatchObject({
-      title: '{{open_orders | money}} of {{name}}, {{orders_30d | percent}}',
+      content: { text: { subject: '{{open_orders | money}} of {{name}}, {{orders_30d | percent}}' } },
     })
     // Typed a keystroke at a time, through a field's name and no name, the
     // uses follow once the name is done, from the one it started from.

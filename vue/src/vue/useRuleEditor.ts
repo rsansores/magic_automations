@@ -111,6 +111,7 @@ import {
   type Step,
   type TriggerKind,
 } from '../core/rule.js'
+import { newBlock } from '../core/blocks.js'
 import { actionSentence, sentenceOf, stepSentences } from '../core/sentence.js'
 import {
   actionCatalogue,
@@ -834,9 +835,14 @@ export function useRuleEditor(options: RuleEditorOptions) {
     }
   }
   /** A message's content of `kind`, empty. */
-  const setContentKind = (path: ActionPath, kind: 'text' | 'template') =>
+  const setContentKind = (path: ActionPath, kind: 'text' | 'template' | 'blocks') =>
     patch(path, {
-      content: kind === 'text' ? { text: { text: '' } } : { template: { name: '', variables: [] } },
+      content:
+        kind === 'text'
+          ? { text: { text: '' } }
+          : kind === 'blocks'
+            ? { blocks: { body: [newBlock('paragraph')] } }
+            : { template: { name: '', variables: [] } },
     })
   const setContent = (path: ActionPath, content: Content) => patch(path, { content })
   /** The value of a message template's `index`th variable. */

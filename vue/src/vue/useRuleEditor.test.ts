@@ -182,7 +182,7 @@ describe('useRuleEditor', () => {
     const saved: Definition = {
       ...emptyDefinition('orders'),
       ask: { question: 'Late?', facts: [], fields: [], threshold: 0.3 },
-      actions: [{ do: 'notify', audience: 'sales', title: 't', body: 'b' }],
+      actions: [{ do: 'notify', audience: 'sales', content: { text: { subject: 't', text: 'b' } } }],
     }
     const scope = effectScope()
     const e = scope.run(() =>
@@ -423,7 +423,9 @@ describe('useRuleEditor', () => {
     await nextTick()
     expect(e.draft.value).toEqual(rules[2]!.definition)
     expect(e.condition.clauses.value).toEqual([])
-    expect(e.sentence.value.text).toBe('When asked, for each row of customers: post in sales.')
+    expect(e.sentence.value.text).toBe(
+      'When asked, for each row of customers: post in sales; email welcome@example.com.',
+    )
     scope.stop()
   })
 
@@ -507,7 +509,7 @@ describe('useRuleEditor', () => {
       subject: 'orders',
       trigger: { on: 'manual' },
       guards: {},
-      actions: [{ do: 'notify', audience: 'managers', title: 'x', body: '-' }],
+      actions: [{ do: 'notify', audience: 'managers', content: { text: { subject: 'x', text: '-' } } }],
       time_zone: 'UTC',
     })
     const { e, scope } = editor(definition)
@@ -657,7 +659,9 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     trigger: { on: 'manual' },
     condition: 'spent_30d > 100.0',
     guards: {},
-    actions: [{ do: 'notify', audience: 'sales', title: '{{spent_30d}}', body: '-' }],
+    actions: [
+      { do: 'notify', audience: 'sales', content: { text: { subject: '{{spent_30d}}', text: '-' } } },
+    ],
     time_zone: 'UTC',
     ...patch,
   })
@@ -732,7 +736,7 @@ describe('useRuleEditor, with the owner’s shared facts', () => {
     e.copyShared('spent_30d')
     expect(e.draft.value.facts).toEqual([{ name: 'spent_30d_1', formula: sharedFacts.shared[0]!.formula }])
     expect(e.draft.value.condition).toBe('spent_30d_1 > 100.0')
-    expect(e.draft.value.actions[0]).toMatchObject({ title: '{{spent_30d_1}}' })
+    expect(e.draft.value.actions[0]).toMatchObject({ content: { text: { subject: '{{spent_30d_1}}' } } })
     expect(e.saving.value.update).toBeUndefined()
     expect(e.sharedNamed.value).toEqual([])
     scope.stop()

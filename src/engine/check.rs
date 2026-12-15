@@ -3,8 +3,8 @@
 
 use super::template::{self, is_context, Format};
 use super::{
-    Action, ActionExecutor, Content, Definition, EventKey, Guards, Interval, OwnerFact, Saving,
-    SharedFact, Trigger,
+    Action, ActionExecutor, Block, Content, Definition, EventKey, Guards, Interval, OwnerFact,
+    Saving, SharedFact, Trigger,
 };
 use crate::catalog::is_name;
 use crate::facts::Target;
@@ -180,12 +180,19 @@ pub enum InvalidCode {
     /// A drafted rule names what the application does not list: an event,
     /// an operation, an audience, a document, a template, a channel.
     NotListed,
+    /// A message's blocks, or a table's rows, are none.
+    NoBlocks,
+    /// A button's link is not `https://`, `http://` or `mailto:`.
+    Link,
+    /// A notice is a provider's template, which only a message is; or it
+    /// has no title, its subject.
+    Notice,
 }
 
 impl InvalidCode {
     /// Every code.
     #[cfg(any(test, feature = "utoipa"))]
-    pub(crate) const ALL: [InvalidCode; 56] = [
+    pub(crate) const ALL: [InvalidCode; 59] = [
         InvalidCode::UnknownKey,
         InvalidCode::MissingKey,
         InvalidCode::UnknownVariant,
@@ -242,6 +249,9 @@ impl InvalidCode {
         InvalidCode::Number,
         InvalidCode::NotASweep,
         InvalidCode::NotListed,
+        InvalidCode::NoBlocks,
+        InvalidCode::Link,
+        InvalidCode::Notice,
     ];
 }
 
@@ -1420,9 +1430,70 @@ impl Checker<'_> {
                     )));
                 }
             }
-            Action::Send { .. } | Action::Notify { .. } => {}
+            Action::Notify { content, .. } => {
+                let at = format!("{part}.content");
+                match content {
+                    Content::Template { .. } => self.report(Err(Invalid::new(
+                        InvalidCode::Notice,
+                        &at,
+                        "a notice is written, as text or blocks: a template is a message's",
+                    ))),
+                    Content::Text { subject, .. } | Content::Blocks { subject, .. }
+                        if subject.is_none() =>
+                    {
+                        self.report(Err(Invalid::new(
+                            InvalidCode::Notice,
+                            &at,
+                            "a notice has a title, its subject",
+                        )))
+                    }
+                    _ => {}
+                }
+                self.content(part, content);
+            }
+            Action::Send { content, .. } => self.content(part, content),
         }
         inner
+    }
+
+    /// Checks the blocks of `content`, when it is written as blocks.
+    fn content(&mut self, part: &str, content: &Content) {
+        let Content::Blocks { body, .. } = content else {
+            return;
+        };
+        if body.is_empty() {
+            self.report(Err(Invalid::new(
+                InvalidCode::NoBlocks,
+                format!("{part}.content.body"),
+                "a message written as blocks has one at least",
+            )));
+        }
+        for (i, block) in body.iter().enumerate() {
+            let at = format!("{part}.content.body[{i}]");
+            match block {
+                Block::Table { rows } if rows.is_empty() => {
+                    self.report(Err(Invalid::new(
+                        InvalidCode::NoBlocks,
+                        format!("{at}.rows"),
+                        "a table has a row at least",
+                    )));
+                }
+                // A link that starts with a `{{…}}` is checked once filled.
+                Block::Button { url, .. }
+                    if !url.trim_start().starts_with("{{") && !template::is_link(url) =>
+                {
+                    let at = format!("{at}.url");
+                    if !self.problems.iter().any(|p| p.part == at) {
+                        self.report(Err(Invalid::new(
+                            InvalidCode::Link,
+                            &at,
+                            "a button's link is `https://`, `http://` or `mailto:`",
+                        )));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1431,7 +1502,7 @@ mod tests {
     use super::*;
     use crate::catalog::tests::sample;
     use crate::engine::Saving;
-    use crate::engine::{AiCondition, Channel, Interval, Variable};
+    use crate::engine::{AiCondition, Channel, Interval, Row, Variable};
     use serde_json::json;
 
     fn facts() -> Facts {
@@ -1439,11 +1510,7 @@ mod tests {
     }
 
     fn notify(text: &str) -> Action {
-        Action::Notify {
-            audience: "sales".into(),
-            title: text.into(),
-            body: "-".into(),
-        }
+        Action::notify("sales", text, "-")
     }
 
     fn rule() -> Definition {
@@ -1496,15 +1563,15 @@ mod tests {
         assert!(check(&document, &facts(), &[], Mode::Run, None).is_ok());
         assert_eq!(
             part(&rule().action(notify("{{document.url}}"))),
-            "actions[0].title"
+            "actions[0].content.subject"
         );
         assert_eq!(
             part(&rule().action(notify("{{ai.answer}}"))),
-            "actions[0].title"
+            "actions[0].content.subject"
         );
         assert_eq!(
             part(&rule().action(notify("{{ai.why}}"))),
-            "actions[0].title"
+            "actions[0].content.subject"
         );
     }
 
@@ -1692,7 +1759,7 @@ mod tests {
         assert_eq!(template::split("a.b"), ("a.b", None));
 
         let at = |text: &str| refused(&rule().action(notify(text)));
-        let title = "actions[0].title".to_owned();
+        let title = "actions[0].content.subject".to_owned();
         for unknown in [
             "{{total | currency}}",
             "{{total |}}",
@@ -1743,6 +1810,98 @@ mod tests {
     }
 
     #[test]
+    fn a_message_of_blocks_has_blocks_rows_and_links_and_a_notice_a_title() {
+        let blocks = |body: Vec<Block>| Content::Blocks {
+            subject: Some("Order {{id}}".into()),
+            body,
+        };
+        let send = |content: Content| {
+            rule().action(Action::Send {
+                channel: Channel::Email,
+                to: "a@b.c".into(),
+                content,
+            })
+        };
+        let notice = |content: Content| {
+            rule().action(Action::Notify {
+                audience: "sales".into(),
+                content,
+            })
+        };
+        let fine = blocks(vec![
+            Block::Heading {
+                text: "{{total | money}}".into(),
+            },
+            Block::Table {
+                rows: vec![Row::new("Status", "{{status}}")],
+            },
+            Block::Button {
+                label: "Open".into(),
+                url: "{{status}}".into(),
+            },
+            Block::Button {
+                label: "Write".into(),
+                url: "mailto:sales@example.com".into(),
+            },
+        ]);
+        let (reads, _) = check(&send(fine.clone()), &facts(), &[], Mode::Run, None).unwrap();
+        assert_eq!(reads.paths, ["id", "total", "status"]);
+        assert!(check(&notice(fine), &facts(), &[], Mode::Run, None).is_ok());
+
+        let refused = |definition: &Definition| {
+            let error = check(definition, &facts(), &[], Mode::Run, None).unwrap_err();
+            (error.part().to_owned(), error.code())
+        };
+        let at = |part: &str, code| (part.to_owned(), code);
+        assert_eq!(
+            refused(&send(blocks(vec![]))),
+            at("actions[0].content.body", InvalidCode::NoBlocks)
+        );
+        assert_eq!(
+            refused(&send(blocks(vec![Block::Table { rows: vec![] }]))),
+            at("actions[0].content.body[0].rows", InvalidCode::NoBlocks)
+        );
+        assert_eq!(
+            refused(&send(blocks(vec![Block::Button {
+                label: "Run".into(),
+                url: "javascript:alert(1)".into(),
+            }]))),
+            at("actions[0].content.body[0].url", InvalidCode::Link)
+        );
+        assert_eq!(
+            refused(&send(blocks(vec![Block::Paragraph {
+                text: "{{nothing}}".into(),
+            }]))),
+            at("actions[0].content.body[0].text", InvalidCode::Placeholder)
+        );
+        assert_eq!(
+            refused(&send(blocks(vec![Block::Table {
+                rows: vec![Row::new("Total", " ")],
+            }]))),
+            at(
+                "actions[0].content.body[0].rows[0].value",
+                InvalidCode::Empty
+            )
+        );
+        assert_eq!(
+            refused(&notice(Content::Template {
+                name: "reminder".into(),
+                language: None,
+                variables: vec![],
+            })),
+            at("actions[0].content", InvalidCode::Notice)
+        );
+        assert_eq!(
+            refused(&notice(Content::Text {
+                subject: None,
+                text: "hi".into(),
+                html: None,
+            })),
+            at("actions[0].content", InvalidCode::Notice)
+        );
+    }
+
+    #[test]
     fn a_refusal_has_a_code_whatever_its_reason_says() {
         let valid = rule().action(notify("hi"));
         let said = |definition: &Definition, part: &str, code: InvalidCode| {
@@ -1786,12 +1945,12 @@ mod tests {
         );
         said(
             &valid.clone().action(notify("{{ai.why}}")),
-            "actions[1].title",
+            "actions[1].content.subject",
             InvalidCode::Placeholder,
         );
         said(
             &valid.clone().action(notify(" ")),
-            "actions[1].title",
+            "actions[1].content.subject",
             InvalidCode::Empty,
         );
         let mut many = valid.clone();
@@ -1974,7 +2133,7 @@ mod tests {
         );
         assert_eq!(
             part(&write("{{status}}").action(notify("{{nothing}}"))),
-            "actions[1].title"
+            "actions[1].content.subject"
         );
     }
 

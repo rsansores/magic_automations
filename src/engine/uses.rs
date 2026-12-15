@@ -336,11 +336,7 @@ mod tests {
     }
 
     fn notify(text: &str) -> Action {
-        Action::Notify {
-            audience: "sales".into(),
-            title: text.into(),
-            body: "-".into(),
-        }
+        Action::notify("sales", text, "-")
     }
 
     fn everywhere(subject: &str, path: &str) -> Definition {

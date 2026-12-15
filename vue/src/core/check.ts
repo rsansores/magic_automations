@@ -5,7 +5,7 @@
 // the operations' inputs, the time zone — and its refusal (`Invalid`) is
 // shown the same way.
 
-import type { Action, Definition, Format, Interval, Invalid, InvalidCode } from './contract/types.js'
+import type { Action, Content, Definition, Format, Interval, Invalid, InvalidCode } from './contract/types.js'
 import { factAt, subjectOf, thresholdsOf, type Catalogue } from './catalogue.js'
 import { readConditionGroup, clauseProblem } from './condition.js'
 import type { Aggregation, CalculatedFact, Formula, Listing } from './contract/types.js'
@@ -66,29 +66,59 @@ export const LONGEST_TEXT = 10_000
  * told, the fields it extracts, a template's variables. */
 export const MOST_LISTED = 64
 
+/** Whether `url` is a link a button may go to: `https://`, `http://` or
+ * `mailto:`, any case, and more than that. */
+export function isLink(url: string): boolean {
+  const lower = url.trimStart().toLowerCase()
+  return ['https://', 'http://', 'mailto:'].some(
+    (scheme) => lower.startsWith(scheme) && lower.length > scheme.length,
+  )
+}
+
+/** The texts of a message's or a notice's content, by the part the crate
+ * names them by. */
+function contentTexts(content: Content): [string, string][] {
+  if ('template' in content) return content.template.variables.map((v) => ['content', v.value])
+  const subject: [string, string][] =
+    ('text' in content ? content.text.subject : content.blocks.subject) != null
+      ? [['content.subject', ('text' in content ? content.text.subject : content.blocks.subject)!]]
+      : []
+  if ('text' in content)
+    return [
+      ...subject,
+      ['content.text', content.text.text],
+      ...(content.text.html != null ? [['content.html', content.text.html] as [string, string]] : []),
+    ]
+  return [
+    ...subject,
+    ...content.blocks.body.flatMap((block, i): [string, string][] => {
+      const here = `content.body[${i}]`
+      switch (block.block) {
+        case 'heading':
+        case 'paragraph':
+          return [[`${here}.text`, block.text]]
+        case 'table':
+          return block.rows.flatMap((row, j): [string, string][] => [
+            [`${here}.rows[${j}].label`, row.label],
+            [`${here}.rows[${j}].value`, row.value],
+          ])
+        case 'button':
+          return [
+            [`${here}.label`, block.label],
+            [`${here}.url`, block.url],
+          ]
+      }
+    }),
+  ]
+}
+
 /** The texts of an action, by the field the crate names them by. */
 function texts(action: Action): [string, string][] {
   switch (action.do) {
     case 'notify':
-      return [
-        ['audience', action.audience],
-        ['title', action.title],
-        ['body', action.body],
-      ]
-    case 'send': {
-      const content = action.content
-      const of: [string, string][] =
-        'template' in content
-          ? content.template.variables.map((v) => ['content', v.value])
-          : [
-              ...(content.text.subject != null
-                ? [['content', content.text.subject] as [string, string]]
-                : []),
-              ['content', content.text.text],
-              ...(content.text.html != null ? [['content.html', content.text.html] as [string, string]] : []),
-            ]
-      return [['to', action.to], ...of]
-    }
+      return [['audience', action.audience], ...contentTexts(action.content)]
+    case 'send':
+      return [['to', action.to], ...contentTexts(action.content)]
     case 'execute': {
       const found: [string, string][] = []
       const walk = (value: unknown) => {
@@ -293,8 +323,32 @@ export function problemsOf(definition: Definition, catalogue: Catalogue, sharing
           else if (format !== undefined) formatted(fieldPart, name, format, context)
         }
       }
+      const blocks = (content: Content) => {
+        if (!('blocks' in content)) return
+        const body = content.blocks.body
+        if (body.length === 0) add(`${here}.content.body`, 'no_blocks')
+        listed(`${here}.content.body`, body)
+        body.forEach((block, j) => {
+          const at = `${here}.content.body[${j}]`
+          if (block.block === 'table') {
+            if (block.rows.length === 0) add(`${at}.rows`, 'no_blocks')
+            listed(`${at}.rows`, block.rows)
+          }
+          if (block.block === 'button' && !block.url.trimStart().startsWith('{{') && !isLink(block.url))
+            add(`${at}.url`, 'link')
+        })
+      }
       switch (action.do) {
+        case 'notify': {
+          const content = action.content
+          if ('template' in content) add(`${here}.content`, 'notice')
+          else if (('text' in content ? content.text.subject : content.blocks.subject) == null)
+            add(`${here}.content`, 'notice')
+          blocks(content)
+          break
+        }
         case 'send':
+          blocks(action.content)
           if ('template' in action.content) {
             const template = action.content.template
             text(`${here}.content.name`, template.name)

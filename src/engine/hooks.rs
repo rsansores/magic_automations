@@ -327,6 +327,9 @@ pub struct Notice {
     pub title: String,
     /// Its text.
     pub body: String,
+    /// Its text as HTML, when it was written as blocks or with an HTML
+    /// version: every value in it escaped.
+    pub html: Option<String>,
     /// The job that waits for their answer, when the notice asks for an
     /// approval: answered by [`Engine::approve`](super::Engine::approve)
     /// or [`Engine::reject`](super::Engine::reject).

@@ -260,11 +260,7 @@ async fn shop(pool: PgPool) -> Shop {
 }
 
 fn notify(title: &str) -> Action {
-    Action::Notify {
-        audience: "sales".into(),
-        title: title.into(),
-        body: "-".into(),
-    }
+    Action::notify("sales", title, "-")
 }
 
 fn on_customers(condition: &str) -> Definition {

@@ -3,6 +3,23 @@
 
 export * from './contract/types.js'
 export {
+  BLOCK_KINDS,
+  newBlock,
+  addBlock,
+  removeBlock,
+  moveBlock,
+  updateBlock,
+  addRow,
+  removeRow,
+  updateRow,
+  moveRow,
+  insertValue,
+  blocksOf,
+  asBlocks,
+  blocksText,
+} from './blocks.js'
+export type { BlockKind } from './blocks.js'
+export {
   subjectOf,
   ruleSubjects,
   eventsName,
@@ -148,7 +165,16 @@ export {
 } from './formula.js'
 export type { Arithmetic, ListOption, WindowUnit, WindowLength, TermPath } from './formula.js'
 export { valueAt, gapsLeft, draftedRule, gapMessage, LONGEST_DESCRIPTION } from './describe.js'
-export { problemsOf, crateCode, REFINED, MOST_ACTIONS, DEEPEST, LONGEST_TEXT, MOST_LISTED } from './check.js'
+export {
+  problemsOf,
+  crateCode,
+  isLink,
+  REFINED,
+  MOST_ACTIONS,
+  DEEPEST,
+  LONGEST_TEXT,
+  MOST_LISTED,
+} from './check.js'
 export type { Problem, ProblemCode, Sharing } from './check.js'
 export { withSharedFacts, sharedUses, renameShared, renameUses } from './shared.js'
 export { namesOf } from './names.js'

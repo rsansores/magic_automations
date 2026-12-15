@@ -24,8 +24,12 @@ export default {
       {
         "do": "notify",
         "audience": "",
-        "title": "Order {{id}} looks odd",
-        "body": ""
+        "content": {
+          "text": {
+            "subject": "Order {{id}} looks odd",
+            "text": ""
+          }
+        }
       }
     ],
     "time_zone": "America/Mexico_City"

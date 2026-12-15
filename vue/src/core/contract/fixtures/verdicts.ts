@@ -9,9 +9,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "Hi {{name}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "Hi {{name}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -30,9 +34,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "Hi {{{name}}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "Hi {{{name}}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -42,7 +50,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "a brace inside",
@@ -51,9 +59,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "Hi {{a}b}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "Hi {{a}b}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -63,7 +75,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "an unclosed one",
@@ -72,9 +84,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "Hi {{name",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "Hi {{name"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -93,9 +109,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{orders_30d | number}} {{ orders_30d|percent }} {{birthday | date}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{orders_30d | number}} {{ orders_30d|percent }} {{birthday | date}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -114,9 +134,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{orders_30d | currency}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{orders_30d | currency}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -126,7 +150,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "no format after the bar",
@@ -135,9 +159,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{name |}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{name |}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -147,7 +175,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "money of a text",
@@ -156,9 +184,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{name | money}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{name | money}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -168,7 +200,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "a date of a number",
@@ -177,9 +209,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{orders_30d | date}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{orders_30d | date}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -189,7 +225,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "a number of what the AI said",
@@ -198,9 +234,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{ai.why | number}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{ai.why | number}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "ask": {
@@ -221,7 +261,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "a format of no fact",
@@ -230,9 +270,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{nothing | money}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{nothing | money}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -242,7 +286,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "a formatted fact the AI is not told",
@@ -251,9 +295,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "ask": {
@@ -280,9 +328,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{ai.answer}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{ai.answer}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "ask": {
@@ -303,7 +355,7 @@ export default [
         "on": "manual"
       }
     },
-    "refused": "actions[0].body"
+    "refused": "actions[0].content.text"
   },
   {
     "case": "a field named answer, after an ask",
@@ -317,9 +369,13 @@ export default [
           "then": [
             {
               "audience": "sales",
-              "body": "{{ai.answer}} {{ai.why}}",
-              "do": "notify",
-              "title": "t"
+              "content": {
+                "text": {
+                  "subject": "t",
+                  "text": "{{ai.answer}} {{ai.why}}"
+                }
+              },
+              "do": "notify"
             }
           ]
         }
@@ -351,9 +407,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "ask": {
@@ -387,9 +447,13 @@ export default [
           "then": [
             {
               "audience": "sales",
-              "body": "{{ai.answer}}",
-              "do": "notify",
-              "title": "t"
+              "content": {
+                "text": {
+                  "subject": "t",
+                  "text": "{{ai.answer}}"
+                }
+              },
+              "do": "notify"
             }
           ]
         }
@@ -415,9 +479,13 @@ export default [
           "then": [
             {
               "audience": "sales",
-              "body": "again",
-              "do": "notify",
-              "title": "t"
+              "content": {
+                "text": {
+                  "subject": "t",
+                  "text": "again"
+                }
+              },
+              "do": "notify"
             }
           ]
         }
@@ -438,9 +506,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "condition": "orders_30d > \"many\"",
@@ -460,9 +532,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "condition": "orders_30d > 1.5",
@@ -482,9 +558,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{open_30d}} open, {{latest}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{open_30d}} open, {{latest}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "condition": "open_30d >= 2 && average > 10.5 && latest == \"open\"",
@@ -556,9 +636,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -614,9 +698,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -649,9 +737,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -684,9 +776,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -719,9 +815,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -754,9 +854,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -789,9 +893,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -834,9 +942,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -866,9 +978,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -898,9 +1014,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -931,9 +1051,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -963,9 +1087,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -996,9 +1124,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1029,9 +1161,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1062,9 +1198,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1095,9 +1235,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1129,9 +1273,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1162,9 +1310,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1195,9 +1347,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1241,9 +1397,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "{{gap}}",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "{{gap}}"
+            }
+          },
+          "do": "notify"
         }
       ],
       "condition": "gap > 500.0 && called == \"Ann\"",
@@ -1284,9 +1444,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1320,9 +1484,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1349,9 +1517,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1385,9 +1557,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [
@@ -1612,9 +1788,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "guards": {},
@@ -2122,9 +2302,13 @@ export default [
       "actions": [
         {
           "audience": "sales",
-          "body": "x",
-          "do": "notify",
-          "title": "t"
+          "content": {
+            "text": {
+              "subject": "t",
+              "text": "x"
+            }
+          },
+          "do": "notify"
         }
       ],
       "facts": [

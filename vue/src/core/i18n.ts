@@ -531,6 +531,9 @@ const en: MessageTable = {
   'problem.time_type': '{field} is no moment or date.',
   'problem.not_a_number': 'Arithmetic takes numbers, and this is not one.',
   'problem.number': 'It is no number.',
+  'problem.no_blocks': 'Add a block, or a row, at least.',
+  'problem.link': 'A button goes to a link that starts with https://, http:// or mailto:.',
+  'problem.notice': 'A notice is written, with a title: no template.',
 }
 
 export const builtinMessages: Messages = { en }
