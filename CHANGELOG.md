@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.1 — unreleased
+## 0.22.1 — 2026-12-15
 
 A rule says which of its owner's facts it names.
 
