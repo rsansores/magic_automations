@@ -142,6 +142,22 @@ async fn shop(pool: PgPool) -> Shop {
 }
 
 impl Shop {
+    /// Waits until the engine's stream sources `n` streams, or ten seconds
+    /// passed: the listener adds each source once its consumer is there,
+    /// from that moment, so an event published before would not be heard.
+    async fn sourcing(&self, n: usize) {
+        for _ in 0..500 {
+            if let Ok(mut stream) = self.jetstream.get_stream(&self.automations).await {
+                let sources = stream.info().await.unwrap().config.sources.clone();
+                if sources.is_some_and(|s| s.len() == n) {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
     /// The relay of the shop's events, publishing to its stream.
     async fn relay(&self) -> magic_events::Events {
         let settings = magic_events::Settings::new(
@@ -322,13 +338,7 @@ async fn an_owners_event_sets_its_rule_off_once(pool: PgPool) {
     });
     let running = shop.engine.start().await.unwrap();
     // The listener's stream and consumer are there before the event is.
-    for _ in 0..500 {
-        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.sourcing(1).await;
     shop.publish("acme", &[1, 2]).await;
 
     assert_eq!(
@@ -396,13 +406,7 @@ async fn an_event_the_engine_failed_on_comes_again_and_fires_once(pool: PgPool) 
         async move { listener.listen(&jetstream, &engine).await }
     });
     let running = shop.engine.start().await.unwrap();
-    for _ in 0..500 {
-        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.sourcing(1).await;
     shop.publish("acme", &[2]).await;
     assert_eq!(shop.notices(1).await, ["Bob paid"]);
     let failed: i64 = sqlx::query_scalar(
@@ -434,13 +438,7 @@ async fn an_event_with_no_owner_or_another_owners_runs_nothing(pool: PgPool) {
         async move { listener.listen(&jetstream, &engine).await }
     });
     let running = shop.engine.start().await.unwrap();
-    for _ in 0..500 {
-        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.sourcing(1).await;
     shop.emit("acme", &[1]).await;
     shop.publish("globex", &[2]).await;
     assert_eq!(
@@ -477,13 +475,7 @@ async fn a_listener_reads_the_owner_where_the_publisher_names_it(pool: PgPool) {
         async move { listener.listen(&jetstream, &engine).await }
     });
     let running = shop.engine.start().await.unwrap();
-    for _ in 0..500 {
-        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.sourcing(1).await;
     shop.emit("globex", &[2]).await;
     shop.emit("acme", &[1]).await;
     assert_eq!(shop.notices(1).await, ["Ann paid"]);
@@ -548,13 +540,7 @@ async fn events_of_two_streams_set_their_rules_off(pool: PgPool) {
         async move { listener.listen(&jetstream, &engine).await }
     });
     let running = shop.engine.start().await.unwrap();
-    for _ in 0..500 {
-        if shop.jetstream.get_stream(&shop.automations).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    shop.sourcing(2).await;
     shop.publish("acme", &[1]).await;
     shop.promote("acme", &[1, 2]).await;
     shop.promote("globex", &[1]).await;
