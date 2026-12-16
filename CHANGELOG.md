@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.0 — unreleased
+## 0.24.0 — 2026-12-16
 
 **Breaking: the schema's version 6.** A run that could not read a row is
 kept beside the runs that fired, and pruned with them. A build of 0.24
