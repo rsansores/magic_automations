@@ -116,9 +116,9 @@ impl OwnerField {
             .map_or_else(|| option.to_string(), |(_, label)| label.clone())
     }
 
-    /// The facts the field is: one, or for a multiple choice one per
-    /// option ([`fields`](self) says each); none for a type this version
-    /// does not know.
+    /// The facts the field is: one, or for a multiple choice one for the
+    /// field and one per option ([`fields`](self) says each); none for a
+    /// type this version does not know.
     pub fn facts(&self) -> Vec<OwnerFact> {
         let field = self.field.id().to_string();
         let read = |column: &str, ty: KeyedType| {

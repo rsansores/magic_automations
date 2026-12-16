@@ -28,7 +28,7 @@ fn noon() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap()
 }
 
-/// The id `n`: its first eight hex digits are `n`'s, so no two share them.
+/// The id `n`.
 fn id(n: u32) -> Uuid {
     Uuid::from_u128((u128::from(n) << 96) | 0x4000_8000_0000_0000)
 }
@@ -378,6 +378,25 @@ async fn every_field_is_a_fact_of_its_type(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_multiple_choice_that_holds_no_option_is_none(pool: PgPool) {
+    let engine = engine(pool.clone(), false).await;
+    sqlx::query("DELETE FROM customer_values WHERE owner_id = 2 AND field_id = $1")
+        .bind(id(8))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let blue = hex(104);
+    for (condition, expected) in [
+        ("colors".to_owned(), vec![1]),
+        ("!colors".to_owned(), vec![2]),
+        (format!("colors_{blue}"), vec![1]),
+        (format!("!colors_{blue}"), vec![2]),
+    ] {
+        assert_eq!(fired(&engine, &condition).await, expected, "{condition}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_field_is_listed_with_its_type_and_its_options_labels(pool: PgPool) {
     let engine = engine(pool, false).await;
     let listing = engine.listing("a").await.unwrap();
@@ -498,6 +517,20 @@ async fn a_number_its_type_cannot_hold_is_null_not_an_error(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(fired(&engine, "visits >= 0").await, vec![1]);
+    // A decimal anywhere in a double's range, subnormal included, is read.
+    for (value, condition) in [
+        ("5e305", "score > 1.0e300"),
+        ("1e-310", "score > 0.0 && score < 1.0e-300"),
+    ] {
+        sqlx::query(&format!(
+            "UPDATE customer_values SET value_num = {value} WHERE owner_id = 2 AND field_id = $1"
+        ))
+        .bind(id(3))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(fired(&engine, condition).await, vec![2], "{value}");
+    }
     sqlx::query(
         "UPDATE customer_values SET value_num = 1e400 WHERE owner_id = 2 AND field_id IN ($1, $2)",
     )
