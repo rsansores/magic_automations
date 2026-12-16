@@ -394,6 +394,9 @@ impl Engine {
         // rules is read: a held one's rules are skipped unread.
         let mut owners: HashMap<&str, bool> = HashMap::new();
         for (_, owner) in &due {
+            if stop.requested() {
+                break;
+            }
             if owners.contains_key(owner.as_str()) {
                 continue;
             }
@@ -410,7 +413,7 @@ impl Engine {
             if stop.requested() {
                 break;
             }
-            if !owners[owner.as_str()] {
+            if owners.get(owner.as_str()) != Some(&true) {
                 continue;
             }
             let rule = match self.rule(RuleId(*id)).await {

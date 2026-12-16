@@ -1472,6 +1472,25 @@ async fn an_owner_is_asked_once_a_pass_and_a_failure_holds_its_rules(pool: PgPoo
 }
 
 #[sqlx::test]
+async fn a_held_owners_rules_are_not_read(pool: PgPool) {
+    let shop = shop(pool).await;
+    let day = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+    shop.clock.set(day(1, 8));
+    active(&shop, "Overdue", overdue()).await;
+    // A rule that cannot be read fails the pass that reads it.
+    sqlx::query("UPDATE magic_automations.versions SET definition = '{}'")
+        .execute(&shop.pool)
+        .await
+        .unwrap();
+    shop.clock.set(day(1, 10));
+
+    shop.held.hold("acme", true);
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty(), "unread");
+    shop.held.hold("acme", false);
+    assert!(shop.engine.sweep_due().await.is_err(), "read once it runs");
+}
+
+#[sqlx::test]
 async fn a_request_runs_a_rule_once(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = shop
