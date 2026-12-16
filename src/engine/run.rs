@@ -379,8 +379,8 @@ impl Engine {
     /// decided at the next tick.
     pub(crate) async fn sweep_due_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
         let now = self.now();
-        let due: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM magic_automations.rules \
+        let due: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, owner FROM magic_automations.rules \
              WHERE active AND NOT halted AND next_tick <= $1 \
                AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
              ORDER BY next_tick",
@@ -390,31 +390,36 @@ impl Engine {
         .await?;
         let mut runs = Vec::new();
         let mut failed = None;
-        let mut owners: HashMap<String, bool> = HashMap::new();
-        for id in due {
+        // Each owner with a sweep due asked once a pass, before any of its
+        // rules is read: a held one's rules are skipped unread.
+        let mut owners: HashMap<&str, bool> = HashMap::new();
+        for (_, owner) in &due {
+            if owners.contains_key(owner.as_str()) {
+                continue;
+            }
+            let told = match self.runs(owner).await {
+                Ok(told) => told,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    false
+                }
+            };
+            owners.insert(owner, told);
+        }
+        for (id, owner) in &due {
             if stop.requested() {
                 break;
             }
-            let rule = match self.rule(RuleId(id)).await {
+            if !owners[owner.as_str()] {
+                continue;
+            }
+            let rule = match self.rule(RuleId(*id)).await {
                 Ok(rule) => rule,
                 Err(e) => {
                     failed.get_or_insert(e);
                     continue;
                 }
             };
-            let runs_now = match owners.get(&rule.owner) {
-                Some(&told) => told,
-                None => match self.runs(&rule.owner).await {
-                    Ok(told) => *owners.entry(rule.owner.clone()).or_insert(told),
-                    Err(e) => {
-                        failed.get_or_insert(e);
-                        continue;
-                    }
-                },
-            };
-            if !runs_now {
-                continue;
-            }
             let Trigger::Sweep { schedule, .. } = &rule.definition.trigger else {
                 continue;
             };

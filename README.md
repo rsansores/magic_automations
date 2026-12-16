@@ -1006,6 +1006,19 @@ An event is its owner's: `Event::new(owner, id, ty, body)`, and
 `Engine::handle` runs only that owner's rules for it — another owner's
 neither run nor log it.
 
+An application holds an owner's rules back with `Builder::owners`: its
+`Owners::run(owner)` says whether they run now (a tenant whose subscription
+to the automations lapsed, say). The engine asks before an event runs an
+owner's rules — only when one listens to it — and before a due sweep does,
+once per owner each pass, so it answers from memory. Held back, nothing of
+the owner's runs or is logged, and its rules, jobs and log stay as they are;
+a sweep rule stays due, and once the owner runs again it is swept once, at
+its latest tick, while an event handed meanwhile is not run later. A
+`Failure` fails the event, to be handed again, and leaves the sweeps due. A
+rule run or swept on request (`Engine::run`, `Engine::sweep`) and the jobs
+of firings already made are not asked about: refusing a request is the
+application's.
+
 With the `jetstream` feature, `engine::jetstream::Listener` hands the
 engine the events of a stream — CloudEvents in binary mode, as a
 [magic_events](https://github.com/rsansores/magic_events) relay publishes

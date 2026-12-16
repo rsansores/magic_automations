@@ -659,8 +659,14 @@ pub trait OwnerFacts: Send + Sync {
 #[async_trait]
 pub trait Owners: Send + Sync {
     /// Whether `owner`'s rules run now; a [`Failure`] when that cannot be
-    /// told now: the event fails, to be handed again, and the sweep is left
-    /// due for the next tick.
+    /// told now: the event fails, to be handed again, and the owner's sweeps
+    /// are left due for the next pass.
+    ///
+    /// Asked for an event only when a rule of the owner listens to it, and
+    /// once a pass for each owner with a sweep due — a pass every
+    /// [`Builder::poll`](super::Builder::poll) while the engine runs, and
+    /// a held-back owner's sweeps stay due — so it answers from memory,
+    /// not from a query of its own each time.
     async fn run(&self, owner: &str) -> Result<bool, Failure>;
 }
 

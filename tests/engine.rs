@@ -300,25 +300,50 @@ impl History for Past {
     }
 }
 
-/// The owners the application holds back: their rules do not run.
+/// The owners the application holds back, and those it cannot tell of:
+/// their rules do not run. Counts how often it is asked.
 #[derive(Clone, Default)]
-struct Held(Arc<Mutex<BTreeSet<String>>>);
+struct Held(Arc<Mutex<HeldOwners>>);
+
+#[derive(Default)]
+struct HeldOwners {
+    held: BTreeSet<String>,
+    failing: BTreeSet<String>,
+    asked: usize,
+}
 
 #[async_trait]
 impl Owners for Held {
     async fn run(&self, owner: &str) -> Result<bool, Failure> {
-        Ok(!self.0.lock().unwrap().contains(owner))
+        let mut owners = self.0.lock().unwrap();
+        owners.asked += 1;
+        if owners.failing.contains(owner) {
+            return Err(Failure::transient("the subscriptions are away"));
+        }
+        Ok(!owners.held.contains(owner))
     }
 }
 
 impl Held {
     fn hold(&self, owner: &str, held: bool) {
-        let mut owners = self.0.lock().unwrap();
-        if held {
-            owners.insert(owner.to_owned());
-        } else {
-            owners.remove(owner);
-        }
+        set(&mut self.0.lock().unwrap().held, owner, held);
+    }
+
+    fn fail(&self, owner: &str, failing: bool) {
+        set(&mut self.0.lock().unwrap().failing, owner, failing);
+    }
+
+    /// How often it was asked since the last time this was.
+    fn asked(&self) -> usize {
+        std::mem::take(&mut self.0.lock().unwrap().asked)
+    }
+}
+
+fn set(owners: &mut BTreeSet<String>, owner: &str, member: bool) {
+    if member {
+        owners.insert(owner.to_owned());
+    } else {
+        owners.remove(owner);
     }
 }
 
@@ -1385,6 +1410,65 @@ async fn an_owner_held_back_runs_no_rule_and_runs_again_with_no_backlog(pool: Pg
     assert_eq!(shop.engine.handle(&event("back")).await.unwrap().len(), 1);
     shop.work().await;
     assert_eq!(shop.notices.titles(), ["Ann is overdue", "Bob paid"]);
+}
+
+#[sqlx::test]
+async fn an_owner_is_asked_once_a_pass_and_a_failure_holds_its_rules(pool: PgPool) {
+    let shop = shop(pool).await;
+    let day = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+    shop.clock.set(day(1, 8));
+    let mut early = overdue();
+    early.trigger = Trigger::sweep("daily 08:30".parse().unwrap());
+    active(&shop, "Overdue", overdue()).await;
+    active(&shop, "Overdue early", early).await;
+    active(&shop, "Paid", paid()).await;
+    shop.owes("Ann", 1).await;
+    shop.held.asked();
+    let event = |id: &str, ty: &str| Event::new("acme", id, ty, json!({"id": 2}));
+
+    shop.held.hold("acme", true);
+    shop.clock.set(day(1, 10));
+    for _ in 0..3 {
+        assert!(shop.engine.sweep_due().await.unwrap().is_empty());
+    }
+    assert_eq!(shop.held.asked(), 3, "once a pass, not once a rule");
+    assert!(shop
+        .engine
+        .handle(&event("other", "customer.left.v1"))
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(shop.held.asked(), 0, "not asked when no rule listens");
+
+    shop.held.hold("acme", false);
+    shop.held.fail("acme", true);
+    assert!(matches!(
+        shop.engine.handle(&event("failed", "customer.paid.v1")).await,
+        Err(Error::Failure(f)) if f.is_transient()
+    ));
+    assert!(matches!(
+        shop.engine.sweep_due().await,
+        Err(Error::Failure(_))
+    ));
+    assert_eq!(
+        shop.held.asked(),
+        2,
+        "once for the event, once for the pass"
+    );
+    shop.work().await;
+    assert!(shop.notices.titles().is_empty(), "nothing ran");
+
+    shop.held.fail("acme", false);
+    assert_eq!(shop.engine.sweep_due().await.unwrap().len(), 2, "left due");
+    assert_eq!(
+        shop.engine
+            .handle(&event("failed", "customer.paid.v1"))
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the event handed again runs"
+    );
 }
 
 #[sqlx::test]
