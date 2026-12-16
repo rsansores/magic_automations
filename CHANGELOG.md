@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.24.1 — 2026-12-16
 
 An application holds an owner's rules back without touching them.
 
