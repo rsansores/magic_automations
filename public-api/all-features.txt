@@ -1349,6 +1349,7 @@ pub async fn magic_automations::engine::Engine::record_delivery(&self, &str, &ma
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::log(&self, magic_automations::engine::RunId) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::rule_log(&self, magic_automations::engine::RuleId, core::option::Option<magic_automations::engine::LogCursor>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::LogEntry>, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::rule_runs(&self, magic_automations::engine::RuleId, core::option::Option<magic_automations::engine::RunId>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RunId>, magic_automations::engine::Error>
 impl core::clone::Clone for magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::clone(&self) -> Self
 impl core::fmt::Debug for magic_automations::engine::Engine

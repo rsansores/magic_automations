@@ -1458,15 +1458,18 @@ async fn an_event_says_which_rows_it_could_not_read_apart_from_those_that_do_not
 }
 
 /// A run that could not read a row is recorded once beside the firings —
-/// a run that read every row it names is not — and pruned with them.
+/// a run that read every row it names and fired nothing is not — at its
+/// first row not read; `Engine::rule_runs` lists both kinds, the latest
+/// first, a page at a time; and `Engine::prune` deletes and counts them
+/// with the firings.
 #[sqlx::test]
 async fn a_run_that_could_not_read_a_row_is_kept_beside_the_firings(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = active(&shop, "Paid", paid()).await;
     shop.owes("Bob", 2).await;
     let unread = || async {
-        sqlx::query_as::<_, (i64, i32, i64)>(
-            "SELECT rule_id, version, run FROM magic_automations.unread ORDER BY run",
+        sqlx::query_as::<_, (i64, i32, i64, DateTime<Utc>)>(
+            "SELECT rule_id, version, run, at FROM magic_automations.unread ORDER BY run",
         )
         .fetch_all(&shop.pool)
         .await
@@ -1475,25 +1478,62 @@ async fn a_run_that_could_not_read_a_row_is_kept_beside_the_firings(pool: PgPool
     let event = |id: &str, ids: serde_json::Value| {
         Event::new("acme", id, "customer.paid.v1", json!({"id": ids}))
     };
-    let read = shop
-        .engine
-        .handle(&event("a", json!([1, 2])))
-        .await
-        .unwrap()[0];
-    assert_eq!(outcome(&shop.engine.log(read).await.unwrap()).0, 2);
+    let handle = |id: &'static str, ids: serde_json::Value| {
+        let engine = &shop.engine;
+        let event = event(id, ids);
+        async move { engine.handle(&event).await.unwrap()[0] }
+    };
+    let quiet = handle("a", json!([2])).await;
+    assert_eq!(outcome(&shop.engine.log(quiet).await.unwrap()).1, 0);
     assert_eq!(unread().await, []);
 
-    let blind = shop
+    let paid = handle("b", json!([1])).await;
+    assert_eq!(outcome(&shop.engine.log(paid).await.unwrap()).1, 1);
+
+    shop.clock.advance(Duration::from_secs(10));
+    let blind = handle("c", json!([98, 99])).await;
+    let log = shop.engine.log(blind).await.unwrap();
+    assert_eq!(not_readable(&log).1, 2);
+    let first = log
+        .iter()
+        .find(|e| e.entry == Entry::NotReadable)
+        .unwrap()
+        .at;
+    assert_eq!(
+        unread().await,
+        [(
+            rule.id.0,
+            rule.version,
+            blind.0,
+            DateTime::<Utc>::from(first)
+        )]
+    );
+
+    shop.clock.advance(Duration::from_secs(10));
+    let both = handle("d", json!([1, 97])).await;
+    let log = shop.engine.log(both).await.unwrap();
+    assert_eq!((outcome(&log).1, not_readable(&log).1), (1, 1));
+
+    let runs = |before: Option<engine::RunId>, limit| shop.engine.rule_runs(rule.id, before, limit);
+    assert_eq!(runs(None, 10).await.unwrap(), [both, blind, paid]);
+    assert_eq!(runs(None, 2).await.unwrap(), [both, blind]);
+    assert_eq!(runs(Some(blind), 2).await.unwrap(), [paid]);
+    assert_eq!(runs(Some(paid), 2).await.unwrap(), []);
+
+    let pruned = shop
         .engine
-        .handle(&event("b", json!([98, 99])))
+        .prune(first - Duration::from_secs(1))
         .await
-        .unwrap()[0];
-    assert_eq!(not_readable(&shop.engine.log(blind).await.unwrap()).1, 2);
-    assert_eq!(unread().await, [(rule.id.0, rule.version, blind.0)]);
+        .unwrap();
+    assert_eq!(pruned, 1, "the firing of `paid` alone");
+    assert_eq!(unread().await.len(), 2);
+    assert_eq!(runs(None, 10).await.unwrap(), [both, blind]);
 
     shop.clock.advance(Duration::from_secs(60));
-    shop.engine.prune(shop.clock.now()).await.unwrap();
+    let pruned = shop.engine.prune(shop.clock.now()).await.unwrap();
+    assert_eq!(pruned, 3, "the firing and the two unread runs");
     assert_eq!(unread().await, []);
+    assert_eq!(runs(None, 10).await.unwrap(), []);
 }
 
 /// An event's rows are read with their whole condition evaluated in memory,

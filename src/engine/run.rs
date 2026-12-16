@@ -616,28 +616,29 @@ impl Engine {
                 let mut holding = Vec::new();
                 let mut recorded = false;
                 for key in keys {
-                    let (subject, entry) = match read.iter().find(|r| same_key(r.key(), key)) {
-                        Some(row) if row.holds() => {
-                            holding.push(row.clone());
-                            continue;
-                        }
-                        Some(row) => {
-                            decided.evaluated.fetch_add(1, Ordering::Relaxed);
-                            let entry = Entry::Evaluated {
-                                holds: false,
-                                facts: facts_of(row),
-                                error: row.error().map(str::to_owned),
-                            };
-                            (key_text(row.key()), entry)
-                        }
-                        None => {
-                            decided.not_readable.fetch_add(1, Ordering::Relaxed);
-                            (key_text(key), Entry::NotReadable)
-                        }
-                    };
+                    let (subject, entry, unread) =
+                        match read.iter().find(|r| same_key(r.key(), key)) {
+                            Some(row) if row.holds() => {
+                                holding.push(row.clone());
+                                continue;
+                            }
+                            Some(row) => {
+                                decided.evaluated.fetch_add(1, Ordering::Relaxed);
+                                let entry = Entry::Evaluated {
+                                    holds: false,
+                                    facts: facts_of(row),
+                                    error: row.error().map(str::to_owned),
+                                };
+                                (key_text(row.key()), entry, false)
+                            }
+                            None => {
+                                decided.not_readable.fetch_add(1, Ordering::Relaxed);
+                                (key_text(key), Entry::NotReadable, true)
+                            }
+                        };
                     let place = place_of(run, rule, Some(&subject));
                     let at = self.now();
-                    if entry == Entry::NotReadable && !recorded {
+                    if unread && !recorded {
                         // The run's first row not read is recorded with its entry.
                         let mut tx = conn.begin().await?;
                         log::write(&mut tx, at, place, &entry).await?;
