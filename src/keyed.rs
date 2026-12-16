@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 /// filter, is computed in the database. It is nullable: a record may have
 /// no row of the key.
 ///
-/// The stored text is read as `ty` in SQL, and a text that is not one of
-/// the type is null, never an error of the statement: an integer is
+/// The stored text is read as `ty` in SQL — or, [`native`](Self::native),
+/// the column as it is, which already holds the type — and a text that is
+/// not one of the type is null, never an error of the statement: an integer is
 /// `[+-]digits`, a decimal a number in decimal or exponent notation
 /// (exponent of two digits at most, no `NaN` or infinity), a boolean one of
 /// `true`, `t`, `yes`, `y`, `on`, `1`, `false`, `f`, `no`, `n`, `off`, `0`
@@ -54,6 +55,13 @@ pub struct KeyedValue {
     /// What it means, in words, for a person who picks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Whether the value column holds the value as its type — a number in
+    /// a `numeric`, a day in a `date`, a moment in a `timestamptz` — and is
+    /// read as it is, with no text parsed: what a table of typed values
+    /// keeps ([`KeyedValue::native`]). Its column's type is checked against
+    /// `ty` when the fact is defined. Off, the column is read as text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native: bool,
 }
 
 /// What a [`KeyedValue`] is read as.
@@ -74,6 +82,48 @@ pub enum KeyedType {
     /// One of these options, as text: a condition compares it with them
     /// alone, as an enum field's values. With none, it is text.
     List(Vec<String>),
+    /// A moment: a CEL `timestamp`. Read from a `timestamptz` column, so
+    /// only [`native`](KeyedValue::native).
+    Timestamp,
+    /// One of these options, compared by its value and shown by its label:
+    /// a condition compares it with the values alone, as an enum field's,
+    /// and an editor offers the labels ([`ListedFact::labels`](crate::ListedFact::labels)).
+    /// With none, it is text.
+    Choice(Vec<KeyedChoice>),
+    /// Whether the record has a row of the key whose value column is set:
+    /// a boolean, never null. What a fact says of a value a condition does
+    /// not compare — a reference, a file — and, keyed by an option, of a
+    /// multiple choice: that it holds it.
+    Present,
+}
+
+/// An option of a [`KeyedType::Choice`]: what is stored, and what a person
+/// reads.
+///
+/// ```
+/// use magic_automations::KeyedChoice;
+///
+/// let gold = KeyedChoice::new("6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c", "Gold");
+/// assert_eq!(gold.label, "Gold");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct KeyedChoice {
+    /// The value the column holds, as text: what a condition compares.
+    pub value: String,
+    /// What a person calls it.
+    pub label: String,
+}
+
+impl KeyedChoice {
+    /// The option stored as `value`, called `label`.
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        KeyedChoice {
+            value: value.into(),
+            label: label.into(),
+        }
+    }
 }
 
 impl KeyedValue {
@@ -93,7 +143,23 @@ impl KeyedValue {
             value_column: value_column.into(),
             ty,
             description: None,
+            native: false,
         }
+    }
+
+    /// Read as the type its column already holds, with no text parsed.
+    ///
+    /// ```
+    /// use magic_automations::{KeyedType, KeyedValue};
+    ///
+    /// let visits = KeyedValue::new("values_by_customer", "field_id", "7", "value_num", KeyedType::Integer)
+    ///     .native();
+    /// assert!(visits.native);
+    /// ```
+    #[must_use]
+    pub fn native(mut self) -> Self {
+        self.native = true;
+        self
     }
 
     /// Described as `description`.
@@ -115,10 +181,13 @@ pub(crate) struct Keyed {
     /// An owner's, which a shared fact or a rule's own of its name takes
     /// the place of.
     pub(crate) owned: bool,
+    /// A choice's labels, in the order of its values; empty for any other.
+    pub(crate) labels: Vec<String>,
 }
 
 impl Keyed {
     pub(crate) fn new(name: &str, value: KeyedValue, key_type: FieldType, owned: bool) -> Self {
+        let mut labels = Vec::new();
         let ty = match &value.ty {
             KeyedType::Text => FieldType::Text,
             KeyedType::Integer => FieldType::Integer,
@@ -138,13 +207,31 @@ impl Keyed {
                     values,
                 }
             }
+            KeyedType::Timestamp => FieldType::Timestamp,
+            KeyedType::Choice(options) if options.is_empty() => FieldType::Text,
+            KeyedType::Choice(options) => {
+                let mut values: Vec<String> = Vec::with_capacity(options.len());
+                for option in options {
+                    if !values.contains(&option.value) {
+                        values.push(option.value.clone());
+                        labels.push(option.label.clone());
+                    }
+                }
+                FieldType::Enum {
+                    name: name.to_owned(),
+                    values,
+                }
+            }
+            KeyedType::Present => FieldType::Boolean,
         };
+        // Whether the row is there is known of every record.
+        let nullable = value.ty != KeyedType::Present;
         Keyed {
             field: Field {
                 name: name.to_owned(),
                 ty,
                 // A record may have no row of the key, or one not of the type.
-                nullable: true,
+                nullable,
                 description: value.description.clone(),
                 naive: false,
                 plain: false,
@@ -152,7 +239,44 @@ impl Keyed {
             value,
             key_type,
             owned,
+            labels,
         }
+    }
+}
+
+/// Whether a column of type `column` holds the values of a keyed value of
+/// type `ty` read [`native`](KeyedValue::native): `naive`, a `timestamp`
+/// without time zone, holds no moment.
+pub(crate) fn native_fits(ty: &KeyedType, column: &FieldType, naive: bool) -> bool {
+    match ty {
+        KeyedType::Text => matches!(
+            column,
+            FieldType::Text | FieldType::Uuid | FieldType::Enum { .. }
+        ),
+        KeyedType::Integer | KeyedType::Decimal => {
+            matches!(column, FieldType::Integer | FieldType::Decimal)
+        }
+        KeyedType::Boolean => *column == FieldType::Boolean,
+        KeyedType::Date => *column == FieldType::Date,
+        KeyedType::Timestamp => *column == FieldType::Timestamp && !naive,
+        KeyedType::List(_) | KeyedType::Choice(_) => matches!(
+            column,
+            FieldType::Text | FieldType::Uuid | FieldType::Enum { .. } | FieldType::Integer
+        ),
+        KeyedType::Present => true,
+    }
+}
+
+/// `column`, a column that holds the type ([`native_fits`]), read as `ty`
+/// with no text parsed: as a field of the type is.
+pub(crate) fn native(ty: &FieldType, column: &str) -> String {
+    match ty {
+        FieldType::Integer => format!("{column}::int8"),
+        FieldType::Decimal => format!("{column}::float8"),
+        FieldType::Boolean => column.to_owned(),
+        FieldType::Date => format!("({column}::timestamp AT TIME ZONE 'UTC')"),
+        FieldType::Timestamp => format!("{column}::timestamptz"),
+        _ => format!("{column}::text"),
     }
 }
 

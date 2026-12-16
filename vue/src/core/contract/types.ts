@@ -732,7 +732,7 @@ export type Invalid = { part: string, code: InvalidCode, reason: string, unliste
  * whatever the reason says: what a front end words in its language
  * (`Invalid::code`).
  */
-export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "two_variants" | "malformed" | "unknown_subject" | "unkeyed_subject" | "no_event" | "event_type" | "composite_key" | "pointer" | "schedule" | "time_zone" | "condition" | "unknown_fact" | "placeholder" | "untold_fact" | "unknown_format" | "format_type" | "empty" | "too_long" | "threshold" | "field_name" | "no_action" | "no_follow_up_action" | "no_approved_action" | "too_deep" | "too_many" | "variable_name" | "interval" | "most" | "quiet_hours" | "operation" | "too_many_facts" | "too_many_terms" | "fact_name" | "fact_name_taken" | "shared_name_taken" | "unknown_shared_fact" | "subject_changed" | "unknown_list" | "not_a_list" | "not_own_list" | "not_a_column" | "key_type" | "count_field" | "missing_field" | "unknown_field" | "field_type" | "window" | "missing_time" | "time_type" | "not_a_number" | "number" | "not_a_sweep" | "not_listed" | "no_blocks" | "link";
+export type InvalidCode = "unknown_key" | "missing_key" | "unknown_variant" | "two_variants" | "malformed" | "unknown_subject" | "unkeyed_subject" | "no_event" | "event_type" | "composite_key" | "pointer" | "schedule" | "time_zone" | "condition" | "unknown_fact" | "placeholder" | "untold_fact" | "unknown_format" | "format_type" | "empty" | "too_long" | "threshold" | "field_name" | "no_action" | "no_follow_up_action" | "no_approved_action" | "too_deep" | "too_many" | "variable_name" | "interval" | "most" | "quiet_hours" | "operation" | "too_many_facts" | "too_many_terms" | "fact_name" | "fact_name_taken" | "shared_name_taken" | "unknown_shared_fact" | "subject_changed" | "unknown_list" | "not_a_list" | "not_own_list" | "not_a_column" | "key_type" | "value_column_type" | "count_field" | "missing_field" | "unknown_field" | "field_type" | "window" | "missing_time" | "time_type" | "not_a_number" | "number" | "not_a_sweep" | "not_listed" | "no_blocks" | "link";
 
 /**
  * How a `{{path | format}}` of a text writes its fact: what the
@@ -1365,6 +1365,13 @@ field_type: FieldKind | null,
  * options; empty for any other.
  */
 values: Array<string>, 
+/**
+ * What a person calls each of [`values`](Self::values), in their
+ * order: a keyed choice's labels ([`KeyedType::Choice`](crate::KeyedType::Choice));
+ * empty for any other, whose values are their own names, and left
+ * out of the JSON.
+ */
+labels?: Array<string>, 
 /**
  * Whether it may be null: a field's column, a keyed value as
  * declared, or any other defined fact.

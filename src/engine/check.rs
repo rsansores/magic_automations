@@ -157,6 +157,9 @@ pub enum InvalidCode {
     NotAColumn,
     /// A keyed value's key is no value of its key column's type.
     KeyType,
+    /// A keyed value read as the type its column holds names a column of
+    /// another type, or a moment is read as text.
+    ValueColumnType,
     /// A count has a field: it counts rows.
     CountField,
     /// The aggregation needs a field, and has none.
@@ -189,7 +192,7 @@ pub enum InvalidCode {
 impl InvalidCode {
     /// Every code.
     #[cfg(any(test, feature = "utoipa"))]
-    pub(crate) const ALL: [InvalidCode; 58] = [
+    pub(crate) const ALL: [InvalidCode; 59] = [
         InvalidCode::UnknownKey,
         InvalidCode::MissingKey,
         InvalidCode::UnknownVariant,
@@ -235,6 +238,7 @@ impl InvalidCode {
         InvalidCode::NotOwnList,
         InvalidCode::NotAColumn,
         InvalidCode::KeyType,
+        InvalidCode::ValueColumnType,
         InvalidCode::CountField,
         InvalidCode::MissingField,
         InvalidCode::UnknownField,
@@ -1187,6 +1191,9 @@ fn defined(part: &str, error: &DefinitionError) -> Invalid {
         DefinitionError::NotOwnList(_) => InvalidCode::NotOwnList,
         DefinitionError::NotAColumn { .. } => InvalidCode::NotAColumn,
         DefinitionError::KeyType { .. } => InvalidCode::KeyType,
+        DefinitionError::NativeType { .. } | DefinitionError::MomentAsText(_) => {
+            InvalidCode::ValueColumnType
+        }
     };
     Invalid::new(code, part, error.to_string())
 }

@@ -39,7 +39,7 @@ const { subjects, t, names } = useFactCatalogue(() => props.listing, {
             <th scope="row">{{ names.fact(subject.name, fact.name) }}</th>
             <td>{{ t(`facts.kind.${fact.kind}`) }}</td>
             <td>{{ t(fact.value_type ? `type.${fact.value_type}` : 'type.none') }}</td>
-            <td>{{ fact.values.join(', ') }}</td>
+            <td>{{ fact.values.map((v, i) => fact.labels?.[i] ?? v).join(', ') }}</td>
             <td>{{ fact.description }}</td>
           </tr>
         </tbody>

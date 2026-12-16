@@ -151,6 +151,9 @@ export interface FactOption {
   fieldType: FieldKind | null
   /** An enum's values. */
   values: string[]
+  /** What a person calls each of `values`, in their order: a keyed
+   * choice's labels; empty when the values are their own names. */
+  labels: string[]
   nullable: boolean
   description: string | null
 }
@@ -180,6 +183,7 @@ function option(fact: ListedFact, owner: string, via: string[]): FactOption {
     valueType: fact.value_type,
     fieldType: fact.field_type,
     values: fact.values,
+    labels: fact.labels ?? [],
     nullable: fact.nullable,
     description: fact.description,
   }
@@ -363,4 +367,11 @@ export function inputFields(schema: JsonSchema | undefined): InputField[] {
     description: property.description ?? null,
     default: property.default,
   }))
+}
+
+/** What a person calls `value` of `fact`: its label, when the fact is a
+ * keyed choice; else none. */
+export function valueLabel(fact: Pick<FactOption, 'values' | 'labels'>, value: string): string | undefined {
+  const at = fact.values.indexOf(value)
+  return at >= 0 ? fact.labels[at] : undefined
 }

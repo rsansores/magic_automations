@@ -8,7 +8,9 @@ use crate::model::{FieldType, Relation, Subject};
 use crate::sql::{self, ident, table, Bind, Binds, FactSql, Render, Statement};
 use crate::value::{clamped, from_micros, micros};
 use crate::window::Time;
-use crate::{window, Aggregation, Error, Facts, Formula, Function, PathError, Value, ValueType};
+use crate::{
+    window, Aggregation, Error, Facts, Formula, Function, KeyedType, PathError, Value, ValueType,
+};
 use sqlx::postgres::PgRow;
 use sqlx::{PgExecutor, Row as _};
 use std::collections::{BTreeMap, HashMap};
@@ -858,12 +860,21 @@ impl<'q, 'f> Writer<'q, 'f> {
         } else {
             format!(" ORDER BY {}", order.join(", "))
         };
+        if keyed.value.ty == KeyedType::Present {
+            return FactSql::value(format!(
+                "EXISTS (SELECT FROM {from} WHERE {join} AND {key} AND {text} IS NOT NULL)"
+            ));
+        }
         let ty = keyed.field.ty();
         let read = ident(&format!("v{n}"));
+        let t = format!("{read}.\"t\"");
+        let (value, row) = if keyed.value.native {
+            (t, keyed::native(ty, &text))
+        } else {
+            (keyed::cast(ty, &t), keyed::stored(ty, &text))
+        };
         FactSql::value(format!(
-            "(SELECT {} FROM (SELECT {} AS \"t\" FROM {from} WHERE {join} AND {key}{order} LIMIT 1) {read})",
-            keyed::cast(ty, &format!("{read}.\"t\"")),
-            keyed::stored(ty, &text),
+            "(SELECT {value} FROM (SELECT {row} AS \"t\" FROM {from} WHERE {join} AND {key}{order} LIMIT 1) {read})"
         ))
     }
 
@@ -1726,6 +1737,51 @@ mod tests {
         let null = row(Value::Null);
         assert!(!null.holds());
         assert!(null.error().is_some());
+    }
+
+    #[test]
+    fn a_native_keyed_value_is_read_as_its_column_and_a_present_one_as_a_row_there() {
+        use crate::{KeyedType, KeyedValue};
+        let mut facts = Facts::new(crate::catalog::tests::with_values());
+        let value = |ty| {
+            KeyedValue::new(
+                "customer_values_by_customer",
+                "field_id",
+                "6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c",
+                "value",
+                ty,
+            )
+        };
+        facts
+            .define_keyed("customers", "code", value(KeyedType::Text).native())
+            .unwrap();
+        facts
+            .define_keyed("customers", "noted", value(KeyedType::Present))
+            .unwrap();
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .filter("code == 'A' && noted")
+            .unwrap();
+        let sql = query
+            .statement(&Scope::All, &at())
+            .unwrap()
+            .sql()
+            .to_owned();
+        assert!(
+            sql.contains(
+                "(SELECT \"v0\".\"t\" FROM (SELECT \"v0h0\".\"value\"::text AS \"t\" FROM \"public\".\"customer_values\" \"v0h0\""
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "EXISTS (SELECT FROM \"public\".\"customer_values\" \"v1h0\" WHERE \"v1h0\".\"customer_id\" = \"r\".\"id\" \
+                 AND \"v1h0\".\"field_id\" = $2::text::uuid AND \"v1h0\".\"value\" IS NOT NULL)"
+            ),
+            "{sql}"
+        );
+        assert!(!sql.contains("btrim"), "{sql}");
     }
 
     #[test]

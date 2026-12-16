@@ -1815,7 +1815,7 @@ fn aggregations_fixture(file: &str, json: &str) {
 /// The facts of a catalogue whose customers and orders have values by
 /// field, with a keyed value of each type an owner declares.
 fn owned() -> Facts {
-    use crate::{KeyedType, KeyedValue};
+    use crate::{KeyedChoice, KeyedType, KeyedValue};
     let mut facts = Facts::new(crate::catalog::tests::with_values());
     let customer = |key: &str, ty| {
         KeyedValue::new("customer_values_by_customer", "field_id", key, "value", ty)
@@ -1835,6 +1835,19 @@ fn owned() -> Facts {
         ("joined", customer(&uuid(4), KeyedType::Date)),
         ("trusted", customer(&uuid(5), KeyedType::Boolean)),
         ("code", customer(&uuid(6), KeyedType::Text)),
+        (
+            "segment",
+            customer(
+                &uuid(7),
+                KeyedType::Choice(vec![
+                    KeyedChoice::new(uuid(11), "Retail"),
+                    KeyedChoice::new(uuid(12), "Wholesale"),
+                ]),
+            )
+            .native()
+            .description("The customer's segment"),
+        ),
+        ("noted", customer(&uuid(8), KeyedType::Present)),
     ] {
         facts.define_keyed("customers", name, value).unwrap();
     }
