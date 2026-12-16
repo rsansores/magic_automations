@@ -914,9 +914,9 @@ dependencies = [
 
 [[package]]
 name = "magic_channels"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a664de70d363888f1c568a4c61f9414b11ebb56215b65045fedf0eff87da1ac"
+checksum = "51a5eef9e56eb7951ba124e4ddd105e8d73ecd1e299da0ec5b25cd355ff85d79"
 dependencies = [
  "async-trait",
  "thiserror",

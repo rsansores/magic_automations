@@ -1194,7 +1194,7 @@ async fn statuses(
 ```
 
 The provider's id of a message is known only from its statuses: a
-`magic_channels` 0.3 send answers nothing but whether it was taken.
+`magic_channels` 0.4 send answers nothing but whether it was taken.
 
 ### Formats
 
