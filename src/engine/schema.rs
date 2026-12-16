@@ -126,6 +126,7 @@ mod tests {
         assert!(migration(3).unwrap().contains("VALUES (1, 3)"));
         assert!(migration(4).unwrap().contains("VALUES (1, 4)"));
         assert!(migration(5).unwrap().contains("VALUES (1, 5)"));
+        assert!(migration(6).unwrap().contains("VALUES (1, 6)"));
         assert_eq!(migration(0), None);
         assert_eq!(migration(-1), None);
         assert_eq!(migration(SCHEMA_VERSION + 1), None);

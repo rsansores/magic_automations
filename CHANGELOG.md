@@ -1,14 +1,15 @@
 # Changelog
 
-## 0.23.1 — unreleased
+## 0.24.0 — unreleased
 
-A run that could not read a row is kept beside the runs that fired, and
-pruned with them.
+**Breaking: the schema's version 6.** A run that could not read a row is
+kept beside the runs that fired, and pruned with them. A build of 0.24
+refuses a database at version 5, and a build of 0.23 one at version 6.
 
-- **Schema version 6** (`engine::SCHEMA_VERSION`, `engine::migration(6)`): the table **`magic_automations.unread`** — `rule_id`, `version`, `run`, `at` — holds each run that logged an `Entry::NotReadable`, once however many rows it could not read, written as the first is logged; and **`fired_run`**, an index of `magic_automations.fired` on `(rule_id, run DESC)`. An application that lists a rule's runs that fired or could not read a row finds both by the rule, the latest run first, through an index, instead of reading the run log. The step fills the table from the log's `finished` entries that count a row not read (0.22 and later).
+- **Schema version 6** (`engine::SCHEMA_VERSION`, `engine::migration(6)`): the table **`magic_automations.unread`** — `rule_id`, `version`, `run`, `at` — holds each run that logged an `Entry::NotReadable`, once however many rows it could not read, written with the first entry, at its moment; and **`fired_run`**, an index of `magic_automations.fired` on `(rule_id, run DESC)`. An application that lists a rule's runs that fired or could not read a row finds both by the rule, the latest run first, through an index, instead of reading the run log. The step fills the table from the log's `not_readable` entries (0.22 and later), each run at its first, finished or not.
 - **`Engine::prune`** deletes the rows of `magic_automations.unread` before `before` too, and counts them: a run that could not read a row is kept as long as one that fired.
 
-Upgrading: an application that runs the engine's steps in migrations of its own adds one running `engine::migration(6)`; `engine::install` runs it by itself. Nothing changes in the API, in what the catalogue reads or the linter finds, nor in the Vue package.
+Upgrading: an application that runs the engine's steps in migrations of its own adds one running `engine::migration(6)`; `engine::install` runs it by itself. The step builds `fired_run`, which locks `magic_automations.fired` against writes while it lasts, and reads the whole run log for its `not_readable` entries — under TimescaleDB, every compressed chunk is decompressed to be read — all in one transaction: run it when the engine is not firing. Nothing changes in the API, in what the catalogue reads or the linter finds, nor in the Vue package.
 
 ## 0.23.0 — 2026-12-16
 

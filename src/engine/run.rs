@@ -14,7 +14,7 @@ use super::{
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
 use chrono::{DateTime, Utc};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -614,6 +614,7 @@ impl Engine {
                 let (read, days) = self.read(rule, definition, condition, &scope, now).await?;
                 let mut conn = self.pool().acquire().await?;
                 let mut holding = Vec::new();
+                let mut recorded = false;
                 for key in keys {
                     let (subject, entry) = match read.iter().find(|r| same_key(r.key(), key)) {
                         Some(row) if row.holds() => {
@@ -634,11 +635,17 @@ impl Engine {
                             (key_text(key), Entry::NotReadable)
                         }
                     };
-                    let unread = entry == Entry::NotReadable;
                     let place = place_of(run, rule, Some(&subject));
-                    log::write(&mut conn, self.now(), place, &entry).await?;
-                    if unread {
-                        record_unread(&mut conn, rule, run, self.now()).await?;
+                    let at = self.now();
+                    if entry == Entry::NotReadable && !recorded {
+                        // The run's first row not read is recorded with its entry.
+                        let mut tx = conn.begin().await?;
+                        log::write(&mut tx, at, place, &entry).await?;
+                        record_unread(&mut tx, rule, run, at).await?;
+                        tx.commit().await?;
+                        recorded = true;
+                    } else {
+                        log::write(&mut conn, at, place, &entry).await?;
                     }
                 }
                 (holding, window.clone(), days)

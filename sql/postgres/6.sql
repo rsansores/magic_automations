@@ -17,9 +17,11 @@ CREATE INDEX unread_pruned ON magic_automations.unread (at);
 -- The firings of a rule, the latest run first.
 CREATE INDEX fired_run ON magic_automations.fired (rule_id, run DESC);
 
+-- A run's moment is that of its first row not read, as a run records it,
+-- whether or not the run finished.
 INSERT INTO magic_automations.unread (rule_id, version, run, at)
-SELECT rule_id, version, run, at
+SELECT rule_id, min(version), run, min(at)
   FROM magic_automations.log
- WHERE entry->>'kind' = 'finished'
-   AND COALESCE((entry->>'not_readable')::bigint, 0) > 0
+ WHERE entry->>'kind' = 'not_readable'
+ GROUP BY rule_id, run
 ON CONFLICT (rule_id, run) DO NOTHING;
