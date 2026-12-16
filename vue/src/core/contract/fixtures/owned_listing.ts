@@ -112,6 +112,15 @@ export default {
           "description": null
         },
         {
+          "name": "noted",
+          "kind": "keyed",
+          "value_type": "bool",
+          "field_type": "boolean",
+          "values": [],
+          "nullable": false,
+          "description": null
+        },
+        {
           "name": "score",
           "kind": "keyed",
           "value_type": "double",
@@ -119,6 +128,22 @@ export default {
           "values": [],
           "nullable": true,
           "description": null
+        },
+        {
+          "name": "segment",
+          "kind": "keyed",
+          "value_type": "string",
+          "field_type": "enum",
+          "values": [
+            "00000000-0000-4000-8000-000000000011",
+            "00000000-0000-4000-8000-000000000012"
+          ],
+          "labels": [
+            "Retail",
+            "Wholesale"
+          ],
+          "nullable": true,
+          "description": "The customer's segment"
         },
         {
           "name": "tier",

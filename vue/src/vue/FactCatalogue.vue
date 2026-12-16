@@ -2,6 +2,7 @@
 // The facts a rule can use: each subject, its facts — fields, calculated
 // facts, computed ones — with their types and descriptions, and the
 // relations a path walks from it.
+import { valueLabel } from '../core/catalogue.js'
 import type { Listing } from '../core/contract/types.js'
 import type { Messages } from '../core/i18n.js'
 import type { Names } from '../core/names.js'
@@ -39,7 +40,7 @@ const { subjects, t, names } = useFactCatalogue(() => props.listing, {
             <th scope="row">{{ names.fact(subject.name, fact.name) }}</th>
             <td>{{ t(`facts.kind.${fact.kind}`) }}</td>
             <td>{{ t(fact.value_type ? `type.${fact.value_type}` : 'type.none') }}</td>
-            <td>{{ fact.values.join(', ') }}</td>
+            <td>{{ fact.values.map((v) => valueLabel(fact, v) ?? v).join(', ') }}</td>
             <td>{{ fact.description }}</td>
           </tr>
         </tbody>

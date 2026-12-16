@@ -804,6 +804,90 @@ read in the transaction that saves (`Engine::owner_facts`). An application
 whose records keep such values for all its owners alike declares them once,
 `Facts::define_keyed`.
 
+A table whose value column already holds the type — a number in a
+`numeric`, a day in a `date` — is read as it is, with no text parsed:
+`KeyedValue::native()`, its column's type checked against the fact's when
+it is defined. Besides text, integer, decimal, boolean, date and a list, a
+keyed value is read as a moment (`KeyedType::Timestamp`, from a
+`timestamptz` and only natively), a choice (`KeyedType::Choice`: options
+compared by value and listed with their labels, `ListedFact::labels`), or
+whether the record has a row of the key at all (`KeyedType::Present`: a
+boolean, never null).
+
+### Fields of `magic_fields`
+
+With the `magic_fields` feature, an application that keeps its owners'
+fields with [`magic_fields`](https://docs.rs/magic_fields) — a table of
+values `magic_fields_create_values` created, a column per type — has each
+of them as a fact of the owner's with nothing of its own but saying which
+fields each owner has: `fields::OwnerFields`, a field (`magic_fields::Field`)
+of a subject and the list of the subject's rows of values, its words
+(`OwnerField::description`, `OwnerField::label` of an option); and
+`fields::FieldFacts` is the `OwnerFacts` the engine is handed. A fact is
+named by the field's key and read from the column of its type, each
+record's value found by its owner and field through the table's primary
+key — the typed columns' own indexes serve a search for a value, which a
+condition, read record by record, is not. A key that is not a fact's name
+(`plate-number`, `in`) makes no fact unless `OwnerField::name` gives one.
+A number the fact's type cannot hold (a fraction as an integer) is null:
+
+| Field | Fact | Read from | A condition says |
+|---|---|---|---|
+| text, email, phone | text | `value_text` | `plate == 'ABC-123'` |
+| integer | integer | `value_num` | `visits >= 4` |
+| decimal | decimal | `value_num` | `score > 1.5` |
+| yes or no | boolean | `value_bool` | `vip` |
+| date | date, as midnight UTC | `value_date` | `joined < timestamp('2025-01-01T00:00:00Z')` |
+| moment | timestamp | `value_ts` | `seen > now - duration('24h')` |
+| choice | one of its options, by id; listed by label | `value_option_id` | `tier == '<the option's id>'` |
+| multiple choice | whether it holds any option, `<key>`; per option, whether it holds it, `<key>_<the option's id in hex>` | `value_option_id` | `colors`, `colors_019b2a6f1b0c7c1e9b3a0d2e4f6a8b9c` |
+| reference | whether it is set | `value_<kind>_id` | `manager` |
+
+A field of a type the version does not know is no fact. A backtest reads a
+field's past value where the application keeps one: `History::table_at`
+of the table of values' subject, a `SELECT` with its columns as they were.
+
+```rust,no_run
+# #[cfg(feature = "magic_fields")]
+# mod example {
+use async_trait::async_trait;
+use magic_automations::engine::{Engine, Failure};
+use magic_automations::fields::{FieldFacts, OwnerField, OwnerFields};
+use magic_automations::{Catalog, Facts};
+use magic_fields::{Field, Rules};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+/// Each tenant's fields of its customers: texts, for the example's sake.
+struct Fields;
+
+#[async_trait]
+impl OwnerFields for Fields {
+    async fn fields(&self, conn: &mut PgConnection, owner: &str) -> Result<Vec<OwnerField>, Failure> {
+        let rows: Vec<(Uuid, String, String)> =
+            sqlx::query_as("SELECT id, key, name FROM fields WHERE tenant = $1 ORDER BY id")
+                .bind(owner)
+                .fetch_all(conn)
+                .await
+                .map_err(|e| Failure::transient(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, key, name)| {
+                let field = Field::new(id, key, Rules::text(100));
+                OwnerField::new("customers", "customer_values_by_owner", field).description(name)
+            })
+            .collect())
+    }
+}
+
+async fn engine(pool: sqlx::PgPool, catalog: Catalog) -> Engine {
+    Engine::builder(pool, Facts::new(catalog))
+        .owner_facts(FieldFacts::new(Fields))
+        .build()
+}
+# }
+```
+
 ## Reading facts
 
 A `Query` reads facts of the rows of a subject — every row the role sees,

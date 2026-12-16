@@ -2,9 +2,10 @@
 // name them as the database and the application do — `customers`,
 // `district.name`, `order.placed.v1`, `hold_order` — and a host that has
 // words for them in its own language says so here; whatever it does not
-// say is called by the catalogue's label, else its name.
+// say is called by the catalogue's label, else its name — a keyed
+// choice's value by its option's label.
 
-import type { Catalogue } from './catalogue.js'
+import { factAt, valueLabel, type Catalogue } from './catalogue.js'
 import type { Literal } from './condition.js'
 
 export interface Names {
@@ -37,7 +38,10 @@ export function namesOf(catalogue: Catalogue | undefined, over: Partial<Names> =
     record: subject,
     fact: (_, path) => path,
     list: (_, path) => path,
-    value: (_, __, value) => String(value),
+    value: (subject, path, value) => {
+      const fact = catalogue && typeof value === 'string' ? factAt(catalogue.facts, subject, path) : undefined
+      return (fact && valueLabel(fact, value as string)) ?? String(value)
+    },
     event: (type) => catalogue?.events?.find((e) => e.type === type)?.label ?? type,
     operation: (name) => label(catalogue?.operations, name),
     document: (name) => label(catalogue?.documents, name),

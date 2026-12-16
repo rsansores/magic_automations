@@ -1,10 +1,11 @@
 use crate::catalog::is_name;
 use crate::expr::{self, Cause, Checked, ExpressionError, Scope};
-use crate::keyed::{key_fits, Keyed};
+use crate::keyed::{key_fits, native_fits, Keyed};
 use crate::listing::FactKind;
 use crate::model::{Cardinality, Field, FieldType, Relation, Subject};
 use crate::{
-    Aggregation, Catalog, Formula, Function, KeyedValue, PathError, Value, ValueType, WindowError,
+    Aggregation, Catalog, Formula, Function, KeyedType, KeyedValue, PathError, Value, ValueType,
+    WindowError,
 };
 use std::collections::HashMap;
 use std::fmt;
@@ -91,6 +92,28 @@ pub struct Facts {
     catalog: Arc<Catalog>,
     defined: HashMap<(String, String), Arc<Defined>>,
 }
+
+/// What a keyed value of type `ty` is read as, in words.
+fn kind_of(ty: &KeyedType) -> &'static str {
+    match ty {
+        KeyedType::Text => "text",
+        KeyedType::Integer => "integer",
+        KeyedType::Decimal => "decimal",
+        KeyedType::Boolean => "boolean",
+        KeyedType::Date => "date",
+        KeyedType::Timestamp => "moment",
+        KeyedType::List(_) | KeyedType::Choice(_) => "option",
+        KeyedType::Present => "present",
+    }
+}
+
+/// A fact defined on a subject, as [`Facts::defined_on`] lists it.
+pub(crate) type DefinedOn<'a> = (
+    String,
+    FactKind,
+    ValueType,
+    Option<(&'a Field, &'a [String])>,
+);
 
 /// Why a fact could not be defined.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -244,6 +267,22 @@ pub enum DefinitionError {
         /// The key column.
         column: String,
     },
+    /// A keyed value read [`native`](KeyedValue::native) names a value
+    /// column that does not hold its type.
+    #[error("`{column}` of `{list}` holds no {ty} value")]
+    NativeType {
+        /// The list.
+        list: String,
+        /// The value column.
+        column: String,
+        /// The type it is read as.
+        ty: String,
+    },
+    /// A keyed moment ([`KeyedType::Timestamp`](crate::KeyedType::Timestamp))
+    /// is read from a column of its type alone: it is not read
+    /// [`native`](KeyedValue::native).
+    #[error("a moment is read from a column of its type: `{0}` is read as text")]
+    MomentAsText(String),
 }
 
 impl Facts {
@@ -270,11 +309,8 @@ impl Facts {
     }
 
     /// The facts defined on `subject`, by name: each one's name, kind and
-    /// type, and the field a keyed value reads as.
-    pub(crate) fn defined_on(
-        &self,
-        subject: &str,
-    ) -> Vec<(String, FactKind, ValueType, Option<&Field>)> {
+    /// type, and the field a keyed value reads as, with its choice's labels.
+    pub(crate) fn defined_on(&self, subject: &str) -> Vec<DefinedOn<'_>> {
         let mut defined: Vec<_> = self
             .defined
             .iter()
@@ -286,7 +322,7 @@ impl Facts {
                     name.clone(),
                     FactKind::Keyed,
                     ValueType::of(&k.field.ty).expect("a keyed value is typed"),
-                    Some(&k.field),
+                    Some((&k.field, &k.labels[..])),
                 ),
             })
             .collect();
@@ -455,7 +491,23 @@ impl Facts {
                 )
             })
         };
-        column("value_column", &value.value_column)?;
+        let value_column = column("value_column", &value.value_column)?;
+        if value.ty == KeyedType::Timestamp && !value.native {
+            return Err(at(
+                "native",
+                DefinitionError::MomentAsText(value.value_column.clone()),
+            ));
+        }
+        if value.native && !native_fits(&value.ty, value_column.ty(), value_column.naive) {
+            return Err(at(
+                "value_column",
+                DefinitionError::NativeType {
+                    list: list.clone(),
+                    column: value.value_column.clone(),
+                    ty: kind_of(&value.ty).to_owned(),
+                },
+            ));
+        }
         let key_type = column("key_column", &value.key_column)?.ty().clone();
         if !key_fits(&value.key, &key_type) {
             return Err(at(
@@ -1246,6 +1298,88 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err, DefinitionError::TimeType("express".into()));
+    }
+
+    #[test]
+    fn a_native_keyed_value_names_a_column_of_its_type() {
+        use crate::catalog::tests::with_values;
+        use crate::{KeyedChoice, KeyedType};
+        let facts = Facts::new(with_values());
+        let define = |value| facts.clone().define_keyed("customers", "x", value);
+        // `value` is text: a text, or an option, read as it is.
+        assert!(define(keyed(KeyedType::Text).native()).is_ok());
+        let choice = KeyedType::Choice(vec![KeyedChoice::new("a", "A")]);
+        assert!(define(keyed(choice).native()).is_ok());
+        assert_eq!(
+            define(keyed(KeyedType::Integer).native()),
+            Err(DefinitionError::NativeType {
+                list: "customer_values_by_customer".into(),
+                column: "value".into(),
+                ty: "integer".into(),
+            })
+        );
+        assert_eq!(
+            define(keyed(KeyedType::Timestamp).native())
+                .unwrap_err()
+                .to_string(),
+            "`value` of `customer_values_by_customer` holds no moment value"
+        );
+        // A moment is never parsed from text.
+        assert_eq!(
+            define(keyed(KeyedType::Timestamp)),
+            Err(DefinitionError::MomentAsText("value".into()))
+        );
+        let placed = facts
+            .clone()
+            .define_keyed_at("customers", "x", keyed(KeyedType::Timestamp), true)
+            .unwrap_err();
+        assert_eq!(placed.0, ".value.native");
+        // A customer's own id is an integer, which a number is read from.
+        let mut id = keyed(KeyedType::Decimal).native();
+        id.value_column = "customer_id".into();
+        assert!(define(id).is_ok());
+    }
+
+    #[test]
+    fn a_choice_is_an_enum_of_its_values_and_whether_a_row_is_there_a_boolean() {
+        use crate::catalog::tests::with_values;
+        use crate::{FieldType, KeyedChoice, KeyedType};
+        let mut facts = Facts::new(with_values());
+        let tier = KeyedType::Choice(vec![
+            KeyedChoice::new("g", "Gold"),
+            KeyedChoice::new("s", "Silver"),
+            KeyedChoice::new("g", "Gold again"),
+        ]);
+        facts
+            .define_keyed("customers", "tier", keyed(tier))
+            .unwrap();
+        facts
+            .define_keyed("customers", "noted", keyed(KeyedType::Present))
+            .unwrap();
+        assert!(facts.check("customers", "tier == 'g' && noted").is_ok());
+        let err = facts.check("customers", "tier == 'Gold'").unwrap_err();
+        assert!(matches!(err.cause(), Cause::NotAValue { .. }), "{err}");
+        let listed = |name: &str| {
+            facts
+                .defined_on("customers")
+                .into_iter()
+                .find(|d| d.0 == name)
+                .and_then(|d| d.3)
+                .map(|(field, labels)| (field.ty().clone(), field.nullable(), labels.to_vec()))
+                .unwrap()
+        };
+        assert_eq!(
+            listed("tier"),
+            (
+                FieldType::Enum {
+                    name: "tier".into(),
+                    values: vec!["g".into(), "s".into()]
+                },
+                true,
+                vec!["Gold".into(), "Silver".into()]
+            )
+        );
+        assert_eq!(listed("noted"), (FieldType::Boolean, false, vec![]));
     }
 
     #[test]

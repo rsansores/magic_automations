@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.0 — unreleased
+
+Every field of a `magic_fields` table of values a fact of its owner's, read
+from the column of its type.
+
+- **The `magic_fields` feature** (off by default): **`fields::OwnerFields`** — the fields each owner has, as the application keeps them: **`fields::OwnerField`**, a `magic_fields::Field` of a subject, the list of the subject's rows in a table of values `magic_fields_create_values` created, and its words (`.name`, `.description`, `.label` of an option) — and **`fields::FieldFacts`**, the `OwnerFacts` that makes each a fact (`OwnerField::facts`): text, email and phone a text, integer and decimal numbers, yes or no a boolean, a date and a moment, a choice one of its options by id and listed by label, a multiple choice whether it holds any option and, per option named by its id in hex, whether it holds it, a reference whether it is set. Its public dependencies are `magic_fields` 0.1 and `uuid` 1.
+- **`KeyedValue::native`** (`bool`, `.native()`; in JSON `"native": true`, left out when false): the value column holds the type and is read as it is, with no text parsed — a condition over a number or a date compares the column's value, found through the table's key, and a number its type cannot hold is null, as a text that is none is. The column's type is checked when the fact is defined: **`DefinitionError::NativeType`**, refused as **`InvalidCode::ValueColumnType`** (`value_column_type`).
+- **`KeyedType::Timestamp`** (a moment, read natively alone: **`DefinitionError::MomentAsText`**, `value_column_type` too), **`KeyedType::Choice(Vec<KeyedChoice>)`** (options compared by **`KeyedChoice::value`** and listed by **`KeyedChoice::label`**) and **`KeyedType::Present`** (whether the record has a row of the key whose value is set: a boolean, never null).
+- **`ListedFact::labels`** (`Vec<String>`; left out of the JSON when empty): a keyed choice's labels, in the order of its values.
+- **`magic_automations_vue`**: `ListedFact.labels?: string[]`, `FactOption.labels` (`string[]`), **`valueLabel(fact, value)`**; `namesOf`'s `value` calls a keyed choice's value by its label unless the host says otherwise, and `FactCatalogue` lists the labels.
+
+Upgrading: nothing changes for a caller without the feature: a `KeyedValue` read as text reads as before, and its JSON is the same. A `match` over `KeyedType`, `DefinitionError` or `InvalidCode` (all `#[non_exhaustive]`) already has a wildcard. What the package reads gained `labels?` on a listed fact and `value_column_type` among the refusals' codes; a `ListedFact` built by hand needs nothing new. The catalogue and the linter are unchanged.
+
 ## 0.22.1 — 2026-12-15
 
 A rule says which of its owner's facts it names.

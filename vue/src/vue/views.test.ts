@@ -583,9 +583,10 @@ describe('the views', () => {
     expect(words).toContain('initials Computed text')
     expect(words).toContain('notes Field cannot be compared')
     expect(words).toContain('orders_by_customer → orders (a list)')
-    expect(text(await render(FactCatalogue, { listing: ownedListing }))).toContain(
-      'tier Custom text gold, silver The customer',
-    )
+    const owned = text(await render(FactCatalogue, { listing: ownedListing }))
+    expect(owned).toContain('tier Custom text gold, silver The customer')
+    expect(owned).toContain('segment Custom text Retail, Wholesale The customer')
+    expect(owned).toContain('noted Custom yes or no')
     const found = text(await render(FactCatalogue, { listing, query: 'placed' }))
     expect(found).toContain('placed_at')
     expect(found).not.toContain('district_id')

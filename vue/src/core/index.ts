@@ -31,6 +31,7 @@ export {
   thresholdsOf,
   withinThresholds,
   factAt,
+  valueLabel,
   eventsOf,
   operationsOf,
   templatesOf,

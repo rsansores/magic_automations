@@ -95,6 +95,10 @@
 //!   `Automation…`, every text, number and list bounded as the engine
 //!   checks it; and `openapi::OperationInputs`, which says the input of
 //!   each operation an execute action runs.
+//! - `magic_fields`: `fields`, which makes every field of a
+//!   [`magic_fields`](https://docs.rs/magic_fields) table of values a fact
+//!   of its owner's, read from the column of its type
+//!   (`fields::FieldFacts`).
 //!
 //! # Public dependencies
 //!
@@ -112,6 +116,9 @@
 //! - [`utoipa`](https://docs.rs/utoipa) 5, with `utoipa`: the schemas
 //!   ([`utoipa::ToSchema`](https://docs.rs/utoipa/5/utoipa/trait.ToSchema.html))
 //!   and the document an operation's inputs are laid over.
+//! - [`magic_fields`](https://docs.rs/magic_fields) 0.1 and
+//!   [`uuid`](https://docs.rs/uuid) 1, with `magic_fields`: the fields an
+//!   application hands over, and the ids of their options.
 //!
 //! A moment is a [`std::time::SystemTime`]. CEL is [cel](https://docs.rs/cel),
 //! inside the crate: no type of it is in the API.
@@ -123,6 +130,8 @@ pub mod engine;
 mod error;
 mod expr;
 mod facts;
+#[cfg(feature = "magic_fields")]
+pub mod fields;
 mod formula;
 mod introspect;
 mod keyed;
@@ -145,7 +154,7 @@ pub use error::{Error, RlsBypass};
 pub use expr::{Cause, ExpressionError, Position};
 pub use facts::{DefinitionError, Facts};
 pub use formula::{Aggregation, Formula, Function};
-pub use keyed::{KeyedType, KeyedValue};
+pub use keyed::{KeyedChoice, KeyedType, KeyedValue};
 pub use lint::{Conventions, Finding, Report};
 pub use listing::{
     FactKind, FieldKind, ListedFact, ListedRelation, ListedSubject, Listing, Thresholds,

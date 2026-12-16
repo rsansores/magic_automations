@@ -109,6 +109,13 @@ pub struct ListedFact {
     /// An enum field's values, in the type's order, and a keyed list's
     /// options; empty for any other.
     pub values: Vec<String>,
+    /// What a person calls each of [`values`](Self::values), in their
+    /// order: a keyed choice's labels ([`KeyedType::Choice`](crate::KeyedType::Choice));
+    /// empty for any other, whose values are their own names, and left
+    /// out of the JSON.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub labels: Vec<String>,
     /// Whether it may be null: a field's column, a keyed value as
     /// declared, or any other defined fact.
     pub nullable: bool,
@@ -214,13 +221,17 @@ impl Facts {
                     let fields = subject.fields().iter().map(|f| listed(f, FactKind::Field));
                     let defined = self.defined_on(subject.name()).into_iter().map(
                         |(name, kind, ty, field)| match field {
-                            Some(field) => listed(field, kind),
+                            Some((field, labels)) => ListedFact {
+                                labels: labels.to_vec(),
+                                ..listed(field, kind)
+                            },
                             None => ListedFact {
                                 name,
                                 kind,
                                 value_type: Some(ty),
                                 field_type: None,
                                 values: Vec::new(),
+                                labels: Vec::new(),
                                 nullable: true,
                                 description: None,
                             },
@@ -263,6 +274,7 @@ fn listed(field: &Field, kind: FactKind) -> ListedFact {
             FieldType::Enum { values, .. } => values.clone(),
             _ => Vec::new(),
         },
+        labels: Vec::new(),
         nullable: field.nullable(),
         description: field.description().map(str::to_owned),
     }
