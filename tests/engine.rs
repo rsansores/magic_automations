@@ -12,8 +12,8 @@ use magic_automations::engine::{
     Documents, DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType,
     Execution, Failure, Format, Formatter, Formatting, Guard, Guards, History, Interval,
     InvalidCode, JobState, MissingKind, Named, Neutral, Notice, NoticeContent, Notifier, Outcome,
-    Question, QuietHours, Reply, Row, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts,
-    Trigger, Variable, Vocabulary,
+    Owners, Question, QuietHours, Reply, Row, RuleStatus, RunOutcome, Saving, SharedFact,
+    SharedFacts, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{
     Aggregation, Catalog, Facts, RlsBypass, Subject, Thresholds, Value, Window,
@@ -21,7 +21,7 @@ use magic_automations::{
 use magic_channels::{Chat, DeliveryStatus, DeliveryUpdate, Mailer, Message, SendError, WhatsApp};
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -300,6 +300,28 @@ impl History for Past {
     }
 }
 
+/// The owners the application holds back: their rules do not run.
+#[derive(Clone, Default)]
+struct Held(Arc<Mutex<BTreeSet<String>>>);
+
+#[async_trait]
+impl Owners for Held {
+    async fn run(&self, owner: &str) -> Result<bool, Failure> {
+        Ok(!self.0.lock().unwrap().contains(owner))
+    }
+}
+
+impl Held {
+    fn hold(&self, owner: &str, held: bool) {
+        let mut owners = self.0.lock().unwrap();
+        if held {
+            owners.insert(owner.to_owned());
+        } else {
+            owners.remove(owner);
+        }
+    }
+}
+
 /// The facts each owner shares, as the application keeps them.
 #[derive(Clone, Default)]
 struct Shared(Arc<Mutex<BTreeMap<String, Vec<SharedFact>>>>);
@@ -341,6 +363,7 @@ struct Shop {
     oracle: Oracle,
     writes: Writes,
     shared: Shared,
+    held: Held,
 }
 
 /// A role of the whole server with `attributes`, made once.
@@ -393,6 +416,7 @@ async fn shop(pool: PgPool) -> Shop {
         oracle: Oracle::default(),
         writes: Writes::default(),
         shared: Shared::default(),
+        held: Held::default(),
     };
     shop.engine = shop.another(pool, clock).await;
     shop
@@ -412,6 +436,7 @@ impl Shop {
             .documents(Statements)
             .history(Past)
             .shared_facts(self.shared.clone())
+            .owners(self.held.clone())
             .retries(3, Duration::from_secs(30), Duration::from_secs(60))
             .build()
     }
@@ -1311,6 +1336,55 @@ async fn an_event_runs_only_its_owners_rules(pool: PgPool) {
             .collect();
         assert_eq!(causes, [format!("e-{owner}")]);
     }
+}
+
+#[sqlx::test]
+async fn an_owner_held_back_runs_no_rule_and_runs_again_with_no_backlog(pool: PgPool) {
+    let shop = shop(pool).await;
+    let day = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+    shop.clock.set(day(1, 8));
+    let swept = active(&shop, "Overdue", overdue()).await;
+    let heard = active(&shop, "Paid", paid()).await;
+    shop.owes("Ann", 1).await;
+    shop.held.hold("acme", true);
+    let event = |id: &str| Event::new("acme", id, "customer.paid.v1", json!({"id": 2}));
+
+    for d in [1, 2] {
+        shop.clock.set(day(d, 9));
+        assert!(shop.engine.sweep_due().await.unwrap().is_empty(), "day {d}");
+    }
+    assert!(shop.engine.handle(&event("held")).await.unwrap().is_empty());
+    shop.work().await;
+    for rule in [swept.id, heard.id] {
+        assert!(
+            shop.engine
+                .rule_log(rule, None, 100)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing of a rule held back is logged"
+        );
+    }
+    let rule = shop.engine.rule(swept.id).await.unwrap();
+    assert!(rule.active, "its rules are left as they are");
+
+    shop.held.hold("acme", false);
+    shop.clock.set(day(3, 10));
+    let runs = shop.engine.sweep_due().await.unwrap();
+    assert_eq!(runs.len(), 1, "one sweep, not one per tick held back");
+    assert_eq!(
+        shop.engine.log(runs[0]).await.unwrap()[0].entry,
+        Entry::Triggered {
+            by: Cause::Sweep {
+                tick: day(3, 9).into()
+            }
+        },
+        "at its latest tick"
+    );
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty());
+    assert_eq!(shop.engine.handle(&event("back")).await.unwrap().len(), 1);
+    shop.work().await;
+    assert_eq!(shop.notices.titles(), ["Ann is overdue", "Bob paid"]);
 }
 
 #[sqlx::test]

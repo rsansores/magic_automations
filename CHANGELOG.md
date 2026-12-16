@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+An application holds an owner's rules back without touching them.
+
+- **`engine::Owners`** — `async fn run(&self, owner: &str) -> Result<bool, Failure>` — and **`Builder::owners`**: which owners' rules run now, as the application decides (a tenant whose subscription to the automations lapsed, say). The engine asks before an event (`Engine::handle`) runs an owner's rules — only when it has a rule listening — and before a sweep that came due (`Engine::sweep_due`, and the engine's own ticks) runs one, once per owner per pass. An owner held back runs nothing and logs nothing of it: its rules, versions, jobs and log stay as they are, and a sweep rule stays due, its tick untaken, so once the owner runs again it is swept once, at its latest tick — no tick of the time it was held back is swept on its own; an event handed meanwhile is not run later. A `Failure` fails the event, to be handed again, and leaves the sweep due. A rule run or swept on request (`Engine::run`, `Engine::sweep`) and the jobs of firings already made are not asked about. Without one, every owner's rules run, as before.
+
+Upgrading: nothing changes for a caller that gives no `Owners`. No schema change; the Vue package is unchanged.
+
 ## 0.24.0 — 2026-12-16
 
 **Breaking: the schema's version 6.** A run that could not read a row is

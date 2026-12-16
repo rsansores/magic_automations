@@ -15,7 +15,7 @@ use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
 use chrono::{DateTime, Utc};
 use sqlx::{Connection, PgConnection};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -250,7 +250,8 @@ impl Engine {
     /// to `event` for the rows it names, each rule a run of its own: a rule
     /// fires once for an event however often it is handed, its id the
     /// window of its idempotency key. Another owner's rules never run for
-    /// it, nor log it.
+    /// it, nor log it, and neither do the owner's while [`Owners`](super::Owners) holds it
+    /// back.
     ///
     /// # Errors
     ///
@@ -258,9 +259,13 @@ impl Engine {
     /// database away, the AI failing — once every rule ran: hand the event
     /// again later, and what fired does not fire again.
     pub async fn handle(&self, event: &Event) -> Result<Vec<RunId>, Error> {
+        let listening = self.listening(&event.owner, &event.ty).await?;
+        if listening.is_empty() || !self.runs(&event.owner).await? {
+            return Ok(Vec::new());
+        }
         let mut runs = Vec::new();
         let mut failed = None;
-        for rule in self.listening(&event.owner, &event.ty).await? {
+        for rule in listening {
             let cause = Cause::Event {
                 id: event.id.clone(),
                 ty: event.ty.clone(),
@@ -360,7 +365,8 @@ impl Engine {
 
     /// Sweeps every active sweep rule whose tick is due, each tick once in
     /// however many processes: ticks missed while nothing ran are swept
-    /// once, at the latest of them.
+    /// once, at the latest of them. A rule whose owner [`Owners`](super::Owners) holds
+    /// back is not swept and stays due.
     ///
     /// # Errors
     ///
@@ -384,6 +390,7 @@ impl Engine {
         .await?;
         let mut runs = Vec::new();
         let mut failed = None;
+        let mut owners: HashMap<String, bool> = HashMap::new();
         for id in due {
             if stop.requested() {
                 break;
@@ -395,6 +402,19 @@ impl Engine {
                     continue;
                 }
             };
+            let runs_now = match owners.get(&rule.owner) {
+                Some(&told) => told,
+                None => match self.runs(&rule.owner).await {
+                    Ok(told) => *owners.entry(rule.owner.clone()).or_insert(told),
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                        continue;
+                    }
+                },
+            };
+            if !runs_now {
+                continue;
+            }
             let Trigger::Sweep { schedule, .. } = &rule.definition.trigger else {
                 continue;
             };
