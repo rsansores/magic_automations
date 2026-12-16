@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.0 — unreleased
+## 0.25.0 — 2026-12-16
 
 **Breaking: `magic_channels` 0.4.** The engine's traits — `Channels`, and
 the `Mailer`, `WhatsApp` and `Chat` they hand back — and `Failure`'s
