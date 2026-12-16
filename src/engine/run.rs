@@ -14,7 +14,7 @@ use super::{
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
 use chrono::{DateTime, Utc};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -614,28 +614,40 @@ impl Engine {
                 let (read, days) = self.read(rule, definition, condition, &scope, now).await?;
                 let mut conn = self.pool().acquire().await?;
                 let mut holding = Vec::new();
+                let mut recorded = false;
                 for key in keys {
-                    let (subject, entry) = match read.iter().find(|r| same_key(r.key(), key)) {
-                        Some(row) if row.holds() => {
-                            holding.push(row.clone());
-                            continue;
-                        }
-                        Some(row) => {
-                            decided.evaluated.fetch_add(1, Ordering::Relaxed);
-                            let entry = Entry::Evaluated {
-                                holds: false,
-                                facts: facts_of(row),
-                                error: row.error().map(str::to_owned),
-                            };
-                            (key_text(row.key()), entry)
-                        }
-                        None => {
-                            decided.not_readable.fetch_add(1, Ordering::Relaxed);
-                            (key_text(key), Entry::NotReadable)
-                        }
-                    };
+                    let (subject, entry, unread) =
+                        match read.iter().find(|r| same_key(r.key(), key)) {
+                            Some(row) if row.holds() => {
+                                holding.push(row.clone());
+                                continue;
+                            }
+                            Some(row) => {
+                                decided.evaluated.fetch_add(1, Ordering::Relaxed);
+                                let entry = Entry::Evaluated {
+                                    holds: false,
+                                    facts: facts_of(row),
+                                    error: row.error().map(str::to_owned),
+                                };
+                                (key_text(row.key()), entry, false)
+                            }
+                            None => {
+                                decided.not_readable.fetch_add(1, Ordering::Relaxed);
+                                (key_text(key), Entry::NotReadable, true)
+                            }
+                        };
                     let place = place_of(run, rule, Some(&subject));
-                    log::write(&mut conn, self.now(), place, &entry).await?;
+                    let at = self.now();
+                    if unread && !recorded {
+                        // The run's first row not read is recorded with its entry.
+                        let mut tx = conn.begin().await?;
+                        log::write(&mut tx, at, place, &entry).await?;
+                        record_unread(&mut tx, rule, run, at).await?;
+                        tx.commit().await?;
+                        recorded = true;
+                    } else {
+                        log::write(&mut conn, at, place, &entry).await?;
+                    }
                 }
                 (holding, window.clone(), days)
             }
@@ -1167,6 +1179,27 @@ async fn transitions(
         .into_iter()
         .filter(|r| !before.contains(&key_text(r.key())))
         .collect())
+}
+
+/// Records that `run` of `rule` could not read a row, once however many it
+/// could not: kept beside the firings and pruned with them.
+async fn record_unread(
+    conn: &mut PgConnection,
+    rule: &Rule,
+    run: RunId,
+    at: SystemTime,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO magic_automations.unread (rule_id, version, run, at) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (rule_id, run) DO NOTHING",
+    )
+    .bind(rule.id.0)
+    .bind(rule.version)
+    .bind(run.0)
+    .bind(clamped(at))
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Where an entry of `run` about `subject` goes.

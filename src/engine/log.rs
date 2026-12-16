@@ -1,5 +1,7 @@
 //! The run log: what each run read, decided and did, entry by entry,
-//! appended to `magic_automations.log` and never updated.
+//! appended to `magic_automations.log` and never updated; and a rule's
+//! runs that fired or could not read a row, listed from `fired` and
+//! `unread` without reading the log.
 
 use super::{Cost, Delivery, Engine, Error, JobId, RuleId, RunId};
 use crate::value::rfc3339 as moment;
@@ -612,6 +614,60 @@ impl Engine {
             }
         };
         entries(rows)
+    }
+
+    /// The runs of `rule` that fired or could not read a row they were set
+    /// off for, the latest first, `limit` at most: before `before` — the
+    /// last run of the page before — when it is given. A run that read its
+    /// rows and fired nothing is not one of them. Each run's log is
+    /// [`Engine::log`]; both kinds are kept until [`Engine::prune`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn rule_runs(
+        &self,
+        rule: RuleId,
+        before: Option<RunId>,
+        limit: u32,
+    ) -> Result<Vec<RunId>, Error> {
+        // Each branch reads its table's index by the rule, the latest run
+        // first, and stops at `limit`; two statements, so that each plan
+        // uses the indexes whatever the parameters.
+        let runs: Vec<i64> = match before {
+            Some(before) => {
+                sqlx::query_scalar(
+                    "SELECT run FROM ( \
+                         (SELECT DISTINCT run FROM magic_automations.fired \
+                           WHERE rule_id = $1 AND run < $2 ORDER BY run DESC LIMIT $3) \
+                         UNION \
+                         (SELECT run FROM magic_automations.unread \
+                           WHERE rule_id = $1 AND run < $2 ORDER BY run DESC LIMIT $3) \
+                     ) runs ORDER BY run DESC LIMIT $3",
+                )
+                .bind(rule.0)
+                .bind(before.0)
+                .bind(i64::from(limit))
+                .fetch_all(self.pool())
+                .await?
+            }
+            None => {
+                sqlx::query_scalar(
+                    "SELECT run FROM ( \
+                         (SELECT DISTINCT run FROM magic_automations.fired \
+                           WHERE rule_id = $1 ORDER BY run DESC LIMIT $2) \
+                         UNION \
+                         (SELECT run FROM magic_automations.unread \
+                           WHERE rule_id = $1 ORDER BY run DESC LIMIT $2) \
+                     ) runs ORDER BY run DESC LIMIT $2",
+                )
+                .bind(rule.0)
+                .bind(i64::from(limit))
+                .fetch_all(self.pool())
+                .await?
+            }
+        };
+        Ok(runs.into_iter().map(RunId).collect())
     }
 }
 
