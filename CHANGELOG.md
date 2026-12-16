@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.23.0 — unreleased
+## 0.23.0 — 2026-12-16
 
 Every field of a `magic_fields` table of values a fact of its owner's, read
 from the column of its type.
