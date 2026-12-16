@@ -12,7 +12,9 @@ what the provider said.
 
 Upgrading: an application depends on `magic_channels` 0.4 — two versions
 of its traits do not meet — and builds a refusal as `Refusal::other(said)`
-or `SendError::refused(kind, said)` where it wrote `Refused(said)`.
+or `SendError::refused(kind, said)` where it wrote `Refused(said)`, and
+reads `refusal.said` (or `SendError::refusal()`) where it matched
+`Refused(said)`.
 Nothing changes in what the catalogue reads or the linter finds, nor in the
 Vue package.
 
