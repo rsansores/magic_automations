@@ -824,8 +824,12 @@ fields each owner has: `fields::OwnerFields`, a field (`magic_fields::Field`)
 of a subject and the list of the subject's rows of values, its words
 (`OwnerField::description`, `OwnerField::label` of an option); and
 `fields::FieldFacts` is the `OwnerFacts` the engine is handed. A fact is
-named by the field's key and read from the column of its type, its value
-found through the table's primary key:
+named by the field's key and read from the column of its type, each
+record's value found by its owner and field through the table's primary
+key — the typed columns' own indexes serve a search for a value, which a
+condition, read record by record, is not. A key that is not a fact's name
+(`plate-number`, `in`) makes no fact unless `OwnerField::name` gives one.
+A number the fact's type cannot hold (a fraction as an integer) is null:
 
 | Field | Fact | Read from | A condition says |
 |---|---|---|---|
@@ -836,7 +840,7 @@ found through the table's primary key:
 | date | date, as midnight UTC | `value_date` | `joined < timestamp('2025-01-01T00:00:00Z')` |
 | moment | timestamp | `value_ts` | `seen > now - duration('24h')` |
 | choice | one of its options, by id; listed by label | `value_option_id` | `tier == '<the option's id>'` |
-| multiple choice | per option, whether the record holds it: `<key>_<the option id's first 8 hex digits>` (all 32 when two share them) | `value_option_id` | `colors_6f1b0c2e \|\| colors_0a1b2c3d` |
+| multiple choice | whether it holds any option, `<key>`; per option, whether it holds it, `<key>_<the option's id in hex>` | `value_option_id` | `colors`, `colors_019b2a6f1b0c7c1e9b3a0d2e4f6a8b9c` |
 | reference | whether it is set | `value_<kind>_id` | `manager` |
 
 A field of a type the version does not know is no fact. A backtest reads a

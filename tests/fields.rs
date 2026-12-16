@@ -327,15 +327,15 @@ async fn fired(engine: &Engine, condition: &str) -> Vec<i64> {
     fired
 }
 
-fn short(n: u32) -> String {
-    id(n).simple().to_string()[..8].to_owned()
+fn hex(n: u32) -> String {
+    id(n).simple().to_string()
 }
 
 #[sqlx::test(migrations = false)]
 async fn every_field_is_a_fact_of_its_type(pool: PgPool) {
     let engine = engine(pool, false).await;
     let gold = id(101);
-    let (red, blue) = (short(103), short(104));
+    let (red, blue) = (hex(103), hex(104));
     let cases = [
         ("plate == 'ABC-123'".to_owned(), vec![1]),
         ("visits >= 4".to_owned(), vec![1]),
@@ -354,6 +354,8 @@ async fn every_field_is_a_fact_of_its_type(pool: PgPool) {
         (format!("colors_{red}"), vec![1]),
         (format!("colors_{blue}"), vec![1, 2]),
         (format!("colors_{red} || colors_{blue}"), vec![1, 2]),
+        ("colors".to_owned(), vec![1, 2]),
+        ("!colors".to_owned(), vec![]),
         ("manager".to_owned(), vec![1]),
         ("!manager".to_owned(), vec![2]),
     ];
@@ -396,7 +398,7 @@ async fn a_field_is_listed_with_its_type_and_its_options_labels(pool: PgPool) {
     assert_eq!(tier.values, [id(101).to_string(), id(102).to_string()]);
     assert_eq!(tier.labels, ["Gold", "Silver"]);
     assert_eq!(tier.description.as_deref(), Some("Tier"));
-    let blue = fact(&format!("colors_{}", short(104)));
+    let blue = fact(&format!("colors_{}", hex(104)));
     assert_eq!(blue.field_type, Some(FieldKind::Boolean));
     assert!(!blue.nullable);
     assert_eq!(blue.description.as_deref(), Some("Colours: Blue"));
@@ -408,12 +410,14 @@ async fn a_field_is_listed_with_its_type_and_its_options_labels(pool: PgPool) {
     assert_eq!(fact("manager").field_type, Some(FieldKind::Boolean));
 }
 
-/// The plan's nodes that read `relation`, by their type.
+/// The plan's nodes that read `relation`: the index each reads it through,
+/// or its type where it reads none.
 fn reads(plan: &serde_json::Value, relation: &str, found: &mut Vec<String>) {
     match plan {
         serde_json::Value::Object(node) => {
             if node.get("Relation Name") == Some(&json!(relation)) {
-                found.push(node["Node Type"].as_str().unwrap().to_owned());
+                let by = node.get("Index Name").unwrap_or(&node["Node Type"]);
+                found.push(by.as_str().unwrap().to_owned());
             }
             node.values().for_each(|v| reads(v, relation, found));
         }
@@ -423,7 +427,7 @@ fn reads(plan: &serde_json::Value, relation: &str, found: &mut Vec<String>) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_condition_reads_the_typed_column_through_its_index(pool: PgPool) {
+async fn a_condition_reads_the_typed_column_found_by_the_primary_key(pool: PgPool) {
     seed(&pool).await;
     let mut facts = Facts::new(catalog(&pool).await);
     let fields = {
@@ -437,8 +441,14 @@ async fn a_condition_reads_the_typed_column_through_its_index(pool: PgPool) {
     }
     let at = At::new(noon().into());
     for (condition, read) in [
-        ("visits >= 4", "\"v0h0\".\"value_num\"::int8 AS \"t\""),
-        ("score > 1.5", "\"v0h0\".\"value_num\"::float8 AS \"t\""),
+        (
+            "visits >= 4",
+            "THEN \"v0h0\".\"value_num\"::int8 END AS \"t\"",
+        ),
+        (
+            "score > 1.5",
+            "THEN \"v0h0\".\"value_num\"::float8 END AS \"t\"",
+        ),
         (
             "joined < timestamp('2025-01-01T00:00:00Z')",
             "(\"v0h0\".\"value_date\"::timestamp AT TIME ZONE 'UTC') AS \"t\"",
@@ -464,14 +474,39 @@ async fn a_condition_reads_the_typed_column_through_its_index(pool: PgPool) {
         let mut found = Vec::new();
         reads(&plan, "customer_values", &mut found);
         assert!(!found.is_empty(), "{plan}");
+        // Each record's value is found by its owner and field: the typed
+        // column's own index would serve a sweep for the value, which a
+        // condition read per record is not.
         assert!(
-            found.iter().all(|n| n.contains("Index")),
+            found.iter().all(|n| n == "customer_values_pkey"),
             "{condition}: {found:?}"
         );
         let rows = query.fetch(&mut *tx, &Scope::All, &at).await.unwrap();
         let held: Vec<&[Value]> = rows.iter().filter(|r| r.holds()).map(|r| r.key()).collect();
         assert_eq!(held, [[Value::Int(1)].as_slice()], "{condition}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_number_its_type_cannot_hold_is_null_not_an_error(pool: PgPool) {
+    let engine = engine(pool.clone(), false).await;
+    // Past what `magic_fields` writes: a fraction as an integer, and an
+    // integer past int8 and a decimal past a double.
+    sqlx::query("UPDATE customer_values SET value_num = 2.5 WHERE owner_id = 2 AND field_id = $1")
+        .bind(id(2))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(fired(&engine, "visits >= 0").await, vec![1]);
+    sqlx::query(
+        "UPDATE customer_values SET value_num = 1e400 WHERE owner_id = 2 AND field_id IN ($1, $2)",
+    )
+    .bind(id(2))
+    .bind(id(3))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fired(&engine, "visits >= 0 || score >= 0.0").await, vec![1]);
 }
 
 #[sqlx::test(migrations = false)]

@@ -369,9 +369,10 @@ export function inputFields(schema: JsonSchema | undefined): InputField[] {
   }))
 }
 
-/** What a person calls `value` of `fact`: its label, when the fact is a
- * keyed choice; else none. */
-export function valueLabel(fact: Pick<FactOption, 'values' | 'labels'>, value: string): string | undefined {
+/** What a person calls `value` of `fact` — a fact option, or a fact as
+ * the listing has it: its label, when the fact is a keyed choice; else
+ * none. */
+export function valueLabel(fact: { values: string[]; labels?: string[] }, value: string): string | undefined {
   const at = fact.values.indexOf(value)
-  return at >= 0 ? fact.labels[at] : undefined
+  return at >= 0 ? fact.labels?.[at] : undefined
 }

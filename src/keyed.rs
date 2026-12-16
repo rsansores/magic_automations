@@ -268,11 +268,20 @@ pub(crate) fn native_fits(ty: &KeyedType, column: &FieldType, naive: bool) -> bo
 }
 
 /// `column`, a column that holds the type ([`native_fits`]), read as `ty`
-/// with no text parsed: as a field of the type is.
+/// with no text parsed: as a field of the type is. A number the type
+/// cannot hold — a fraction or a magnitude past `int8` as an integer, past
+/// a double's range as a decimal — is null, as [`cast`] makes it of a
+/// text, never an error of the statement.
 pub(crate) fn native(ty: &FieldType, column: &str) -> String {
     match ty {
-        FieldType::Integer => format!("{column}::int8"),
-        FieldType::Decimal => format!("{column}::float8"),
+        FieldType::Integer => format!(
+            "CASE WHEN {column}::numeric = trunc({column}::numeric) AND {column}::numeric \
+             BETWEEN -9223372036854775808 AND 9223372036854775807 THEN {column}::int8 END"
+        ),
+        FieldType::Decimal => format!(
+            "CASE WHEN {column}::numeric = 0 OR abs({column}::numeric) BETWEEN 1e-300 AND 1e300 \
+             THEN {column}::float8 END"
+        ),
         FieldType::Boolean => column.to_owned(),
         FieldType::Date => format!("({column}::timestamp AT TIME ZONE 'UTC')"),
         FieldType::Timestamp => format!("{column}::timestamptz"),

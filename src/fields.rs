@@ -16,7 +16,7 @@
 //! | date | date, as midnight UTC | `value_date` |
 //! | moment | timestamp | `value_ts` |
 //! | choice | one of its options, by id, shown by label | `value_option_id` |
-//! | multiple choice | per option, whether the record holds it | `value_option_id` |
+//! | multiple choice | whether it holds any option, and per option whether it holds it | `value_option_id` |
 //! | reference | whether it is set | `value_<kind>_id` |
 //!
 //! A field of a type this version does not know is no fact.
@@ -37,7 +37,10 @@ use uuid::Uuid;
 /// foreign key to the records (`owner_id`), or a view over the table that
 /// declares one ([`View::references`](crate::View::references)). The fact
 /// is named by the field's key, and described by nothing, unless the
-/// application says otherwise.
+/// application says otherwise. A name that is not a fact's — an ASCII
+/// letter or `_`, then letters, digits and `_`, and no word CEL reserves —
+/// makes no fact: a key such as `plate-number` or `in` needs
+/// [`name`](Self::name).
 ///
 /// ```
 /// use magic_automations::fields::OwnerField;
@@ -138,27 +141,21 @@ impl OwnerField {
                 read("value_option_id", KeyedType::Choice(options))
             }
             Rules::MultiChoice { options, .. } => {
-                let ids: Vec<Uuid> = options.iter().map(magic_fields::Choice::id).collect();
-                ids.iter().map(|id| self.holds(*id, &ids)).collect()
+                let mut facts = read("value_option_id", KeyedType::Present);
+                facts.extend(options.iter().map(|o| self.holds(o.id())));
+                facts
             }
             Rules::Reference { kind } => read(&format!("value_{kind}_id"), KeyedType::Present),
             _ => Vec::new(),
         }
     }
 
-    /// Whether a record holds `option` of a multiple choice whose options
-    /// are `all`: a fact named by the field's and the first eight hex
-    /// digits of the option's id — all 32 where two options share them —
-    /// and described by the field's description and the option's label.
-    fn holds(&self, option: Uuid, all: &[Uuid]) -> OwnerFact {
-        let hex = option.simple().to_string();
-        let short = &hex[..8];
-        let shared = all
-            .iter()
-            .filter(|o| o.simple().to_string().starts_with(short))
-            .count()
-            > 1;
-        let name = format!("{}_{}", self.name, if shared { &hex } else { short });
+    /// Whether a record holds `option` of a multiple choice: a fact named
+    /// by the field's name and the option's id in hex — by the option
+    /// alone, so adding or archiving another renames none — and described
+    /// by the field's description and the option's label.
+    fn holds(&self, option: Uuid) -> OwnerFact {
+        let name = format!("{}_{}", self.name, option.simple());
         let label = self.label_of(option);
         let mut value = KeyedValue::new(
             &self.list,
@@ -333,22 +330,37 @@ mod tests {
 
     #[test]
     fn a_multiple_choice_is_a_fact_per_option_it_holds() {
-        let red = Uuid::parse_str("6f1b0c2e-8a7d-4c1e-9b3a-0d2e4f6a8b9c").unwrap();
-        let rose = Uuid::parse_str("6f1b0c2e-0000-4c1e-9b3a-0d2e4f6a8b9c").unwrap();
-        let blue = Uuid::parse_str("0a1b2c3d-8a7d-4c1e-9b3a-0d2e4f6a8b9c").unwrap();
-        let field = Field::new(
-            Uuid::from_u128(7),
-            "colors",
-            Rules::MultiChoice {
-                options: vec![Choice::new(red), Choice::new(rose), Choice::new(blue)],
-                min: None,
-                max: None,
-            },
-        );
-        let facts = OwnerField::new("customers", "values_by_owner", field)
-            .description("Colours")
-            .label(blue, "Blue")
-            .facts();
+        // Version 7, created in the same minute: they share their first
+        // 48 bits.
+        let red = Uuid::parse_str("019b2a6f-1b0c-7c1e-9b3a-0d2e4f6a8b9c").unwrap();
+        let rose = Uuid::parse_str("019b2a6f-1b0d-7c1e-8b3a-0d2e4f6a8b9d").unwrap();
+        let blue = Uuid::parse_str("019b2a6f-1b0e-7c1e-ab3a-0d2e4f6a8b9e").unwrap();
+        let colors = |options: &[Uuid]| {
+            let field = Field::new(
+                Uuid::from_u128(7),
+                "colors",
+                Rules::MultiChoice {
+                    options: options.iter().map(|o| Choice::new(*o)).collect(),
+                    min: None,
+                    max: None,
+                },
+            );
+            OwnerField::new("customers", "values_by_owner", field)
+                .description("Colours")
+                .label(blue, "Blue")
+                .facts()
+        };
+        // Adding an option renames none of the others.
+        let before: Vec<String> = colors(&[red, blue]).into_iter().map(|f| f.name).collect();
+        let facts = colors(&[red, rose, blue]);
+        let after: Vec<String> = facts.iter().map(|f| f.name.clone()).collect();
+        assert_eq!(before, [after[0].as_str(), &after[1], &after[3]]);
+        // The field itself: whether it holds any.
+        assert_eq!(facts[0].name, "colors");
+        assert_eq!(facts[0].value.key_column, "field_id");
+        assert_eq!(facts[0].value.value_column, "value_option_id");
+        assert_eq!(facts[0].value.ty, KeyedType::Present);
+        let facts = &facts[1..];
         let named: Vec<(&str, &str, &str, Option<&str>)> = facts
             .iter()
             .map(|f| {
@@ -364,14 +376,14 @@ mod tests {
         assert_eq!(
             named[2],
             (
-                "colors_0a1b2c3d",
+                "colors_019b2a6f1b0e7c1eab3a0d2e4f6a8b9e",
                 "value_option_id",
                 blue_text.as_str(),
                 Some("Colours: Blue")
             )
         );
-        assert_eq!(named[0].0, "colors_6f1b0c2e8a7d4c1e9b3a0d2e4f6a8b9c");
-        assert_eq!(named[1].0, "colors_6f1b0c2e00004c1e9b3a0d2e4f6a8b9c");
+        assert_eq!(named[0].0, "colors_019b2a6f1b0c7c1e9b3a0d2e4f6a8b9c");
+        assert_eq!(named[1].0, "colors_019b2a6f1b0d7c1e8b3a0d2e4f6a8b9d");
         assert!(facts
             .iter()
             .all(|f| f.value.ty == KeyedType::Present && !f.value.native));
