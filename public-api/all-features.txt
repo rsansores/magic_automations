@@ -1018,6 +1018,7 @@ pub fn magic_automations::engine::Builder::lease(self, core::time::Duration) -> 
 pub fn magic_automations::engine::Builder::most_moments(self, usize) -> Self
 pub fn magic_automations::engine::Builder::notifier(self, impl magic_automations::engine::Notifier + 'static) -> Self
 pub fn magic_automations::engine::Builder::owner_facts(self, impl magic_automations::engine::OwnerFacts + 'static) -> Self
+pub fn magic_automations::engine::Builder::owners(self, impl magic_automations::engine::Owners + 'static) -> Self
 pub fn magic_automations::engine::Builder::poll(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::retries(self, u16, core::time::Duration, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::session(self, impl magic_automations::engine::Session + 'static) -> Self
@@ -2562,6 +2563,8 @@ pub trait magic_automations::engine::OwnerFacts: core::marker::Send + core::mark
 pub fn magic_automations::engine::OwnerFacts::facts<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::OwnerFact>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl<F: magic_automations::fields::OwnerFields> magic_automations::engine::OwnerFacts for magic_automations::fields::FieldFacts<F>
 pub fn magic_automations::fields::FieldFacts<F>::facts<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::OwnerFact>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub trait magic_automations::engine::Owners: core::marker::Send + core::marker::Sync
+pub fn magic_automations::engine::Owners::run<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::Session: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Session::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl magic_automations::engine::Session for magic_automations::engine::AsRole

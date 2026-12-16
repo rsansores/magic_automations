@@ -15,7 +15,7 @@ use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
 use chrono::{DateTime, Utc};
 use sqlx::{Connection, PgConnection};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -250,7 +250,8 @@ impl Engine {
     /// to `event` for the rows it names, each rule a run of its own: a rule
     /// fires once for an event however often it is handed, its id the
     /// window of its idempotency key. Another owner's rules never run for
-    /// it, nor log it.
+    /// it, nor log it, and neither do the owner's while [`Owners`](super::Owners) holds it
+    /// back.
     ///
     /// # Errors
     ///
@@ -258,9 +259,13 @@ impl Engine {
     /// database away, the AI failing — once every rule ran: hand the event
     /// again later, and what fired does not fire again.
     pub async fn handle(&self, event: &Event) -> Result<Vec<RunId>, Error> {
+        let listening = self.listening(&event.owner, &event.ty).await?;
+        if listening.is_empty() || !self.runs(&event.owner).await? {
+            return Ok(Vec::new());
+        }
         let mut runs = Vec::new();
         let mut failed = None;
-        for rule in self.listening(&event.owner, &event.ty).await? {
+        for rule in listening {
             let cause = Cause::Event {
                 id: event.id.clone(),
                 ty: event.ty.clone(),
@@ -360,7 +365,8 @@ impl Engine {
 
     /// Sweeps every active sweep rule whose tick is due, each tick once in
     /// however many processes: ticks missed while nothing ran are swept
-    /// once, at the latest of them.
+    /// once, at the latest of them. A rule whose owner [`Owners`](super::Owners) holds
+    /// back is not swept and stays due.
     ///
     /// # Errors
     ///
@@ -373,8 +379,8 @@ impl Engine {
     /// decided at the next tick.
     pub(crate) async fn sweep_due_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
         let now = self.now();
-        let due: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM magic_automations.rules \
+        let due: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, owner FROM magic_automations.rules \
              WHERE active AND NOT halted AND next_tick <= $1 \
                AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
              ORDER BY next_tick",
@@ -384,11 +390,33 @@ impl Engine {
         .await?;
         let mut runs = Vec::new();
         let mut failed = None;
-        for id in due {
+        // Each owner with a sweep due asked once a pass, before any of its
+        // rules is read: a held one's rules are skipped unread.
+        let mut owners: HashMap<&str, bool> = HashMap::new();
+        for (_, owner) in &due {
             if stop.requested() {
                 break;
             }
-            let rule = match self.rule(RuleId(id)).await {
+            if owners.contains_key(owner.as_str()) {
+                continue;
+            }
+            let told = match self.runs(owner).await {
+                Ok(told) => told,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    false
+                }
+            };
+            owners.insert(owner, told);
+        }
+        for (id, owner) in &due {
+            if stop.requested() {
+                break;
+            }
+            if owners.get(owner.as_str()) != Some(&true) {
+                continue;
+            }
+            let rule = match self.rule(RuleId(*id)).await {
                 Ok(rule) => rule,
                 Err(e) => {
                     failed.get_or_insert(e);

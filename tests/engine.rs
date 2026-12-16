@@ -12,8 +12,8 @@ use magic_automations::engine::{
     Documents, DraftReply, DraftRequest, Engine, Entry, Error, Event, EventKey, EventType,
     Execution, Failure, Format, Formatter, Formatting, Guard, Guards, History, Interval,
     InvalidCode, JobState, MissingKind, Named, Neutral, Notice, NoticeContent, Notifier, Outcome,
-    Question, QuietHours, Reply, Row, RuleStatus, RunOutcome, Saving, SharedFact, SharedFacts,
-    Trigger, Variable, Vocabulary,
+    Owners, Question, QuietHours, Reply, Row, RuleStatus, RunOutcome, Saving, SharedFact,
+    SharedFacts, Trigger, Variable, Vocabulary,
 };
 use magic_automations::{
     Aggregation, Catalog, Facts, RlsBypass, Subject, Thresholds, Value, Window,
@@ -21,7 +21,7 @@ use magic_automations::{
 use magic_channels::{Chat, DeliveryStatus, DeliveryUpdate, Mailer, Message, SendError, WhatsApp};
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -300,6 +300,53 @@ impl History for Past {
     }
 }
 
+/// The owners the application holds back, and those it cannot tell of:
+/// their rules do not run. Counts how often it is asked.
+#[derive(Clone, Default)]
+struct Held(Arc<Mutex<HeldOwners>>);
+
+#[derive(Default)]
+struct HeldOwners {
+    held: BTreeSet<String>,
+    failing: BTreeSet<String>,
+    asked: usize,
+}
+
+#[async_trait]
+impl Owners for Held {
+    async fn run(&self, owner: &str) -> Result<bool, Failure> {
+        let mut owners = self.0.lock().unwrap();
+        owners.asked += 1;
+        if owners.failing.contains(owner) {
+            return Err(Failure::transient("the subscriptions are away"));
+        }
+        Ok(!owners.held.contains(owner))
+    }
+}
+
+impl Held {
+    fn hold(&self, owner: &str, held: bool) {
+        set(&mut self.0.lock().unwrap().held, owner, held);
+    }
+
+    fn fail(&self, owner: &str, failing: bool) {
+        set(&mut self.0.lock().unwrap().failing, owner, failing);
+    }
+
+    /// How often it was asked since the last time this was.
+    fn asked(&self) -> usize {
+        std::mem::take(&mut self.0.lock().unwrap().asked)
+    }
+}
+
+fn set(owners: &mut BTreeSet<String>, owner: &str, member: bool) {
+    if member {
+        owners.insert(owner.to_owned());
+    } else {
+        owners.remove(owner);
+    }
+}
+
 /// The facts each owner shares, as the application keeps them.
 #[derive(Clone, Default)]
 struct Shared(Arc<Mutex<BTreeMap<String, Vec<SharedFact>>>>);
@@ -341,6 +388,7 @@ struct Shop {
     oracle: Oracle,
     writes: Writes,
     shared: Shared,
+    held: Held,
 }
 
 /// A role of the whole server with `attributes`, made once.
@@ -393,6 +441,7 @@ async fn shop(pool: PgPool) -> Shop {
         oracle: Oracle::default(),
         writes: Writes::default(),
         shared: Shared::default(),
+        held: Held::default(),
     };
     shop.engine = shop.another(pool, clock).await;
     shop
@@ -412,6 +461,7 @@ impl Shop {
             .documents(Statements)
             .history(Past)
             .shared_facts(self.shared.clone())
+            .owners(self.held.clone())
             .retries(3, Duration::from_secs(30), Duration::from_secs(60))
             .build()
     }
@@ -1311,6 +1361,133 @@ async fn an_event_runs_only_its_owners_rules(pool: PgPool) {
             .collect();
         assert_eq!(causes, [format!("e-{owner}")]);
     }
+}
+
+#[sqlx::test]
+async fn an_owner_held_back_runs_no_rule_and_runs_again_with_no_backlog(pool: PgPool) {
+    let shop = shop(pool).await;
+    let day = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+    shop.clock.set(day(1, 8));
+    let swept = active(&shop, "Overdue", overdue()).await;
+    let heard = active(&shop, "Paid", paid()).await;
+    shop.owes("Ann", 1).await;
+    shop.held.hold("acme", true);
+    let event = |id: &str| Event::new("acme", id, "customer.paid.v1", json!({"id": 2}));
+
+    for d in [1, 2] {
+        shop.clock.set(day(d, 9));
+        assert!(shop.engine.sweep_due().await.unwrap().is_empty(), "day {d}");
+    }
+    assert!(shop.engine.handle(&event("held")).await.unwrap().is_empty());
+    shop.work().await;
+    for rule in [swept.id, heard.id] {
+        assert!(
+            shop.engine
+                .rule_log(rule, None, 100)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing of a rule held back is logged"
+        );
+    }
+    let rule = shop.engine.rule(swept.id).await.unwrap();
+    assert!(rule.active, "its rules are left as they are");
+
+    shop.held.hold("acme", false);
+    shop.clock.set(day(3, 10));
+    let runs = shop.engine.sweep_due().await.unwrap();
+    assert_eq!(runs.len(), 1, "one sweep, not one per tick held back");
+    assert_eq!(
+        shop.engine.log(runs[0]).await.unwrap()[0].entry,
+        Entry::Triggered {
+            by: Cause::Sweep {
+                tick: day(3, 9).into()
+            }
+        },
+        "at its latest tick"
+    );
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty());
+    assert_eq!(shop.engine.handle(&event("back")).await.unwrap().len(), 1);
+    shop.work().await;
+    assert_eq!(shop.notices.titles(), ["Ann is overdue", "Bob paid"]);
+}
+
+#[sqlx::test]
+async fn an_owner_is_asked_once_a_pass_and_a_failure_holds_its_rules(pool: PgPool) {
+    let shop = shop(pool).await;
+    let day = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+    shop.clock.set(day(1, 8));
+    let mut early = overdue();
+    early.trigger = Trigger::sweep("daily 08:30".parse().unwrap());
+    active(&shop, "Overdue", overdue()).await;
+    active(&shop, "Overdue early", early).await;
+    active(&shop, "Paid", paid()).await;
+    shop.owes("Ann", 1).await;
+    shop.held.asked();
+    let event = |id: &str, ty: &str| Event::new("acme", id, ty, json!({"id": 2}));
+
+    shop.held.hold("acme", true);
+    shop.clock.set(day(1, 10));
+    for _ in 0..3 {
+        assert!(shop.engine.sweep_due().await.unwrap().is_empty());
+    }
+    assert_eq!(shop.held.asked(), 3, "once a pass, not once a rule");
+    assert!(shop
+        .engine
+        .handle(&event("other", "customer.left.v1"))
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(shop.held.asked(), 0, "not asked when no rule listens");
+
+    shop.held.hold("acme", false);
+    shop.held.fail("acme", true);
+    assert!(matches!(
+        shop.engine.handle(&event("failed", "customer.paid.v1")).await,
+        Err(Error::Failure(f)) if f.is_transient()
+    ));
+    assert!(matches!(
+        shop.engine.sweep_due().await,
+        Err(Error::Failure(_))
+    ));
+    assert_eq!(
+        shop.held.asked(),
+        2,
+        "once for the event, once for the pass"
+    );
+    shop.work().await;
+    assert!(shop.notices.titles().is_empty(), "nothing ran");
+
+    shop.held.fail("acme", false);
+    assert_eq!(shop.engine.sweep_due().await.unwrap().len(), 2, "left due");
+    assert_eq!(
+        shop.engine
+            .handle(&event("failed", "customer.paid.v1"))
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the event handed again runs"
+    );
+}
+
+#[sqlx::test]
+async fn a_held_owners_rules_are_not_read(pool: PgPool) {
+    let shop = shop(pool).await;
+    let day = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+    shop.clock.set(day(1, 8));
+    active(&shop, "Overdue", overdue()).await;
+    // A rule that cannot be read fails the pass that reads it.
+    sqlx::query("UPDATE magic_automations.versions SET definition = '{}'")
+        .execute(&shop.pool)
+        .await
+        .unwrap();
+    shop.clock.set(day(1, 10));
+
+    shop.held.hold("acme", true);
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty(), "unread");
+    shop.held.hold("acme", false);
+    assert!(shop.engine.sweep_due().await.is_err(), "read once it runs");
 }
 
 #[sqlx::test]

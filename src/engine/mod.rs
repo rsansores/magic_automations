@@ -14,7 +14,8 @@
 //! [`magic_channels`]), how a text writes a number or a moment for them
 //! ([`Formatter`]), the facts its owners share among their rules
 //! ([`SharedFacts`]), the facts each owner declares of its own
-//! ([`OwnerFacts`]) and its past ([`History`]).
+//! ([`OwnerFacts`]), which owners' rules run now ([`Owners`]) and its past
+//! ([`History`]).
 //!
 //! ```no_run
 //! use magic_automations::engine::{self, Action, Definition, Engine, Trigger};
@@ -81,7 +82,7 @@ pub use describe::{
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
     DraftReply, DraftRequest, Execution, Failure, Formatter, Formatting, History, Neutral, Notice,
-    Notifier, Origin, OwnerFacts, Question, Reply, Session, SharedFacts,
+    Notifier, Origin, OwnerFacts, Owners, Question, Reply, Session, SharedFacts,
 };
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState, WaitingApproval};
@@ -404,6 +405,7 @@ struct Inner {
     history: Option<Arc<dyn History>>,
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
+    owners: Option<Arc<dyn Owners>>,
     clock: Arc<Clock>,
     events: Vec<EventType>,
     settings: Settings,
@@ -457,6 +459,7 @@ pub struct Builder {
     history: Option<Arc<dyn History>>,
     shared: Option<Arc<dyn SharedFacts>>,
     owned: Option<Arc<dyn OwnerFacts>>,
+    owners: Option<Arc<dyn Owners>>,
     clock: Option<Arc<Clock>>,
     events: Vec<EventType>,
     settings: Settings,
@@ -487,6 +490,7 @@ impl Engine {
             history: None,
             shared: None,
             owned: None,
+            owners: None,
             clock: None,
             events: Vec::new(),
             settings: Settings::default(),
@@ -714,6 +718,15 @@ impl Engine {
                     .await
             }
             None => Ok(Vec::new()),
+        }
+    }
+
+    /// Whether `owner`'s rules run now, as the application's [`Owners`]
+    /// says; every owner's without one.
+    pub(crate) async fn runs(&self, owner: &str) -> Result<bool, Error> {
+        match &self.0.owners {
+            Some(owners) => owners.run(owner).await.map_err(Error::Failure),
+            None => Ok(true),
         }
     }
 
@@ -957,6 +970,14 @@ impl Builder {
         self
     }
 
+    /// Which owners' rules run now, asked before an event or a sweep that
+    /// came due runs an owner's rules: every owner's, by default.
+    #[must_use]
+    pub fn owners(mut self, owners: impl Owners + 'static) -> Self {
+        self.owners = Some(Arc::new(owners));
+        self
+    }
+
     /// The clock every moment is read from: the system's by default.
     #[must_use]
     pub fn clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
@@ -1104,6 +1125,7 @@ impl Builder {
             history: self.history,
             shared: self.shared,
             owned: self.owned,
+            owners: self.owners,
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
             events: self.events,
             settings: self.settings,

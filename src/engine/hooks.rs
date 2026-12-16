@@ -637,6 +637,39 @@ pub trait OwnerFacts: Send + Sync {
     async fn facts(&self, conn: &mut PgConnection, owner: &str) -> Result<Vec<OwnerFact>, Failure>;
 }
 
+/// Which owners' rules run now, as the application decides: an owner it
+/// holds back — say a tenant whose subscription to the automations lapsed —
+/// keeps its rules, their versions, jobs and log as they are, and neither an
+/// event ([`Engine::handle`](super::Engine::handle)) nor a sweep that came due
+/// ([`Engine::sweep_due`](super::Engine::sweep_due), and the engine's own
+/// ticks) runs them, nor logs anything of them, until it runs again.
+///
+/// A sweep rule of an owner held back stays due, its tick untaken: once
+/// the owner runs again, it is swept once, at its latest tick, as a rule is
+/// after ticks missed while nothing ran — no tick of the time it was held
+/// back is swept on its own. An event handed while its owner was held back
+/// is not run later. What an application asks for itself — a rule run or
+/// swept now ([`Engine::run`](super::Engine::run),
+/// [`Engine::sweep`](super::Engine::sweep)) — and the jobs of firings made
+/// before the owner was held back are not asked about: refusing a request
+/// is the application's, and a job is the rest of a firing that was made.
+///
+/// Every owner's rules run unless the application gives one
+/// ([`Builder::owners`](super::Builder::owners)).
+#[async_trait]
+pub trait Owners: Send + Sync {
+    /// Whether `owner`'s rules run now; a [`Failure`] when that cannot be
+    /// told now: the event fails, to be handed again, and the owner's sweeps
+    /// are left due for the next pass.
+    ///
+    /// Asked for an event only when a rule of the owner listens to it, and
+    /// once a pass for each owner with a sweep due — a pass every
+    /// [`Builder::poll`](super::Builder::poll) while the engine runs, and
+    /// a held-back owner's sweeps stay due — so it answers from memory,
+    /// not from a query of its own each time.
+    async fn run(&self, owner: &str) -> Result<bool, Failure>;
+}
+
 /// The past, for a backtest: the rows as they were at a moment, and an
 /// owner's events of a period.
 #[async_trait]
