@@ -1,5 +1,7 @@
 //! The run log: what each run read, decided and did, entry by entry,
-//! appended to `magic_automations.log` and never updated.
+//! appended to `magic_automations.log` and never updated; and a rule's
+//! runs that fired or could not read a row, listed from `fired` and
+//! `unread` without reading the log.
 
 use super::{Cost, Delivery, Engine, Error, JobId, RuleId, RunId};
 use crate::value::rfc3339 as moment;
