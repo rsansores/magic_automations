@@ -487,7 +487,9 @@ export function readConditionGroup(cel: string | null | undefined): ConditionGro
   const clauses: Clause[] = []
   for (const part of parts) {
     const c = part.length > 0 ? clause(part) : null
-    if (!c) return null
+    // One that writing would leave out (`x in []`, a number no double
+    // holds) is kept as text, so the condition is never written without it.
+    if (!c || clauseProblem(c)) return null
     clauses.push(c)
   }
   return { match: connector === '||' ? 'any' : 'all', clauses }

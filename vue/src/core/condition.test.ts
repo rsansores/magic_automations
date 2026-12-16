@@ -98,6 +98,11 @@ describe('a condition', () => {
       'name == "a" &&',
       'birthday < now - duration("1h30m")',
       'name.matches("a")',
+      // Clauses that writing would leave out: no value in the list, a number
+      // no double holds.
+      'orders_30d in []',
+      'vip == true && !(orders_30d in [])',
+      'orders_30d < 1e400',
       '"a" == name',
       'name == "unterminated',
     ])
