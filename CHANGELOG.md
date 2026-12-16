@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.25.0 — unreleased
+
+**Breaking: `magic_channels` 0.4.** The engine's traits — `Channels`, and
+the `Mailer`, `WhatsApp` and `Chat` they hand back — and `Failure`'s
+`From<SendError>` are `magic_channels` 0.4's, whose `SendError::Refused`
+carries a `Refusal` (`kind`, `said`) instead of a `String`, so an
+application can word a provider's refusal by its kind. Nothing the engine
+does changes: a refusal is a `Failure` that is not transient, its reason
+what the provider said.
+
+Upgrading: an application depends on `magic_channels` 0.4 — two versions
+of its traits do not meet — and builds a refusal as `Refusal::other(said)`
+or `SendError::refused(kind, said)` where it wrote `Refused(said)`, and
+reads `refusal.said` (or `SendError::refusal()`) where it matched
+`Refused(said)`.
+Nothing changes in what the catalogue reads or the linter finds, nor in the
+Vue package.
+
 ## 0.24.1 — 2026-12-16
 
 An application holds an owner's rules back without touching them.

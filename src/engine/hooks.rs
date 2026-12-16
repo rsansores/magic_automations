@@ -707,6 +707,7 @@ pub trait History: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use magic_channels::RefusalKind;
 
     #[test]
     fn the_neutral_formatter_writes_for_no_locale() {
@@ -757,7 +758,10 @@ mod tests {
         for gone in [
             SendError::Timeout,
             SendError::Unreachable("reset".into()),
-            SendError::Refused("400".into()),
+            SendError::refused(
+                RefusalKind::SenderNotVerified,
+                "Sender address not verified",
+            ),
             SendError::NotConfigured("whatsapp".into()),
         ] {
             let failure = Failure::from(gone.clone());

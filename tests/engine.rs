@@ -18,7 +18,9 @@ use magic_automations::engine::{
 use magic_automations::{
     Aggregation, Catalog, Facts, RlsBypass, Subject, Thresholds, Value, Window,
 };
-use magic_channels::{Chat, DeliveryStatus, DeliveryUpdate, Mailer, Message, SendError, WhatsApp};
+use magic_channels::{
+    Chat, DeliveryStatus, DeliveryUpdate, Mailer, Message, Refusal, SendError, WhatsApp,
+};
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1945,7 +1947,7 @@ async fn a_firing_whose_every_action_died_holds_no_guard_back(pool: PgPool) {
     let fire = |id: &str, row: i64| Event::new("acme", id, "customer.paid.v1", json!({"id": row}));
     shop.outbox.fail(
         "whatsapp",
-        Some(SendError::Refused("not a WhatsApp number".into())),
+        Some(SendError::Refused(Refusal::other("not a WhatsApp number"))),
     );
     shop.engine.handle(&fire("a", 2)).await.unwrap();
     shop.work().await;
@@ -1982,7 +1984,7 @@ async fn a_dead_job_retried_makes_its_firing_hold_the_cooldown_again(pool: PgPoo
     let fire = |id: &str| Event::new("acme", id, "customer.paid.v1", json!({"id": 2}));
     shop.outbox.fail(
         "whatsapp",
-        Some(SendError::Refused("not a WhatsApp number".into())),
+        Some(SendError::Refused(Refusal::other("not a WhatsApp number"))),
     );
     shop.engine.handle(&fire("a")).await.unwrap();
     shop.work().await;
@@ -2168,7 +2170,7 @@ async fn an_action_that_fails_does_not_stop_the_others_and_a_refusal_is_not_retr
     .await;
     shop.outbox.fail(
         "whatsapp",
-        Some(SendError::Refused("not a WhatsApp number".into())),
+        Some(SendError::Refused(Refusal::other("not a WhatsApp number"))),
     );
     shop.engine
         .handle(&Event::new(
@@ -5594,7 +5596,7 @@ async fn pruning_drops_what_fired_and_finished_before_a_moment(pool: PgPool) {
     )
     .await;
     shop.outbox
-        .fail("whatsapp", Some(SendError::Refused("no".into())));
+        .fail("whatsapp", Some(SendError::Refused(Refusal::other("no"))));
     let rule2 = active(&shop, "Thanks", paid().action(whatsapp("Thanks"))).await;
     shop.engine
         .handle(&Event::new(
@@ -5965,7 +5967,7 @@ async fn a_message_retried_by_hand_keeps_the_quiet_hours(pool: PgPool) {
     )
     .await;
     shop.outbox
-        .fail("whatsapp", Some(SendError::Refused("no".into())));
+        .fail("whatsapp", Some(SendError::Refused(Refusal::other("no"))));
     shop.engine
         .handle(&Event::new(
             "acme",
