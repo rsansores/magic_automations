@@ -1381,6 +1381,13 @@ trigger would have — each tick of a sweep, each event the application's
 answers that owner's events alone) — and returns the rows it would have
 fired for, doing nothing.
 With `History::table_at`, rows are read as they were at each moment.
+
+Beside the log, the engine keeps each firing (`magic_automations.fired`)
+and each run that could not read a row it was set off for
+(`magic_automations.unread`), each with its rule, version, run and time:
+what an application lists of a rule's runs, the latest first, through an
+index of each, without reading the log. `Engine::prune` deletes both
+together, so a run of either kind is listed as long as the other.
 `Engine::explain(rule, at, timeout)` runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`
 on the rule's sweep query inside a rolled-back read-only transaction under the
 rule's `Session` (verifying row-level security) with a clamped

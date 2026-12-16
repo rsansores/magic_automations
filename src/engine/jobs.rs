@@ -1209,13 +1209,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Deletes what the engine keeps of the firings before `before` — and
-    /// of the AI's decisions — and the jobs that ran or were cancelled
-    /// before it, not the dead, nor the log: how many rows. A firing kept
-    /// is what stops a repetition from running its actions again, and what
-    /// the cooldown and the most per hour count, so `before` is further
-    /// back than the longest cooldown and than an event is kept to be
-    /// delivered again.
+    /// Deletes what the engine keeps of the firings before `before` — of
+    /// the runs that could not read a row, and of the AI's decisions — and
+    /// the jobs that ran or were cancelled before it, not the dead, nor the
+    /// log: how many rows. A firing kept is what stops a repetition from
+    /// running its actions again, and what the cooldown and the most per
+    /// hour count, so `before` is further back than the longest cooldown
+    /// and than an event is kept to be delivered again.
     ///
     /// # Errors
     ///
@@ -1235,13 +1235,18 @@ impl Engine {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+        let unread = sqlx::query("DELETE FROM magic_automations.unread WHERE at < $1")
+            .bind(clamped(before))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         let decisions = sqlx::query("DELETE FROM magic_automations.decisions WHERE at < $1")
             .bind(clamped(before))
             .execute(&mut *tx)
             .await?
             .rows_affected();
         tx.commit().await?;
-        Ok(jobs + fired + decisions)
+        Ok(jobs + fired + unread + decisions)
     }
 
     /// The jobs of `rule` in `state` — every state when none — the latest

@@ -1457,6 +1457,45 @@ async fn an_event_says_which_rows_it_could_not_read_apart_from_those_that_do_not
     assert_eq!(bob.2, None);
 }
 
+/// A run that could not read a row is recorded once beside the firings —
+/// a run that read every row it names is not — and pruned with them.
+#[sqlx::test]
+async fn a_run_that_could_not_read_a_row_is_kept_beside_the_firings(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Paid", paid()).await;
+    shop.owes("Bob", 2).await;
+    let unread = || async {
+        sqlx::query_as::<_, (i64, i32, i64)>(
+            "SELECT rule_id, version, run FROM magic_automations.unread ORDER BY run",
+        )
+        .fetch_all(&shop.pool)
+        .await
+        .unwrap()
+    };
+    let event = |id: &str, ids: serde_json::Value| {
+        Event::new("acme", id, "customer.paid.v1", json!({"id": ids}))
+    };
+    let read = shop
+        .engine
+        .handle(&event("a", json!([1, 2])))
+        .await
+        .unwrap()[0];
+    assert_eq!(outcome(&shop.engine.log(read).await.unwrap()).0, 2);
+    assert_eq!(unread().await, []);
+
+    let blind = shop
+        .engine
+        .handle(&event("b", json!([98, 99])))
+        .await
+        .unwrap()[0];
+    assert_eq!(not_readable(&shop.engine.log(blind).await.unwrap()).1, 2);
+    assert_eq!(unread().await, [(rule.id.0, rule.version, blind.0)]);
+
+    shop.clock.advance(Duration::from_secs(60));
+    shop.engine.prune(shop.clock.now()).await.unwrap();
+    assert_eq!(unread().await, []);
+}
+
 /// An event's rows are read with their whole condition evaluated in memory,
 /// and it decides as the database would have: a calculated fact, arithmetic
 /// and a nullable field together; a null compared does not hold, with no
@@ -5008,6 +5047,44 @@ async fn a_database_of_version_1_is_upgraded_with_its_rules(pool: PgPool) {
     .execute(&pool)
     .await
     .is_err());
+}
+
+/// A database of version 5 lists, among the runs that could not read a
+/// row, those its log already says so of, and no other.
+#[sqlx::test(migrations = false)]
+async fn a_database_of_version_5_finds_its_unread_runs_in_its_log(pool: PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    for step in 1..=5 {
+        sqlx::raw_sql(&engine::migration(step).unwrap())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    sqlx::raw_sql(
+        r#"INSERT INTO magic_automations.rules (owner, name, version, active, created_at)
+           VALUES ('acme', 'Paid', 2, true, now());
+           INSERT INTO magic_automations.log (at, run, rule_id, version, subject, entry) VALUES
+               ('2026-12-01Z', 7, 1, 2, NULL,
+                '{"kind": "finished", "evaluated": 0, "not_readable": 1, "fired": 0, "outcome": {"kind": "completed"}}'),
+               ('2026-12-02Z', 8, 1, 2, NULL,
+                '{"kind": "finished", "evaluated": 1, "fired": 0, "outcome": {"kind": "completed"}}'),
+               ('2026-12-03Z', 9, 1, 2, NULL,
+                '{"kind": "finished", "evaluated": 1, "not_readable": 0, "fired": 1, "outcome": {"kind": "completed"}}')"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    engine::install(&pool).await.unwrap();
+    let unread: Vec<(i64, i32, i64, DateTime<Utc>)> =
+        sqlx::query_as("SELECT rule_id, version, run, at FROM magic_automations.unread")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        unread,
+        [(1, 2, 7, Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap())]
+    );
 }
 
 /// Without TimescaleDB the log is a plain table; the idempotency keys are a

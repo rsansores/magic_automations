@@ -634,8 +634,12 @@ impl Engine {
                             (key_text(key), Entry::NotReadable)
                         }
                     };
+                    let unread = entry == Entry::NotReadable;
                     let place = place_of(run, rule, Some(&subject));
                     log::write(&mut conn, self.now(), place, &entry).await?;
+                    if unread {
+                        record_unread(&mut conn, rule, run, self.now()).await?;
+                    }
                 }
                 (holding, window.clone(), days)
             }
@@ -1167,6 +1171,27 @@ async fn transitions(
         .into_iter()
         .filter(|r| !before.contains(&key_text(r.key())))
         .collect())
+}
+
+/// Records that `run` of `rule` could not read a row, once however many it
+/// could not: kept beside the firings and pruned with them.
+async fn record_unread(
+    conn: &mut PgConnection,
+    rule: &Rule,
+    run: RunId,
+    at: SystemTime,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO magic_automations.unread (rule_id, version, run, at) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (rule_id, run) DO NOTHING",
+    )
+    .bind(rule.id.0)
+    .bind(rule.version)
+    .bind(run.0)
+    .bind(clamped(at))
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Where an entry of `run` about `subject` goes.
