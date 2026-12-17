@@ -66,7 +66,7 @@ GRANT SELECT ON customers, customer_values, customer_values_history TO automatio
 ";
 
 /// A field of tenant `a`: its id, key, type and label.
-const FIELDS: [(u32, &str, &str, &str); 9] = [
+const FIELDS: [(u32, &str, &str, &str); 10] = [
     (1, "plate", "text", "Plate"),
     (2, "visits", "integer", "Visits"),
     (3, "score", "decimal", "Score"),
@@ -76,6 +76,7 @@ const FIELDS: [(u32, &str, &str, &str); 9] = [
     (7, "tier", "choice", "Tier"),
     (8, "colors", "multi_choice", "Colours"),
     (9, "manager", "user", "Manager"),
+    (10, "reviewers", "users", "Reviewers"),
 ];
 
 /// Options: gold and silver of the tier, red and blue of the colours.
@@ -123,8 +124,9 @@ async fn seed(pool: &PgPool) {
             .await
             .unwrap();
     }
-    sqlx::query("INSERT INTO users VALUES ($1)")
+    sqlx::query("INSERT INTO users VALUES ($1), ($2)")
         .bind(id(201))
+        .bind(id(202))
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -142,6 +144,8 @@ async fn seed(pool: &PgPool) {
          (1, '{f8}', 0, NULL, NULL, NULL, NULL, NULL, '{red}', NULL),
          (1, '{f8}', 1, NULL, NULL, NULL, NULL, NULL, '{blue}', NULL),
          (1, '{f9}', 0, NULL, NULL, NULL, NULL, NULL, NULL, '{user}'),
+         (1, '{f10}', 0, NULL, NULL, NULL, NULL, NULL, NULL, '{user}'),
+         (1, '{f10}', 1, NULL, NULL, NULL, NULL, NULL, NULL, '{other}'),
          (2, '{f1}', 0, 'XYZ-9', NULL, NULL, NULL, NULL, NULL, NULL),
          (2, '{f2}', 0, NULL, 2, NULL, NULL, NULL, NULL, NULL),
          (2, '{f3}', 0, NULL, 1, NULL, NULL, NULL, NULL, NULL),
@@ -159,11 +163,13 @@ async fn seed(pool: &PgPool) {
         f7 = id(7),
         f8 = id(8),
         f9 = id(9),
+        f10 = id(10),
         gold = id(101),
         silver = id(102),
         red = id(103),
         blue = id(104),
         user = id(201),
+        other = id(202),
     );
     sqlx::raw_sql(&values).execute(&mut *conn).await.unwrap();
 }
@@ -218,6 +224,7 @@ impl OwnerFields for Fields {
                     "user" => Rules::Reference {
                         kind: "user".into(),
                     },
+                    "users" => Rules::multi_reference("user", 10),
                     _ => Rules::text(100),
                 };
                 mine.fold(
@@ -358,6 +365,8 @@ async fn every_field_is_a_fact_of_its_type(pool: PgPool) {
         ("!colors".to_owned(), vec![]),
         ("manager".to_owned(), vec![1]),
         ("!manager".to_owned(), vec![2]),
+        ("reviewers".to_owned(), vec![1]),
+        ("!reviewers".to_owned(), vec![2]),
     ];
     for (condition, expected) in cases {
         assert_eq!(fired(&engine, &condition).await, expected, "{condition}");
@@ -427,6 +436,7 @@ async fn a_field_is_listed_with_its_type_and_its_options_labels(pool: PgPool) {
     assert_eq!(fact("visits").field_type, Some(FieldKind::Integer));
     assert!(fact("visits").labels.is_empty());
     assert_eq!(fact("manager").field_type, Some(FieldKind::Boolean));
+    assert_eq!(fact("reviewers").field_type, Some(FieldKind::Boolean));
 }
 
 /// The plan's nodes that read `relation`: the index each reads it through,

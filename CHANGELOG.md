@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.1 — unreleased
+
+The `magic_fields` feature reads a field of several references
+(`magic_fields` 0.1.2's `Rules::MultiReference`) as one fact of its owner's:
+whether it holds any, read from `value_<kind>_id` as a single reference is.
+0.25.0 made it no fact.
+
+Upgrading: the feature needs `magic_fields` 0.1.2. Nothing changes in the
+API, in what the catalogue reads or the linter finds, nor in the Vue
+package.
+
 ## 0.25.0 — 2026-12-16
 
 **Breaking: `magic_channels` 0.4.** The engine's traits — `Channels`, and

@@ -842,6 +842,7 @@ A number the fact's type cannot hold (a fraction as an integer) is null:
 | choice | one of its options, by id; listed by label | `value_option_id` | `tier == '<the option's id>'` |
 | multiple choice | whether it holds any option, `<key>`; per option, whether it holds it, `<key>_<the option's id in hex>` | `value_option_id` | `colors`, `colors_019b2a6f1b0c7c1e9b3a0d2e4f6a8b9c` |
 | reference | whether it is set | `value_<kind>_id` | `manager` |
+| multiple reference | whether it holds any | `value_<kind>_id` | `photos` |
 
 A field of a type the version does not know is no fact. A backtest reads a
 field's past value where the application keeps one: `History::table_at`

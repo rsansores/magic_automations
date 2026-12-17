@@ -954,9 +954,9 @@ dependencies = [
 
 [[package]]
 name = "magic_fields"
-version = "0.1.0"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "249a359ea0171d44a2486fbadf2ebd78d2e88dfa3b61d26aad88ce463ce999d5"
+checksum = "b07dfed739fa7fff91d3ef4c06dafc2259d0084dc8c1103feb4529d88e5fda0c"
 dependencies = [
  "async-trait",
  "regex",
