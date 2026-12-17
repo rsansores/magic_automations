@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.1 — unreleased
+## 0.25.1 — 2026-12-17
 
 The `magic_fields` feature reads a field of several references
 (`magic_fields` 0.1.2's `Rules::MultiReference`) as one fact of its owner's:
