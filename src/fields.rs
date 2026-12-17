@@ -18,6 +18,7 @@
 //! | choice | one of its options, by id, shown by label | `value_option_id` |
 //! | multiple choice | whether it holds any option, and per option whether it holds it | `value_option_id` |
 //! | reference | whether it is set | `value_<kind>_id` |
+//! | references | whether it holds any | `value_<kind>_id` |
 //!
 //! A field of a type this version does not know is no fact.
 
@@ -145,7 +146,9 @@ impl OwnerField {
                 facts.extend(options.iter().map(|o| self.holds(o.id())));
                 facts
             }
-            Rules::Reference { kind } => read(&format!("value_{kind}_id"), KeyedType::Present),
+            Rules::Reference { kind } | Rules::MultiReference { kind, .. } => {
+                read(&format!("value_{kind}_id"), KeyedType::Present)
+            }
             _ => Vec::new(),
         }
     }
@@ -303,6 +306,14 @@ mod tests {
                 kind: "user".into()
             }),
             ("value_user_id".into(), KeyedType::Present)
+        );
+        assert_eq!(
+            read(Rules::MultiReference {
+                kind: "file".into(),
+                min: None,
+                max: Some(10)
+            }),
+            ("value_file_id".into(), KeyedType::Present)
         );
     }
 
