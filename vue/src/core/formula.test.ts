@@ -253,6 +253,10 @@ describe('a rule’s own facts', () => {
     const clash = renameFact(listing, rule, 0, 'vip')
     expect(clash.facts![0]!.name).toBe('vip')
     expect(clash.condition).toBe(rule.condition)
+    // A clause that would not be written back as it reads keeps the
+    // condition as written: the rename leaves it alone.
+    for (const condition of ['open >= 2 && orders_30d in []', 'open >= 2 && orders_30d < 1e400'])
+      expect(renameFact(listing, { ...rule, condition }, 0, 'open_orders').condition).toBe(condition)
     expect(renameFact(listing, clash, 0, 'x').condition).toBe(rule.condition)
   })
 })
