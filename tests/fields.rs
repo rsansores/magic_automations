@@ -224,11 +224,7 @@ impl OwnerFields for Fields {
                     "user" => Rules::Reference {
                         kind: "user".into(),
                     },
-                    "users" => Rules::MultiReference {
-                        kind: "user".into(),
-                        min: None,
-                        max: Some(10),
-                    },
+                    "users" => Rules::multi_reference("user", 10),
                     _ => Rules::text(100),
                 };
                 mine.fold(

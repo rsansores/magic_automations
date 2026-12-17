@@ -18,7 +18,7 @@
 //! | choice | one of its options, by id, shown by label | `value_option_id` |
 //! | multiple choice | whether it holds any option, and per option whether it holds it | `value_option_id` |
 //! | reference | whether it is set | `value_<kind>_id` |
-//! | references | whether it holds any | `value_<kind>_id` |
+//! | multiple reference | whether it holds any | `value_<kind>_id` |
 //!
 //! A field of a type this version does not know is no fact.
 
@@ -308,11 +308,7 @@ mod tests {
             ("value_user_id".into(), KeyedType::Present)
         );
         assert_eq!(
-            read(Rules::MultiReference {
-                kind: "file".into(),
-                min: None,
-                max: Some(10)
-            }),
+            read(Rules::multi_reference("file", 10)),
             ("value_file_id".into(), KeyedType::Present)
         );
     }
