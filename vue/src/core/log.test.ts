@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import aiLog from './contract/fixtures/ai_log.js'
 import aiRunView from './contract/fixtures/ai_run_view.js'
 import log from './contract/fixtures/log.js'
+import page from './contract/fixtures/page.js'
+import pageRuns from './contract/fixtures/page_runs.js'
 import runView from './contract/fixtures/run_view.js'
 import type { Delivery, LogEntry } from './contract/types.js'
 import { jobStateOf, runOf, runsOf } from './log.js'
@@ -10,6 +12,10 @@ describe('a run’s log', () => {
   it('folds as the crate folds it, field for field', () => {
     expect(runOf(log)).toStrictEqual(runView)
     expect(runOf(aiLog)).toStrictEqual(aiRunView)
+    // A page of two runs: one partial, its delivery going back and reset
+    // by a retry by hand; one with an entry about no row, and a key past
+    // 2^53.
+    expect(runsOf(page)).toStrictEqual(pageRuns)
   })
 
   it('lays each job’s waits and outcomes out in the order they were logged', () => {

@@ -502,6 +502,10 @@ impl Validator<'_> {
                 }
                 for (key, item) in map {
                     let here = format!("{at}.{key}");
+                    if let Some(names) = schema.get("propertyNames") {
+                        let key = Value::String(key.clone());
+                        self.check(within, names, &key, &format!("{here} (its name)"), out);
+                    }
                     match (
                         schema["properties"].get(key),
                         &schema["additionalProperties"],
@@ -1179,7 +1183,9 @@ fn what_the_engine_drafts_is_what_the_draft_schema_says() {
 #[test]
 fn what_the_engine_answers_of_its_runs_and_catalogue_is_what_the_schemas_say() {
     use crate::engine::contract_tests as fixtures;
-    use crate::engine::{Cause, Entry, Explain, LogEntry, RunOutcome, RunView, Waiting};
+    use crate::engine::{
+        Cause, Entry, Explain, JobId, LogEntry, RunOutcome, RunSummary, RunView, Waiting,
+    };
     let (schemas, _) = document();
     let mut validator = Validator {
         schemas: &schemas,
@@ -1239,16 +1245,18 @@ fn what_the_engine_answers_of_its_runs_and_catalogue_is_what_the_schemas_say() {
         let view = RunView::of(&entries).unwrap();
         holds("AutomationRunView", serde_json::to_value(&view).unwrap());
     }
-    let summary = serde_json::json!({
-        "run": 41, "rule": 1, "version": 3, "first": "2026-12-01T09:00:00Z",
-        "cause": {"trigger": "sweep", "tick": "2026-12-01T09:00:00Z"},
-        "started": "2026-12-01T09:00:00Z", "finished": null, "outcome": null,
-        "evaluated": null, "not_readable": null, "fired": null,
-        "jobs": [{"job": 7, "step": "0", "action": "send", "outcome": {"outcome": "done"},
-                  "at": "2026-12-01T09:01:00Z"}],
-        "unfinished": [8],
-    });
-    holds("AutomationRunSummary", summary);
+    // A run in a list: one that ended with a job that failed, and one
+    // whose start is gone and whose job has not ended.
+    let failing = RunSummary::of(&entries, &[]).unwrap();
+    assert!(failing.failed.is_some() && failing.finished.is_some());
+    let open = RunSummary::of(&fixtures::log()[2..], &[JobId(7)]).unwrap();
+    assert!(open.started.is_none());
+    for summary in [failing, open] {
+        holds(
+            "AutomationRunSummary",
+            serde_json::to_value(&summary).unwrap(),
+        );
+    }
     holds(
         "AutomationWaiting",
         serde_json::to_value(Waiting {

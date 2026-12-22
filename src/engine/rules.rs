@@ -825,7 +825,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownRule`].
+    /// [`Error::UnknownRule`] for no rule; [`Error::Database`] when the
+    /// database fails.
     pub async fn rule_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<Rule, Error> {
         let row: Option<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE r.id = $1"))
             .bind(rule.0)

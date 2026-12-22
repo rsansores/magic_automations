@@ -460,15 +460,61 @@ fn added(cost: Cost, more: Cost) -> Cost {
 }
 
 /// A key as one text, as the package's `keyId` writes it: its values as
-/// JSON, a whole double without its decimals, as JavaScript writes one.
+/// JSON, as JavaScript's `JSON.stringify` writes what `JSON.parse` read of
+/// them — every number a double, written as JavaScript writes one. An
+/// integer past 2^53 is the double nearest it, in both folds: two such
+/// keys a double does not tell apart are one row.
 fn key_id(key: &[Value]) -> String {
-    let values = key.iter().map(|value| match value {
-        Value::Double(d) if d.fract() == 0.0 && d.abs() < 1e15 => {
-            serde_json::Value::from(*d as i64)
+    let values: Vec<String> = key
+        .iter()
+        .map(|value| match value {
+            Value::Int(i) => js_number(*i as f64),
+            Value::Double(d) => js_number(*d),
+            other => super::log::json(other).to_string(),
+        })
+        .collect();
+    format!("[{}]", values.join(","))
+}
+
+/// `n` as JavaScript writes a number: its shortest digits, with no
+/// exponent from 10^-6 up to 10^21, and `null` for what is no number, as
+/// `JSON.stringify` writes it.
+fn js_number(n: f64) -> String {
+    if !n.is_finite() {
+        return "null".to_owned();
+    }
+    if n == 0.0 {
+        return "0".to_owned();
+    }
+    let scientific = format!("{:e}", n.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("`{:e}` writes an exponent");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let point = exponent.parse::<i32>().expect("an exponent") + 1;
+    let written = if k <= point && point <= 21 {
+        format!("{digits}{}", "0".repeat((point - k) as usize))
+    } else if 0 < point && point <= 21 {
+        let (whole, fraction) = digits.split_at(point as usize);
+        format!("{whole}.{fraction}")
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat(-point as usize))
+    } else {
+        let (first, rest) = digits.split_at(1);
+        let e = point - 1;
+        let sign = if e < 0 { '-' } else { '+' };
+        if rest.is_empty() {
+            format!("{first}e{sign}{}", e.abs())
+        } else {
+            format!("{first}.{rest}e{sign}{}", e.abs())
         }
-        other => super::log::json(other),
-    });
-    serde_json::Value::Array(values.collect()).to_string()
+    };
+    if n < 0.0 {
+        format!("-{written}")
+    } else {
+        written
+    }
 }
 
 /// A moment in milliseconds since the epoch, as JavaScript's `Date.parse`
@@ -492,8 +538,9 @@ mod millis {
     }
 }
 
-/// A run in a list ([`Engine::run_summaries`]): how it started and ended
-/// and what became of each of its jobs last, without the rows it decided.
+/// A run in a list ([`Engine::run_summaries`]): how it started and ended,
+/// and how many of its jobs ended how — of a size that does not grow with
+/// the rows the run decided nor with the jobs it made.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct RunSummary {
@@ -503,8 +550,8 @@ pub struct RunSummary {
     pub rule: RuleId,
     /// The version that ran.
     pub version: i32,
-    /// When its first entry read was logged: its start, but for a run whose
-    /// start is no longer in the log.
+    /// When the first of its entries the log still keeps was logged: its
+    /// start, unless the log no longer has it.
     #[serde(with = "moment")]
     pub first: SystemTime,
     /// What set it off; none when its start is no longer in the log.
@@ -523,12 +570,17 @@ pub struct RunSummary {
     pub not_readable: Option<u64>,
     /// How many rows fired, once it ended.
     pub fired: Option<u64>,
-    /// What became of each of its jobs last, in the order each first had
-    /// an outcome; a job with none yet is not among them.
-    pub jobs: Vec<JobSummary>,
-    /// Its jobs that have not ended yet: they wait to run, run, or wait for
-    /// an answer or a moment — those with no outcome yet among them.
-    pub unfinished: Vec<JobId>,
+    /// How many of its jobs that have ended ended each way, by the name of
+    /// their last outcome (`done`, `dead`, `cancelled`…, as an
+    /// [`Outcome`]'s `outcome` says it); a job not ended yet is counted in
+    /// `unfinished` alone, and a job with no outcome logged in neither.
+    pub ended: BTreeMap<String, u64>,
+    /// How many of its jobs have not ended yet: they wait to run, run, or
+    /// wait for an answer or a moment.
+    pub unfinished: u64,
+    /// The first of its ended jobs, in the order each first had an outcome,
+    /// whose last outcome is `dead`: what failed for good.
+    pub failed: Option<JobSummary>,
 }
 
 /// What became of a job last, as a run in a list says it.
@@ -549,11 +601,46 @@ pub struct JobSummary {
 }
 
 impl RunSummary {
-    /// The summary of `entries`, one run's start and end and each job's
-    /// last outcome, each job where it first acted.
-    fn of(entries: &[LogEntry], unfinished: Vec<JobId>) -> Option<RunSummary> {
-        let first = entries.first()?;
-        let mut summary = RunSummary {
+    /// The summary of a run's log — `entries`, of one run, as
+    /// [`Engine::log`] reads them — with `unfinished` its jobs that have
+    /// not ended yet: what [`Engine::run_summaries`] reads of the database
+    /// without the log. None for no entry.
+    #[must_use]
+    pub fn of(entries: &[LogEntry], unfinished: &[JobId]) -> Option<RunSummary> {
+        let mut entries: Vec<&LogEntry> = entries.iter().collect();
+        entries.sort_by_key(|e| e.id);
+        let mut summary = RunSummary::opened(entries.first()?);
+        summary.unfinished = unfinished.len() as u64;
+        // Each job's last outcome, in the order each first had one.
+        let mut last: Vec<(JobId, &LogEntry)> = Vec::new();
+        for entry in entries {
+            summary.read(entry);
+            if let Entry::Action { job, .. } = &entry.entry {
+                match last.iter_mut().find(|(known, _)| known == job) {
+                    Some(known) => known.1 = entry,
+                    None => last.push((*job, entry)),
+                }
+            }
+        }
+        for (job, entry) in last {
+            if unfinished.contains(&job) {
+                continue;
+            }
+            let Some(ended) = JobSummary::of(entry) else {
+                continue;
+            };
+            *summary.ended.entry(name(&ended.outcome)).or_default() += 1;
+            if summary.failed.is_none() && matches!(ended.outcome, Outcome::Dead { .. }) {
+                summary.failed = Some(ended);
+            }
+        }
+        Some(summary)
+    }
+
+    /// A summary of the run `first` is the first entry of, with nothing
+    /// else read yet.
+    fn opened(first: &LogEntry) -> RunSummary {
+        RunSummary {
             run: first.run,
             rule: first.rule,
             version: first.version,
@@ -565,57 +652,90 @@ impl RunSummary {
             evaluated: None,
             not_readable: None,
             fired: None,
-            jobs: Vec::new(),
-            unfinished,
-        };
-        for entry in entries {
-            match &entry.entry {
-                Entry::Triggered { by } => {
-                    summary.cause = Some(by.clone());
-                    summary.started = Some(entry.at);
-                }
-                Entry::Finished {
-                    evaluated,
-                    not_readable,
-                    fired,
-                    outcome,
-                } => {
-                    summary.finished = Some(entry.at);
-                    summary.outcome = Some(outcome.clone());
-                    summary.evaluated = Some(*evaluated);
-                    summary.not_readable = Some(*not_readable);
-                    summary.fired = Some(*fired);
-                }
-                Entry::Action {
-                    job,
-                    step,
-                    action,
-                    outcome,
-                } => {
-                    let last = JobSummary {
-                        job: *job,
-                        step: step.clone(),
-                        action: action.clone(),
-                        outcome: outcome.clone(),
-                        at: entry.at,
-                    };
-                    match summary.jobs.iter_mut().find(|j| j.job == *job) {
-                        Some(known) => *known = last,
-                        None => summary.jobs.push(last),
-                    }
-                }
-                _ => {}
-            }
+            ended: BTreeMap::new(),
+            unfinished: 0,
+            failed: None,
         }
-        Some(summary)
+    }
+
+    /// What `entry` says of the run's start or end.
+    fn read(&mut self, entry: &LogEntry) {
+        match &entry.entry {
+            Entry::Triggered { by } => {
+                self.cause = Some(by.clone());
+                self.started = Some(entry.at);
+            }
+            Entry::Finished {
+                evaluated,
+                not_readable,
+                fired,
+                outcome,
+            } => {
+                self.finished = Some(entry.at);
+                self.outcome = Some(outcome.clone());
+                self.evaluated = Some(*evaluated);
+                self.not_readable = Some(*not_readable);
+                self.fired = Some(*fired);
+            }
+            _ => {}
+        }
     }
 }
+
+impl JobSummary {
+    /// The job an action's `entry` says the outcome of.
+    fn of(entry: &LogEntry) -> Option<JobSummary> {
+        let Entry::Action {
+            job,
+            step,
+            action,
+            outcome,
+        } = &entry.entry
+        else {
+            return None;
+        };
+        Some(JobSummary {
+            job: *job,
+            step: step.clone(),
+            action: action.clone(),
+            outcome: outcome.clone(),
+            at: entry.at,
+        })
+    }
+}
+
+/// An outcome's name, as its JSON's `outcome` says it.
+fn name(outcome: &Outcome) -> String {
+    serde_json::to_value(outcome)
+        .ok()
+        .and_then(|json| json.get("outcome")?.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// A row of a page's job tallies: a run and the name of its jobs' last
+/// outcome (none for those not ended) and how many; or, with the columns
+/// of a log row, the job that failed first.
+type Tally = (
+    i64,
+    Option<String>,
+    i64,
+    Option<i64>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<i64>,
+    Option<i32>,
+    Option<String>,
+    Option<sqlx::types::Json<serde_json::Value>>,
+);
 
 impl Engine {
     /// Each of `runs` of `rule` as a list shows it ([`RunSummary`]), in
     /// the order of `runs`; a run of another rule, or with nothing logged,
-    /// is left out. Two statements for the whole page: the starts, ends
-    /// and each job's last outcome, and the jobs not ended.
+    /// is left out. Two statements for the whole page, each bounded by the
+    /// runs asked and read through the indexes of the schema's version 7:
+    /// the runs' starts, ends and first entries, a few rows a run; and
+    /// their jobs' last outcomes, counted in the database, with the first
+    /// that failed — what it reads grows with the jobs a run made, never
+    /// with the rows it decided, and what it answers with neither.
     ///
     /// # Errors
     ///
@@ -626,62 +746,103 @@ impl Engine {
         runs: &[RunId],
     ) -> Result<Vec<RunSummary>, Error> {
         let ids: Vec<i64> = runs.iter().map(|r| r.0).collect();
-        // A run's start and end, and each of its jobs' last outcome, where
-        // the job first had one.
+        // Each run's start and end (`log_run_ends`), and its first entry
+        // the log keeps (`log_run`, one row a run).
         let rows: Vec<Read> = sqlx::query_as(&format!(
-            "SELECT {COLUMNS} FROM ( \
-                 SELECT {COLUMNS}, id AS first FROM magic_automations.log \
-                  WHERE rule_id = $1 AND run = ANY($2) \
-                    AND entry->>'kind' IN ('triggered', 'finished') \
-                 UNION ALL \
-                 (SELECT DISTINCT ON (run, entry->>'job') {COLUMNS}, \
-                         min(id) OVER (PARTITION BY run, entry->>'job') AS first \
-                    FROM magic_automations.log \
-                   WHERE rule_id = $1 AND run = ANY($2) AND entry->>'kind' = 'action' \
-                   ORDER BY run, entry->>'job', id DESC) \
-             ) entries ORDER BY run, first"
+            "SELECT {COLUMNS} FROM magic_automations.log \
+              WHERE rule_id = $1 AND run = ANY($2) \
+                AND entry->>'kind' IN ('triggered', 'finished') \
+             UNION ALL \
+             SELECT f.* FROM unnest($2::bigint[]) AS r(run) \
+              CROSS JOIN LATERAL (SELECT {COLUMNS} FROM magic_automations.log l \
+                                   WHERE l.run = r.run ORDER BY l.id LIMIT 1) f \
+              WHERE f.rule_id = $1"
         ))
         .bind(rule.0)
         .bind(&ids)
         .fetch_all(self.pool())
         .await?;
-        let unfinished: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT run, id FROM magic_automations.jobs \
-              WHERE rule_id = $1 AND run = ANY($2) \
-                AND state IN ('pending', 'running', 'waiting') \
-              ORDER BY run, id",
+        // Each ended job's last outcome (`log_run_actions`) counted by its
+        // name, the first that failed for good, and the jobs not ended
+        // (`jobs_run`) counted.
+        let tallies: Vec<Tally> = sqlx::query_as(
+            "WITH open AS ( \
+                 SELECT run, id FROM magic_automations.jobs \
+                  WHERE rule_id = $1 AND run = ANY($2) \
+                    AND state IN ('pending', 'running', 'waiting')), \
+             last AS ( \
+                 SELECT DISTINCT ON (l.run, l.entry->>'job') \
+                        l.id, l.at, l.run, l.rule_id, l.version, l.subject, l.entry, \
+                        min(l.id) OVER w AS first_id \
+                   FROM magic_automations.log l \
+                  WHERE l.rule_id = $1 AND l.run = ANY($2) AND l.entry->>'kind' = 'action' \
+                    AND NOT EXISTS (SELECT 1 FROM open o \
+                                     WHERE o.id = (l.entry->>'job')::bigint) \
+                 WINDOW w AS (PARTITION BY l.run, l.entry->>'job') \
+                  ORDER BY l.run, l.entry->>'job', l.id DESC) \
+             SELECT run, coalesce(entry->'outcome'->>'outcome', ''), count(*), \
+                    NULL::bigint, NULL::timestamptz, NULL::bigint, NULL::int, NULL::text, \
+                    NULL::jsonb \
+               FROM last GROUP BY 1, 2 \
+             UNION ALL \
+             SELECT run, NULL, count(*), NULL, NULL, NULL, NULL, NULL, NULL \
+               FROM open GROUP BY run \
+             UNION ALL \
+             (SELECT DISTINCT ON (run) run, NULL, 0, id, at, rule_id, version, subject, entry \
+                FROM last WHERE entry->'outcome'->>'outcome' = 'dead' \
+               ORDER BY run, first_id)",
         )
         .bind(rule.0)
         .bind(&ids)
         .fetch_all(self.pool())
         .await?;
-        let mut by_run: HashMap<RunId, Vec<LogEntry>> = HashMap::new();
-        for entry in super::log::entries(rows)? {
-            by_run.entry(entry.run).or_default().push(entry);
+        let mut by_run: HashMap<RunId, RunSummary> = HashMap::new();
+        let mut entries = super::log::entries(rows)?;
+        entries.sort_by_key(|e| e.id);
+        entries.dedup_by_key(|e| e.id);
+        for entry in &entries {
+            by_run
+                .entry(entry.run)
+                .or_insert_with(|| RunSummary::opened(entry))
+                .read(entry);
         }
-        let mut waiting: HashMap<RunId, Vec<JobId>> = HashMap::new();
-        for (run, job) in unfinished {
-            waiting.entry(RunId(run)).or_default().push(JobId(job));
+        for (run, name, count, id, at, rule_id, version, subject, entry) in tallies {
+            let Some(summary) = by_run.get_mut(&RunId(run)) else {
+                continue;
+            };
+            let count = u64::try_from(count).unwrap_or_default();
+            match (name, id, at, rule_id, version, entry) {
+                (_, Some(id), Some(at), Some(rule_id), Some(version), Some(entry)) => {
+                    let read = (id, at, run, rule_id, version, subject, entry);
+                    let failed = super::log::entries(vec![read])?;
+                    summary.failed = failed.first().and_then(JobSummary::of);
+                }
+                (Some(name), ..) => {
+                    summary.ended.insert(name, count);
+                }
+                (None, ..) => summary.unfinished = count,
+            }
         }
-        Ok(runs
-            .iter()
-            .filter_map(|run| {
-                let entries = by_run.remove(run)?;
-                RunSummary::of(&entries, waiting.remove(run).unwrap_or_default())
-            })
-            .collect())
+        Ok(runs.iter().filter_map(|run| by_run.remove(run)).collect())
     }
 
     /// The jobs `runs` of `rule` made, whatever became of them, by run and
-    /// then by id: where each sits in the rule, and whether it has ended.
-    /// A job the engine pruned ([`Engine::prune`]) is not among them.
+    /// then by id, `limit` of them at most: where each sits in the rule,
+    /// and whether it has ended. Read through the index of the schema's
+    /// version 7 by rule and run. A job the engine pruned
+    /// ([`Engine::prune`]) is not among them.
     ///
     /// # Errors
     ///
     /// [`Error::Database`].
-    pub async fn run_jobs(&self, rule: RuleId, runs: &[RunId]) -> Result<Vec<Job>, Error> {
+    pub async fn run_jobs(
+        &self,
+        rule: RuleId,
+        runs: &[RunId],
+        limit: u32,
+    ) -> Result<Vec<Job>, Error> {
         let ids: Vec<i64> = runs.iter().map(|r| r.0).collect();
-        super::jobs::of_runs(self.pool(), rule, &ids).await
+        super::jobs::of_runs(self.pool(), rule, &ids, limit).await
     }
 }
 
@@ -792,6 +953,35 @@ mod tests {
         assert_eq!(key_id(&[Value::Double(2.0)]), "[2]");
         assert_eq!(key_id(&[Value::Double(2.5)]), "[2.5]");
         assert_eq!(key_id(&[]), "[]");
+        // What `JSON.stringify(JSON.parse(…))` answers of each, in Node.
+        for (value, javascript) in [
+            (Value::Int(9_007_199_254_740_993), "9007199254740992"),
+            (Value::Int(i64::MAX), "9223372036854776000"),
+            (Value::Int(i64::MIN), "-9223372036854776000"),
+            (Value::Double(1e15), "1000000000000000"),
+            (Value::Double(1e21), "1e+21"),
+            (Value::Double(1.5e-7), "1.5e-7"),
+            (Value::Double(0.000001), "0.000001"),
+            (
+                Value::Double(123_456_789_012_345_680_000.0),
+                "123456789012345680000",
+            ),
+            (Value::Double(1e300), "1e+300"),
+            (Value::Double(-0.0), "0"),
+            (Value::Double(5e-324), "5e-324"),
+            (Value::Double(-1.25e-9), "-1.25e-9"),
+            (Value::Double(f64::NAN), "null"),
+        ] {
+            assert_eq!(key_id(&[value]), format!("[{javascript}]"));
+        }
+        assert_eq!(
+            key_id(&[
+                Value::String("a\"\u{1}é".into()),
+                Value::Bool(true),
+                Value::Null
+            ]),
+            r#"["a\"\u0001é",true,null]"#
+        );
     }
 
     #[test]
@@ -801,9 +991,9 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_says_each_jobs_last_outcome_where_it_first_had_one() {
-        let failed = Outcome::Dead {
-            reason: "no".into(),
+    fn a_summary_counts_each_jobs_last_outcome_and_names_the_first_that_failed() {
+        let dead = |reason: &str| Outcome::Dead {
+            reason: reason.into(),
         };
         let entries = [
             entry(
@@ -815,33 +1005,52 @@ mod tests {
                 },
             ),
             entry(2, 41, Some(1), action(7, Outcome::StillHolds)),
-            entry(3, 41, Some(2), action(8, failed.clone())),
-            entry(4, 41, Some(1), action(7, done())),
+            entry(3, 41, Some(2), action(8, dead("first"))),
+            entry(4, 41, Some(3), action(6, dead("second"))),
+            entry(5, 41, Some(1), action(7, done())),
+            entry(6, 41, Some(4), action(9, dead("not ended: retried"))),
             entry(
-                5,
+                7,
                 41,
                 None,
                 Entry::Finished {
-                    evaluated: 2,
+                    evaluated: 4,
                     not_readable: 0,
-                    fired: 2,
+                    fired: 4,
                     outcome: RunOutcome::Completed,
                 },
             ),
         ];
-        let summary = RunSummary::of(&entries, vec![JobId(9)]).unwrap();
-        assert_eq!(summary.started, Some(at(1)));
-        assert_eq!(summary.finished, Some(at(5)));
-        assert_eq!(summary.fired, Some(2));
+        let summary = RunSummary::of(&entries, &[JobId(9), JobId(10)]).unwrap();
+        assert_eq!((summary.first, summary.started), (at(1), Some(at(1))));
+        assert_eq!(summary.finished, Some(at(7)));
+        assert_eq!(summary.fired, Some(4));
         assert_eq!(
-            summary
-                .jobs
-                .iter()
-                .map(|j| (j.job, j.outcome.clone(), j.at))
-                .collect::<Vec<_>>(),
-            [(JobId(7), done(), at(4)), (JobId(8), failed, at(3))]
+            summary.ended,
+            BTreeMap::from([("done".into(), 1), ("dead".into(), 2)])
         );
-        assert_eq!(summary.unfinished, [JobId(9)]);
-        assert_eq!(RunSummary::of(&[], Vec::new()), None);
+        assert_eq!(summary.unfinished, 2);
+        let failed = summary.failed.unwrap();
+        assert_eq!(
+            (failed.job, failed.outcome, failed.at),
+            (JobId(8), dead("first"), at(3)),
+            "the first to have an outcome of those that failed"
+        );
+        assert_eq!(RunSummary::of(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_run_whose_start_is_gone_is_summarized_from_its_first_entry_kept() {
+        let entries = [
+            entry(9, 41, Some(1), action(7, done())),
+            entry(4, 41, Some(1), action(7, Outcome::StillHolds)),
+        ];
+        let summary = RunSummary::of(&entries, &[]).unwrap();
+        assert_eq!(
+            (summary.first, summary.started, summary.cause),
+            (at(4), None, None),
+            "the earliest entry, not its job's last"
+        );
+        assert_eq!(summary.ended, BTreeMap::from([("done".into(), 1)]));
     }
 }

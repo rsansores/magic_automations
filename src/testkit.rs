@@ -9,6 +9,18 @@
 //! application's tests stop reading and writing the schema
 //! `magic_automations` by hand, and keep working when a release changes it.
 //!
+//! **Enable it under `[dev-dependencies]` only**, never under
+//! `[dependencies]` — nor in a crate a production build depends on, where
+//! a workspace's feature unification would turn it on there too. Each
+//! function here writes the engine's tables with no check: it moves every
+//! job of a rule, decides whether a row fires, plants history, and
+//! `snapshot` reads every owner's rules and jobs.
+//!
+//! ```toml
+//! [dev-dependencies]
+//! magic_automations = { version = "0.26", features = ["testkit"] }
+//! ```
+//!
 //! ```no_run
 //! # async fn example(pool: sqlx::PgPool, rule: magic_automations::engine::RuleId) {
 //! use magic_automations::{engine::Entry, testkit, Value};

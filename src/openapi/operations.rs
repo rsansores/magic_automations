@@ -7,6 +7,7 @@
 use super::OperationInputs;
 use crate::engine::Method;
 use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashSet};
 
 /// The key of an operation's input that holds its body.
 pub const BODY: &str = "body";
@@ -27,6 +28,9 @@ pub struct OfferedOperation {
     pub input: Value,
     /// Whether it takes a body.
     pub has_body: bool,
+    /// The fields its body takes, read through the document's
+    /// `#/components/schemas/…` and `allOf`; none when its body takes any.
+    body_fields: Option<BTreeSet<String>>,
 }
 
 /// Why an action's input is none of an operation's
@@ -60,12 +64,13 @@ impl OfferedOperation {
         routes
             .into_iter()
             .filter_map(|(method, path)| {
-                offered(document, method, path).map(|(name, input, has_body)| OfferedOperation {
-                    name,
+                offered(document, method, path).map(|offer| OfferedOperation {
+                    name: offer.name,
                     method: method.to_owned(),
                     path: path.to_owned(),
-                    input,
-                    has_body,
+                    input: offer.input,
+                    has_body: offer.has_body,
+                    body_fields: offer.body_fields,
                 })
             })
             .collect()
@@ -113,9 +118,9 @@ impl OfferedOperation {
             return Some(InputRefusal::NoChanges);
         }
         let body = arguments.get(BODY).and_then(Value::as_object)?;
-        let fields = self.input["properties"][BODY]["properties"].as_object()?;
+        let fields = self.body_fields.as_ref()?;
         body.keys()
-            .find(|key| !fields.contains_key(*key))
+            .find(|key| !fields.contains(*key))
             .map(|key| InputRefusal::Unknown(format!("{BODY}.{key}")))
     }
 
@@ -150,31 +155,41 @@ impl OperationInputs {
     }
 }
 
+/// An operation as [`offered`] reads it.
+struct Offer {
+    name: String,
+    input: Value,
+    has_body: bool,
+    body_fields: Option<BTreeSet<String>>,
+}
+
 /// The operation `method` `path` of `document` as an action asks for it:
-/// its id, its input and whether it takes a body; none when it is no write
-/// an action may ask for.
-fn offered(document: &Value, method: &str, path: &str) -> Option<(String, Value, bool)> {
+/// its id, its input, whether it takes a body and the fields it does; none
+/// when it is no write an action may ask for.
+fn offered(document: &Value, method: &str, path: &str) -> Option<Offer> {
     if !matches!(method, "POST" | "PUT" | "PATCH") {
         return None;
     }
-    let op = document["paths"]
-        .get(path)?
-        .get(method.to_ascii_lowercase())?;
+    let item = document["paths"].get(path)?;
+    let op = item.get(method.to_ascii_lowercase())?;
     let id = op["operationId"].as_str()?;
     let body = &op["requestBody"]["content"];
     if !(body.is_null() || body.get("application/json").is_some()) {
         return None;
     }
-    if holds_a_secret(document, &body["application/json"]["schema"], 0) {
+    let body_schema = &body["application/json"]["schema"];
+    if holds_a_secret(document, body_schema, &mut HashSet::new()) {
         return None;
     }
     let mut properties = Map::new();
     let mut required = Vec::new();
-    for param in op["parameters"].as_array().into_iter().flatten() {
+    for param in parameters(document, item, op) {
         if !matches!(param["in"].as_str(), Some("path" | "query")) {
             continue;
         }
-        let name = param["name"].as_str().unwrap_or_default();
+        let Some(name) = param["name"].as_str().filter(|name| !name.is_empty()) else {
+            continue;
+        };
         let mut schema = param["schema"].clone();
         schema["description"] = param["description"].clone();
         properties.insert(name.to_owned(), schema);
@@ -182,8 +197,9 @@ fn offered(document: &Value, method: &str, path: &str) -> Option<(String, Value,
             required.push(Value::from(name));
         }
     }
-    if !body.is_null() {
-        let mut schema = body["application/json"]["schema"].clone();
+    let has_body = !body.is_null();
+    if has_body {
+        let mut schema = body_schema.clone();
         schema["description"] = json!("What the operation is sent.");
         properties.insert(BODY.into(), schema);
         if op["requestBody"]["required"].as_bool().unwrap_or(false) {
@@ -199,32 +215,105 @@ fn offered(document: &Value, method: &str, path: &str) -> Option<(String, Value,
         "required": required,
         "additionalProperties": false,
     });
-    Some((id.to_owned(), input, !body.is_null()))
+    Some(Offer {
+        name: id.to_owned(),
+        input,
+        has_body,
+        body_fields: if has_body {
+            fields_of(document, body_schema, &mut HashSet::new())
+        } else {
+            None
+        },
+    })
+}
+
+/// The parameters of `op`: those its path `item` declares for all its
+/// operations, then its own — one of its own takes the place of the path's
+/// of the same name and place — each `#/components/parameters/…` read
+/// where it is named. One that names nothing it can read is passed over.
+fn parameters<'d>(document: &'d Value, item: &'d Value, op: &'d Value) -> Vec<&'d Value> {
+    let resolved = |param: &'d Value| -> Option<&'d Value> {
+        match param.get("$ref").and_then(Value::as_str) {
+            Some(reference) => reference
+                .strip_prefix("#/components/parameters/")
+                .and_then(|name| document["components"]["parameters"].get(name)),
+            None => Some(param),
+        }
+    };
+    let own: Vec<&Value> = op["parameters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(resolved)
+        .collect();
+    let same = |a: &Value, b: &Value| a["name"] == b["name"] && a["in"] == b["in"];
+    let shared = item["parameters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(resolved)
+        .filter(|param| !own.iter().any(|o| same(o, param)));
+    shared.chain(own.iter().copied()).collect()
+}
+
+/// The fields an object `schema` takes, its `$ref`s to
+/// `#/components/schemas/…` and its `allOf` read: none when it takes any —
+/// it says no `properties`, allows others, or names what cannot be read.
+fn fields_of<'d>(
+    document: &'d Value,
+    schema: &'d Value,
+    seen: &mut HashSet<&'d str>,
+) -> Option<BTreeSet<String>> {
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        let name = reference.strip_prefix("#/components/schemas/")?;
+        if !seen.insert(name) {
+            return Some(BTreeSet::new());
+        }
+        return fields_of(document, document["components"]["schemas"].get(name)?, seen);
+    }
+    if !matches!(
+        schema.get("additionalProperties"),
+        None | Some(Value::Bool(false))
+    ) {
+        return None;
+    }
+    let mut fields: BTreeSet<String> = match schema.get("properties") {
+        Some(Value::Object(properties)) => properties.keys().cloned().collect(),
+        Some(_) => return None,
+        None if schema.get("allOf").is_some() => BTreeSet::new(),
+        None => return None,
+    };
+    for part in schema["allOf"].as_array().into_iter().flatten() {
+        fields.extend(fields_of(document, part, seen)?);
+    }
+    Some(fields)
 }
 
 /// Whether `schema` — or any schema it holds or names — has a field its
 /// document marks `writeOnly`: a credential the API takes and never
-/// answers.
-fn holds_a_secret(document: &Value, schema: &Value, depth: usize) -> bool {
-    if depth > 16 {
-        return false;
-    }
-    let held = |s: &Value| holds_a_secret(document, s, depth + 1);
+/// answers. A `$ref` that cannot be read might: it counts as one. Each
+/// component is read once (`seen`): a cycle names nothing new.
+fn holds_a_secret<'d>(document: &'d Value, schema: &'d Value, seen: &mut HashSet<&'d str>) -> bool {
     match schema {
         Value::Object(fields) => {
             if fields.get("writeOnly") == Some(&Value::Bool(true)) {
                 return true;
             }
-            if let Some(name) = fields
-                .get("$ref")
-                .and_then(Value::as_str)
-                .and_then(|r| r.strip_prefix("#/components/schemas/"))
-            {
-                return held(&document["components"]["schemas"][name]);
+            if let Some(reference) = fields.get("$ref").and_then(Value::as_str) {
+                let Some(name) = reference.strip_prefix("#/components/schemas/") else {
+                    return true;
+                };
+                if !seen.insert(name) {
+                    return false;
+                }
+                return match document["components"]["schemas"].get(name) {
+                    Some(named) => holds_a_secret(document, named, seen),
+                    None => true,
+                };
             }
-            fields.values().any(held)
+            fields.values().any(|s| holds_a_secret(document, s, seen))
         }
-        Value::Array(items) => items.iter().any(held),
+        Value::Array(items) => items.iter().any(|s| holds_a_secret(document, s, seen)),
         _ => false,
     }
 }
@@ -285,16 +374,73 @@ mod tests {
                     "post": {"operationId": "upload", "requestBody": {"content": {
                         "multipart/form-data": {"schema": {"type": "object"}}}}}
                 },
-                "/api/orders/{id}/assign": {"patch": {}}
+                "/api/orders/{id}/assign": {"patch": {}},
+                "/api/orders/{order}/notes": {
+                    "parameters": [
+                        {"$ref": "#/components/parameters/Order"},
+                        {"in": "query", "name": "notify", "schema": {"type": "boolean"}}
+                    ],
+                    "post": {
+                        "operationId": "add_note",
+                        "parameters": [
+                            {"in": "query", "name": "notify", "required": true,
+                             "description": "Whether to tell them.", "schema": {"type": "boolean"}},
+                            {"in": "query", "schema": {"type": "string"}},
+                            {"$ref": "#/components/parameters/Nowhere"}
+                        ],
+                        "requestBody": {"content": {"application/json": {"schema": {"allOf": [
+                            {"$ref": "#/components/schemas/Note"},
+                            {"type": "object", "properties": {"pinned": {"type": "boolean"}}}
+                        ]}}}}
+                    }
+                },
+                "/api/trees": {
+                    "post": {"operationId": "plant", "requestBody": {"content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/Node"}}}}}
+                },
+                "/api/deep": {
+                    "post": {"operationId": "deep", "requestBody": {"content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/D0"}}}}}
+                },
+                "/api/elsewhere": {
+                    "post": {"operationId": "elsewhere", "requestBody": {"content": {
+                        "application/json": {"schema": {"$ref": "other.json#/Thing"}}}}}
+                }
             },
-            "components": {"schemas": {
-                "Hold": {"type": "object", "properties": {"reason": {"type": "string"}}},
-                "Password": {"type": "object", "properties": {"secret": {"type": "string", "writeOnly": true}}}
-            }}
+            "components": {
+                "schemas": deep_components(),
+                "parameters": {
+                    "Order": {"in": "path", "name": "order", "required": true,
+                              "description": "The order.", "schema": {"type": "integer"}}
+                }
+            }
         })
     }
 
-    fn routes() -> [(&'static str, &'static str); 7] {
+    /// The shop's schemas, among them a tree node that names itself in
+    /// many places, and a secret 40 components down.
+    fn deep_components() -> Value {
+        let mut schemas = json!({
+            "Hold": {"type": "object", "properties": {"reason": {"type": "string"}}},
+            "Password": {"type": "object", "properties": {"secret": {"type": "string", "writeOnly": true}}},
+            "Note": {"type": "object", "properties": {"text": {"type": "string"}}},
+            "Node": {"type": "object", "properties": {
+                "name": {"type": "string"},
+                "parent": {"$ref": "#/components/schemas/Node"},
+                "first": {"$ref": "#/components/schemas/Node"},
+                "next": {"$ref": "#/components/schemas/Node"},
+                "children": {"type": "array", "items": {"$ref": "#/components/schemas/Node"}}
+            }},
+            "D40": {"type": "object", "properties": {"token": {"type": "string", "writeOnly": true}}}
+        });
+        for depth in 0..40 {
+            schemas[format!("D{depth}")] = json!({"type": "object", "properties": {
+                "inner": {"$ref": format!("#/components/schemas/D{}", depth + 1)}}});
+        }
+        schemas
+    }
+
+    fn routes() -> [(&'static str, &'static str); 11] {
         [
             ("POST", "/api/customers/{id}/hold"),
             ("POST", "/api/customers"),
@@ -303,6 +449,10 @@ mod tests {
             ("POST", "/api/files"),
             ("PATCH", "/api/orders/{id}/assign"),
             ("POST", "/api/nowhere"),
+            ("POST", "/api/orders/{order}/notes"),
+            ("POST", "/api/trees"),
+            ("POST", "/api/deep"),
+            ("POST", "/api/elsewhere"),
         ]
     }
 
@@ -310,7 +460,11 @@ mod tests {
     fn an_operation_is_offered_with_its_parameters_and_body_as_one_input() {
         let offered = OfferedOperation::of_document(&document(), routes());
         let names: Vec<&str> = offered.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(names, ["hold_customer", "create_customer"]);
+        assert_eq!(
+            names,
+            ["hold_customer", "create_customer", "add_note", "plant"],
+            "a secret however deep, or behind a reference it cannot read, holds an operation back"
+        );
         assert_eq!(
             offered[0].input,
             json!({
@@ -328,7 +482,49 @@ mod tests {
         assert!(offered[0].has_body);
         assert_eq!(offered[1].input["required"], json!([]));
         let inputs = OperationInputs::offered(&offered);
-        assert_eq!(inputs.inputs.len(), 2);
+        assert_eq!(inputs.inputs.len(), 4);
+    }
+
+    #[test]
+    fn an_operation_takes_its_paths_parameters_and_those_it_names() {
+        let offered = OfferedOperation::of_document(&document(), routes());
+        let note = &offered[2];
+        assert_eq!(
+            note.input["properties"],
+            json!({
+                "order": {"type": "integer", "description": "The order."},
+                "notify": {"type": "boolean", "description": "Whether to tell them."},
+                "body": {"allOf": [
+                    {"$ref": "#/components/schemas/Note"},
+                    {"type": "object", "properties": {"pinned": {"type": "boolean"}}}
+                ], "description": "What the operation is sent."}
+            }),
+            "the operation's own `notify` over its path's; one with no name, or that names nothing, passed over"
+        );
+        assert_eq!(note.input["required"], json!(["order", "notify"]));
+        assert_eq!(
+            note.refusal(
+                &json!({"order": 1, "notify": true, "body": {"text": "x", "pinned": true}}),
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            note.refusal(
+                &json!({"order": 1, "notify": true, "body": {"txt": "x"}}),
+                &[]
+            ),
+            Some(InputRefusal::Unknown("body.txt".into()))
+        );
+        let plant = &offered[3];
+        assert_eq!(
+            plant.refusal(&json!({"body": {"name": "oak", "children": []}}), &[]),
+            None
+        );
+        assert_eq!(
+            plant.refusal(&json!({"body": {"colour": "green"}}), &[]),
+            Some(InputRefusal::Unknown("body.colour".into()))
+        );
     }
 
     #[test]
@@ -385,7 +581,11 @@ mod tests {
             refused(json!({"id": "{{id}}"})),
             Some(InputRefusal::NoChanges)
         );
-        // The body's fields are its schema's, read where it names one inline.
+        assert_eq!(
+            refused(json!({"id": "{{id}}", "body": {"reasn": "late"}})),
+            Some(InputRefusal::Unknown("body.reasn".into())),
+            "the body's fields read through the component it names"
+        );
         let create = &offered[1];
         assert_eq!(
             create.refusal(&json!({"body": {"name": "Ann", "age": 3}}), &[]),

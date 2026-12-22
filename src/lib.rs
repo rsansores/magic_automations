@@ -105,6 +105,8 @@
 //! - `testkit`: `testkit`, what an application's tests do to the engine's
 //!   tables that the engine never would — plant a run's log and firings,
 //!   hold a row, age a rule's jobs, snapshot every rule, version and job.
+//!   Enabled under `[dev-dependencies]` only: it writes the engine's tables
+//!   with no check.
 //!
 //! # Public dependencies
 //!

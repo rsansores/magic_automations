@@ -592,7 +592,9 @@ fn neutral(formatting: &Formatting) -> String {
 /// as [`Neutral`] does.
 ///
 /// - `money`: the sign before the currency, the cents rounded half away
-///   from zero, a zero never signed: `-$48,320.50`, `$0.00`.
+///   from zero, a zero never signed: `-$48,320.50`, `$0.00`. A whole
+///   number is written whole however large; a double that is no number, or
+///   of more cents than it holds exactly (2^53), as [`Neutral`] writes it.
 /// - `number`: a whole number grouped, `48,320`; a decimal grouped with
 ///   its decimals as it holds them, `48,320.5`.
 /// - `date` and `datetime`: as their patterns say, `07/12/2026` and
@@ -691,14 +693,27 @@ impl Grouped {
     /// [`Neutral`] does.
     fn written(&self, formatting: &Formatting) -> Option<String> {
         let number = match formatting.value {
-            Value::Int(i) => Some(i as f64),
             Value::Double(d) => Some(d),
             _ => None,
         };
         match formatting.format {
             Format::Money => {
+                if let Value::Int(i) = formatting.value {
+                    let sign = if i < 0 { "-" } else { "" };
+                    return Some(format!(
+                        "{sign}{}{}{}00",
+                        self.currency,
+                        self.grouped(i.unsigned_abs()),
+                        self.decimal
+                    ));
+                }
                 let n = number?;
                 let cents = (n.abs() * 100.0).round();
+                // Past 2^53 cents a double holds no exact cent: written as
+                // `Neutral` writes it, as is what is no number.
+                if !cents.is_finite() || cents > 9_007_199_254_740_992.0 {
+                    return None;
+                }
                 let sign = if n < 0.0 && cents > 0.0 { "-" } else { "" };
                 let whole = (cents / 100.0).trunc() as u64;
                 let fraction = (cents % 100.0) as u64;
@@ -992,6 +1007,29 @@ mod tests {
         assert_eq!(mx(Format::Number, Value::Double(1e300)), 1e300.to_string());
         assert_eq!(mx(Format::Percent, Value::Double(0.155)), "15.5%");
         assert_eq!(mx(Format::Money, Value::String("x".into())), "");
+        let as_neutral = |value: Value| {
+            let formatting = Formatting::new("acme", Format::Money, value, 0);
+            assert_eq!(mexico.written(&formatting), None);
+            neutral(&formatting)
+        };
+        for amount in [f64::NAN, f64::INFINITY, 1e20, -1e14] {
+            as_neutral(Value::Double(amount));
+        }
+        // An amount whole is written whole, however large.
+        assert_eq!(
+            mx(Format::Money, Value::Int(i64::MAX)),
+            "$9,223,372,036,854,775,807.00"
+        );
+        assert_eq!(
+            mx(Format::Money, Value::Int(i64::MIN)),
+            "-$9,223,372,036,854,775,808.00"
+        );
+        assert_eq!(mx(Format::Money, Value::Int(0)), "$0.00");
+        assert_eq!(
+            mx(Format::Money, Value::Double(90_071_992_547_409.0)),
+            "$90,071,992,547,409.00",
+            "the most a double holds to the cent"
+        );
         // 2026-12-07T15:30:00Z, six hours west.
         let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_796_657_400);
         assert_eq!(

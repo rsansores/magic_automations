@@ -2,6 +2,7 @@
 
 ## 0.26.0 — unreleased
 
+**Breaking: the schema's version 7**, and a change to the log's JSON.
 What an application wired the engine with by hand — folding a run's log on
 the server, reading the engine's tables for its lists and its tests,
 writing money and dates for a locale, reading the writes an execute action
@@ -17,21 +18,38 @@ now, with the same answers.
   (`RowView`, `AiView`, `FiredView`, `JobView`, `JobMoment`,
   `DeliveryView`): a run's log folded as the Vue package's `runOf` folds
   it, field for field and in its JSON (camelCase, `started` and `finished`
-  in milliseconds); the crate's tests write the folded run as a fixture the
-  package's tests hold `runsOf` to.
-- **`Engine::run_summaries(rule, &runs)`** (`RunSummary`, `JobSummary`):
-  each run's cause, start, end, counts and its jobs' last outcomes, with
-  the jobs not finished, in two statements however many runs — a list of
-  runs without their logs. **`Engine::run_jobs(rule, &runs)`**: their jobs,
-  by run and id. **`Engine::waiting(rule)`** (`Waiting`): the follow-ups
-  and approvals that wait. **`Engine::fired_since(&rules, since)`**: how
-  often each rule fired, in one statement. **`Engine::rules_in(conn,
-  &rules)`**, and `Engine::rule_in` public: rules read in the caller's
-  transaction.
+  in milliseconds); the crate's tests write fixtures — a complete run, an
+  AI's run, and a page of a partial run and a run with an entry about no
+  row — the package's tests hold `runOf` and `runsOf` to. A row's `id` is
+  its key as JavaScript writes it: a number past 2^53 is the double
+  nearest it, in both folds.
+- **`Engine::run_summaries(rule, &runs)`** (`RunSummary`, `JobSummary`): each
+  run's cause, start, end and counts, how many of its jobs ended each way
+  (`ended`, by the name of their last outcome) and how many have not
+  (`unfinished`), and the first that failed for good (`failed`) — two
+  statements however many runs, what they read growing with the jobs a run
+  made and never with the rows it decided, what they answer with neither.
+  `first` is the run's first entry the log still keeps. **`RunSummary::of`**
+  makes the same of a run's whole log. **`Engine::run_jobs(rule, &runs,
+  limit)`**: their jobs, by run and id. **`Engine::waiting(rule)`**
+  (`Waiting`): the follow-ups and approvals that wait.
+  **`Engine::fired_since(&rules, since)`**: how often each rule fired, in
+  one statement. **`Engine::rules_in(conn, &rules)`**, and `Engine::rule_in`
+  public: rules read in the caller's transaction.
+- **Schema version 7** (`engine::SCHEMA_VERSION`, `engine::migration(7)`):
+  three indexes, no table changed — **`jobs_run`** on
+  `magic_automations.jobs (rule_id, run, id)`, for `run_jobs` and the jobs
+  not ended of `run_summaries`; and two partial indexes of
+  `magic_automations.log`, **`log_run_ends`** `(run, id)` of the
+  `triggered` and `finished` entries and **`log_run_actions`**
+  `(run, (entry->>'job'), id)` of the `action` entries, for
+  `run_summaries`.
 - **`Grouped`**, a `Formatter` set up rather than written: a currency sign,
   thousands and decimal separators, and a `strftime` pattern for a date and
-  a moment (`PatternError` for one that does not read). Neutral's way for
-  the rest.
+  a moment (`PatternError` for one that does not read). Money of a whole
+  number is written whole however large; a double that is no number or of
+  more cents than it holds exactly (2^53), and every other format, as
+  `Neutral` writes it.
 - **`Explain::summary`** (`PlanSummary`): a plan's execution time, rows,
   rows scanned sequentially and whether a conjunct runs in memory.
 - With `utoipa`, **the schemas of what the engine answers**:
@@ -42,15 +60,19 @@ now, with the same answers.
   `AutomationPlanSummary`, every type and property described.
 - With `utoipa`, **`openapi::OfferedOperation`**: the writes of an
   application's own document an execute action may run
-  (`OfferedOperation::of_document`) and the input each takes, its
-  parameters by name and its body under `openapi::BODY`; what of an input
-  it does not take (`refusal`, `InputRefusal`) and which record it changes
+  (`OfferedOperation::of_document`) and the input each takes — its
+  parameters by name, those its path declares for every operation and
+  those named in `#/components/parameters/` among them, and its body under
+  `openapi::BODY`; one with a `writeOnly` field however deep, or a `$ref`
+  it cannot read, is held back. What of an input it does not take
+  (`refusal`, `InputRefusal`, a body's fields read through
+  `#/components/schemas/` and `allOf`) and which record it changes
   (`target`). `OperationInputs::offered` makes them the execute action's
   alternatives.
-- **The `testkit` feature** (`testkit`): what an application's tests do to
-  the engine's tables that the engine never would — `run`, `log`, `fired`,
-  `hold`, `release`, `holds`, `age_jobs`, `next_tick`, `jobs_about`,
-  `snapshot`.
+- **The `testkit` feature** (`testkit`), for `[dev-dependencies]` only:
+  what an application's tests do to the engine's tables that the engine
+  never would — `run`, `log`, `fired`, `hold`, `release`, `holds`,
+  `age_jobs`, `next_tick`, `jobs_about`, `snapshot`.
 - **Vue**: Spanish is built in (`builtinMessages.es`, every key), so a
   `locale` of `es` or `es-MX` is said in Spanish with no messages of the
   host's. A `JobView` keeps its `history` (`JobMoment`: each outcome and
@@ -58,10 +80,28 @@ now, with the same answers.
   job's `step` and `action`. A run's AI answer no longer carries the
   entry's `kind`.
 
-Upgrading: a pattern that names every field of `Entry::Quiet`
-(`Entry::Quiet { job, until }`) adds `..`; an `Entry::Quiet` built by hand
-gives `step` and `action`. A host whose `es` messages were the whole
-table can drop them. No schema change.
+Upgrading:
+
+- **The schema.** A build of 0.26 refuses a database at version 6, and a
+  build of 0.25 one at version 7. `engine::install` runs the step by
+  itself; an application that runs the engine's steps in migrations of its
+  own adds one running `engine::migration(7)`. The step builds three
+  indexes, each locking its table against writes until it commits:
+  `jobs_run` reads every job, and the two of the log read the run log's
+  rows — under TimescaleDB, those of its chunks not compressed: a
+  compressed chunk takes no index, and is read by its rule as before.
+  Run it when the engine is not firing.
+- **Rust.** A pattern that names every field of `Entry::Quiet`
+  (`Entry::Quiet { job, until }`) adds `..`; an `Entry::Quiet` built by
+  hand gives `step` and `action`.
+- **TypeScript.** The package's `Entry` of `kind: 'quiet'` has `step` and
+  `action` (strings, empty for an entry logged before 0.26): a host or a
+  test that builds one adds them. A `JobView` has `history`
+  (`JobMoment[]`): one built by hand adds it.
+- **Spanish.** A host whose locale is `es` or `es-MX` sees in Spanish every
+  key it did not word itself, where it saw English: its own messages still
+  win, key by key. One whose `es` messages were the whole table can drop
+  them.
 
 ## 0.25.1 — 2026-12-17
 

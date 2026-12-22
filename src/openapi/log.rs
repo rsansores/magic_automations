@@ -1232,7 +1232,8 @@ component!(
 
 fn run_summary() -> RefOr<Schema> {
     object(
-        "A run in a list: how it started and ended, and what became of each of its jobs last.",
+        "A run in a list: how it started and ended, and how many of its jobs ended how; of a \
+         size that does not grow with the rows the run decided nor with the jobs it made.",
     )
     .property("run", of::<RunId>("The run."))
     .required("run")
@@ -1244,8 +1245,8 @@ fn run_summary() -> RefOr<Schema> {
         "first",
         moment(
             false,
-            "When its first entry read was logged: its start, but for a run whose start is no \
-             longer in the log.",
+            "When the first of its entries the log still keeps was logged: its start, unless \
+             the log no longer has it.",
         ),
     )
     .required("first")
@@ -1256,10 +1257,16 @@ fn run_summary() -> RefOr<Schema> {
     .required("cause")
     .property(
         "started",
-        moment(true, "When it started; null when its start is no longer in the log."),
+        moment(
+            true,
+            "When it started; null when its start is no longer in the log.",
+        ),
     )
     .required("started")
-    .property("finished", moment(true, "When it ended; null while it runs."))
+    .property(
+        "finished",
+        moment(true, "When it ended; null while it runs."),
+    )
     .required("finished")
     .property(
         "outcome",
@@ -1268,31 +1275,60 @@ fn run_summary() -> RefOr<Schema> {
     .required("outcome")
     .property(
         "evaluated",
-        whole_or_null(0, "How many rows its condition was evaluated for, once it ended."),
+        whole_or_null(
+            0,
+            "How many rows its condition was evaluated for, once it ended.",
+        ),
     )
     .required("evaluated")
     .property(
         "not_readable",
-        whole_or_null(0, "How many rows it names it could not read, once it ended."),
-    )
-    .required("not_readable")
-    .property("fired", whole_or_null(0, "How many rows fired, once it ended."))
-    .required("fired")
-    .property(
-        "jobs",
-        many::<JobSummary>(
-            "What became of each of its jobs last, in the order each first had an outcome.",
+        whole_or_null(
+            0,
+            "How many rows it names it could not read, once it ended.",
         ),
     )
-    .required("jobs")
+    .required("not_readable")
+    .property(
+        "fired",
+        whole_or_null(0, "How many rows fired, once it ended."),
+    )
+    .required("fired")
+    .property(
+        "ended",
+        ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .description(Some(
+                "How many of its jobs that have ended ended each way, by the name of their last \
+                 outcome: a job not ended yet is counted in `unfinished` alone, and one with no \
+                 outcome logged in neither.",
+            ))
+            .property_names(Some(
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some(OUTCOMES.iter().map(|(name, _)| *name)))
+                    .description(Some("The name of an outcome, as a job's outcome says it.")),
+            ))
+            .additional_properties(Some(whole(1, "How many jobs ended so."))),
+    )
+    .required("ended")
     .property(
         "unfinished",
-        jobs(
-            "Its jobs that have not ended yet: they wait to run, run, or wait for an answer or \
-             a moment.",
+        whole(
+            0,
+            "How many of its jobs have not ended yet: they wait to run, run, or wait for an \
+             answer or a moment.",
         ),
     )
     .required("unfinished")
+    .property(
+        "failed",
+        or_null::<JobSummary>(
+            "The first of its ended jobs, in the order each first had an outcome, whose last \
+             outcome is `dead`: what failed for good; null when none did.",
+        ),
+    )
+    .required("failed")
     .into()
 }
 

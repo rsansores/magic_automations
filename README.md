@@ -1415,9 +1415,12 @@ condition, the AI's answer, the guard, the firing and every job — its last
 outcome, its history and how far its message got — serialized as the Vue
 package's `runOf` answers it. What a list of runs shows is read without
 their logs: `Engine::run_summaries(rule, &runs)` — each run's cause, start,
-end, counts and the last outcome of each of its jobs, with the jobs not
-finished — in two statements however many runs, and
-`Engine::run_jobs(rule, &runs)` their jobs. `Engine::waiting(rule)` counts
+end and counts, how many of its jobs ended each way and how many have not,
+and the first that failed for good (`RunSummary::of` makes the same of a
+run's whole log) — in two statements however many runs, each served by
+the indexes of the schema's version 7: what they read grows with the jobs
+a run made, never with the rows it decided, and what they answer with
+neither. `Engine::run_jobs(rule, &runs, limit)` reads their jobs. `Engine::waiting(rule)` counts
 the follow-ups and approvals that wait, `Engine::fired_since(&rules,
 since)` how often each rule fired, and `Engine::rules_in(conn, &rules)`
 reads many rules at once.
@@ -1575,6 +1578,17 @@ plant what a past run logged and fired, `testkit::hold` and
 and `testkit::jobs_about` read what the engine scheduled, and
 `testkit::snapshot` is every rule, version and job as one JSON value, to
 compare before and after.
+
+Enable `testkit` under `[dev-dependencies]` only — never under
+`[dependencies]`, nor in a crate a production build depends on, where a
+workspace's feature unification turns it on there too: each of its
+functions writes the engine's tables with no check, and `snapshot` reads
+every owner's rules and jobs.
+
+```toml
+[dev-dependencies]
+magic_automations = { version = "0.26", features = ["testkit"] }
+```
 
 ## Security
 

@@ -1316,18 +1316,20 @@ pub struct Waiting {
     pub approvals: u64,
 }
 
-/// The jobs `runs` of `rule` made, by run and then by id.
+/// The jobs `runs` of `rule` made, by run and then by id, `limit` at most.
 pub(crate) async fn of_runs(
     pool: &sqlx::PgPool,
     rule: RuleId,
     runs: &[i64],
+    limit: u32,
 ) -> Result<Vec<Job>, Error> {
     let rows: Vec<JobRow> = sqlx::query_as(&format!(
         "SELECT {JOB} FROM magic_automations.jobs j \
-         WHERE j.rule_id = $1 AND j.run = ANY($2) ORDER BY j.run, j.id"
+         WHERE j.rule_id = $1 AND j.run = ANY($2) ORDER BY j.run, j.id LIMIT $3"
     ))
     .bind(rule.0)
     .bind(runs)
+    .bind(i64::from(limit))
     .fetch_all(pool)
     .await?;
     rows.into_iter().map(job_of).collect()

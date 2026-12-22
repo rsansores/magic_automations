@@ -7120,6 +7120,31 @@ async fn engine_explain_enforces_rls_policy_with_set_config_session(pool: PgPool
 
 // What a host reads of many rules and runs at once.
 
+/// What `RunSummary::of` makes of `run`'s whole log and its jobs not ended:
+/// what `Engine::run_summaries` reads without the log.
+async fn summary_of_log(
+    shop: &Shop,
+    rule: engine::RuleId,
+    run: engine::RunId,
+) -> engine::RunSummary {
+    let log = shop.engine.log(run).await.unwrap();
+    let unfinished: Vec<_> = shop
+        .engine
+        .run_jobs(rule, &[run], u32::MAX)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|j| {
+            matches!(
+                j.state,
+                JobState::Pending | JobState::Running | JobState::Waiting
+            )
+        })
+        .map(|j| j.id)
+        .collect();
+    engine::RunSummary::of(&log, &unfinished).unwrap()
+}
+
 #[sqlx::test]
 async fn many_runs_are_read_at_once_as_each_is_read_alone(pool: PgPool) {
     let shop = shop(pool).await;
@@ -7131,8 +7156,9 @@ async fn many_runs_are_read_at_once_as_each_is_read_alone(pool: PgPool) {
     shop.owes("Cid", 3).await;
     let second = shop.engine.sweep(rule.id).await.unwrap();
     let unworked = shop.engine.run_summaries(rule.id, &[second]).await.unwrap();
-    assert_eq!(unworked[0].unfinished.len(), 1, "Cid's notice waits");
-    assert!(unworked[0].jobs.is_empty(), "nothing ran of it yet");
+    assert_eq!(unworked[0].unfinished, 1, "Cid's notice waits");
+    assert!(unworked[0].ended.is_empty(), "nothing ran of it yet");
+    assert_eq!(unworked, [summary_of_log(&shop, rule.id, second).await]);
     shop.work().await;
 
     let summaries = shop
@@ -7146,37 +7172,21 @@ async fn many_runs_are_read_at_once_as_each_is_read_alone(pool: PgPool) {
         "in the order asked, a run with no log left out"
     );
     for summary in &summaries {
-        let log = shop.engine.log(summary.run).await.unwrap();
-        let view = engine::RunView::of(&log).unwrap();
+        assert_eq!(summary, &summary_of_log(&shop, rule.id, summary.run).await);
+        let view = engine::RunView::of(&shop.engine.log(summary.run).await.unwrap()).unwrap();
         assert_eq!(
             (summary.started, summary.finished, &summary.outcome),
             (view.started, view.finished, &view.outcome)
         );
-        assert_eq!(
-            (summary.evaluated, summary.fired, summary.not_readable),
-            (view.evaluated, view.fired, view.not_readable)
-        );
-        // The view keeps its rows' order, the summary its jobs' first
-        // outcome's: the same jobs either way.
-        let mut jobs: Vec<_> = view.rows.iter().flat_map(|r| &r.jobs).collect();
-        jobs.sort_by_key(|j| j.job);
-        let mut summarized: Vec<_> = summary.jobs.iter().collect();
-        summarized.sort_by_key(|j| j.job);
-        assert_eq!(summarized.len(), jobs.len());
-        for (summarized, viewed) in summarized.into_iter().zip(jobs) {
-            assert_eq!(
-                (summarized.job, &summarized.step, &summarized.action),
-                (viewed.job, &viewed.step, &viewed.action)
-            );
-            assert_eq!(Some(&summarized.outcome), viewed.outcome.as_ref());
-        }
-        assert!(summary.unfinished.is_empty());
+        assert_eq!(summary.unfinished, 0);
+        assert_eq!(summary.failed, None);
     }
+    assert_eq!(summaries[1].ended, BTreeMap::from([("done".to_owned(), 2)]));
     assert_eq!(summaries[1].fired, Some(2));
 
     let jobs = shop
         .engine
-        .run_jobs(rule.id, &[second, first])
+        .run_jobs(rule.id, &[second, first], 10)
         .await
         .unwrap();
     assert_eq!(
@@ -7185,6 +7195,12 @@ async fn many_runs_are_read_at_once_as_each_is_read_alone(pool: PgPool) {
         "by run, then by id"
     );
     assert!(jobs.iter().all(|j| j.state == JobState::Done));
+    let page = shop
+        .engine
+        .run_jobs(rule.id, &[second, first], 2)
+        .await
+        .unwrap();
+    assert_eq!(page, jobs[..2], "a limit's worth");
 
     let other = active(&shop, "Paid", paid()).await;
     assert_eq!(
@@ -7296,6 +7312,68 @@ async fn a_planted_run_is_read_as_one_the_engine_ran(pool: PgPool) {
     assert_eq!(not_readable(&log), (vec![ann.to_vec()], 1));
     let summary = &shop.engine.run_summaries(rule.id, &[run]).await.unwrap()[0];
     assert_eq!(summary.outcome, Some(RunOutcome::Completed));
+
+    // A run whose start the log no longer keeps, two jobs failed and one
+    // done, the job that failed first acted first.
+    let gone = testkit::run(&mut conn).await.unwrap();
+    let act = |job: i64, outcome: Outcome| Entry::Action {
+        job: engine::JobId(job),
+        step: "0".into(),
+        action: "notify".into(),
+        outcome,
+    };
+    let dead = |reason: &str| Outcome::Dead {
+        reason: reason.into(),
+    };
+    let done = Outcome::Done {
+        result: None,
+        cost: None,
+    };
+    for (seconds, entry) in [
+        (
+            10,
+            act(
+                2,
+                Outcome::Retrying {
+                    attempt: 1,
+                    at,
+                    reason: "busy".into(),
+                },
+            ),
+        ),
+        (20, act(1, dead("first"))),
+        (30, act(3, done.clone())),
+        (40, act(2, dead("second"))),
+    ] {
+        testkit::log(
+            &mut conn,
+            rule.id,
+            1,
+            gone,
+            Some(&ann),
+            at + Duration::from_secs(seconds),
+            &entry,
+        )
+        .await
+        .unwrap();
+    }
+    let summary = &shop.engine.run_summaries(rule.id, &[gone]).await.unwrap()[0];
+    assert_eq!(
+        (summary.first, summary.started, summary.finished),
+        (at + Duration::from_secs(10), None, None),
+        "its first entry kept, not its first job's last"
+    );
+    assert_eq!(
+        summary.ended,
+        BTreeMap::from([("dead".to_owned(), 2), ("done".to_owned(), 1)])
+    );
+    let failed = summary.failed.as_ref().unwrap();
+    assert_eq!(
+        (failed.job, &failed.outcome),
+        (engine::JobId(2), &dead("second")),
+        "the first to have had an outcome"
+    );
+    assert_eq!(summary, &summary_of_log(&shop, rule.id, gone).await);
 
     testkit::fired(&mut conn, rule.id, 1, &ann, "", run, at)
         .await

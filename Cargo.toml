@@ -34,7 +34,8 @@ utoipa = ["dep:utoipa"]
 magic_fields = ["dep:magic_fields", "dep:uuid"]
 # What an application's tests do to the engine's tables that the
 # engine never would — plant a run's log or firings, hold a row, age jobs,
-# snapshot every rule, version and job.
+# snapshot every rule, version and job. For `[dev-dependencies]` only: it
+# writes the engine's tables with no check.
 testkit = []
 
 [dependencies]

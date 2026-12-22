@@ -1478,7 +1478,7 @@ impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::job(&self, &str, magic_automations::engine::JobId) -> core::result::Result<core::option::Option<magic_automations::engine::Job>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::record_delivery(&self, &str, &magic_channels::webhook::DeliveryUpdate) -> core::result::Result<bool, magic_automations::engine::Error>
 impl magic_automations::engine::Engine
-pub async fn magic_automations::engine::Engine::run_jobs(&self, magic_automations::engine::RuleId, &[magic_automations::engine::RunId]) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Job>, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::run_jobs(&self, magic_automations::engine::RuleId, &[magic_automations::engine::RunId], u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Job>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::run_summaries(&self, magic_automations::engine::RuleId, &[magic_automations::engine::RunId]) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::RunSummary>, magic_automations::engine::Error>
 impl core::clone::Clone for magic_automations::engine::Engine
 pub fn magic_automations::engine::Engine::clone(&self) -> Self
@@ -2596,18 +2596,21 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::engine::RunI
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::engine::RunId
 #[non_exhaustive] pub struct magic_automations::engine::RunSummary
 pub magic_automations::engine::RunSummary::cause: core::option::Option<magic_automations::engine::Cause>
+pub magic_automations::engine::RunSummary::ended: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
 pub magic_automations::engine::RunSummary::evaluated: core::option::Option<u64>
+pub magic_automations::engine::RunSummary::failed: core::option::Option<magic_automations::engine::JobSummary>
 pub magic_automations::engine::RunSummary::finished: core::option::Option<std::time::SystemTime>
 pub magic_automations::engine::RunSummary::fired: core::option::Option<u64>
 pub magic_automations::engine::RunSummary::first: std::time::SystemTime
-pub magic_automations::engine::RunSummary::jobs: alloc::vec::Vec<magic_automations::engine::JobSummary>
 pub magic_automations::engine::RunSummary::not_readable: core::option::Option<u64>
 pub magic_automations::engine::RunSummary::outcome: core::option::Option<magic_automations::engine::RunOutcome>
 pub magic_automations::engine::RunSummary::rule: magic_automations::engine::RuleId
 pub magic_automations::engine::RunSummary::run: magic_automations::engine::RunId
 pub magic_automations::engine::RunSummary::started: core::option::Option<std::time::SystemTime>
-pub magic_automations::engine::RunSummary::unfinished: alloc::vec::Vec<magic_automations::engine::JobId>
+pub magic_automations::engine::RunSummary::unfinished: u64
 pub magic_automations::engine::RunSummary::version: i32
+impl magic_automations::engine::RunSummary
+pub fn magic_automations::engine::RunSummary::of(&[magic_automations::engine::LogEntry], &[magic_automations::engine::JobId]) -> core::option::Option<magic_automations::engine::RunSummary>
 impl core::clone::Clone for magic_automations::engine::RunSummary
 pub fn magic_automations::engine::RunSummary::clone(&self) -> Self
 impl core::cmp::PartialEq for magic_automations::engine::RunSummary
