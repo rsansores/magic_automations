@@ -1316,7 +1316,8 @@ pub struct Waiting {
     pub approvals: u64,
 }
 
-/// The jobs `runs` of `rule` made, by run and then by id, `limit` at most.
+/// The jobs each of `runs` of `rule` made, by id, `limit` and one more at
+/// most of each run, in the order of `runs`.
 pub(crate) async fn of_runs(
     pool: &sqlx::PgPool,
     rule: RuleId,
@@ -1324,12 +1325,15 @@ pub(crate) async fn of_runs(
     limit: u32,
 ) -> Result<Vec<Job>, Error> {
     let rows: Vec<JobRow> = sqlx::query_as(&format!(
-        "SELECT {JOB} FROM magic_automations.jobs j \
-         WHERE j.rule_id = $1 AND j.run = ANY($2) ORDER BY j.run, j.id LIMIT $3"
+        "SELECT {JOB} FROM unnest($2::bigint[]) WITH ORDINALITY AS r(run, place) \
+          CROSS JOIN LATERAL (SELECT * FROM magic_automations.jobs \
+                               WHERE rule_id = $1 AND run = r.run \
+                               ORDER BY id LIMIT $3) j \
+          ORDER BY r.place, j.id"
     ))
     .bind(rule.0)
     .bind(runs)
-    .bind(i64::from(limit))
+    .bind(i64::from(limit) + 1)
     .fetch_all(pool)
     .await?;
     rows.into_iter().map(job_of).collect()

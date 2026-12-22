@@ -1251,6 +1251,11 @@ fn what_the_engine_answers_of_its_runs_and_catalogue_is_what_the_schemas_say() {
     assert!(failing.failed.is_some() && failing.finished.is_some());
     let open = RunSummary::of(&fixtures::log()[2..], &[JobId(7)]).unwrap();
     assert!(open.started.is_none());
+    // The names a summary's `ended` is keyed by are a job outcome's.
+    for (name, _) in super::log::OUTCOMES {
+        let kind: crate::engine::OutcomeKind = serde_json::from_value(json!(name)).unwrap();
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(name));
+    }
     for summary in [failing, open] {
         holds(
             "AutomationRunSummary",

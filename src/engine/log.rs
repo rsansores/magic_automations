@@ -369,6 +369,56 @@ pub enum Outcome {
     NotReadable,
 }
 
+impl Outcome {
+    /// Which outcome it is, without what it says: its JSON's `outcome`.
+    #[must_use]
+    pub fn kind(&self) -> OutcomeKind {
+        match self {
+            Outcome::Done { .. } => OutcomeKind::Done,
+            Outcome::Retrying { .. } => OutcomeKind::Retrying,
+            Outcome::Dead { .. } => OutcomeKind::Dead,
+            Outcome::Cancelled { .. } => OutcomeKind::Cancelled,
+            Outcome::Asked { .. } => OutcomeKind::Asked,
+            Outcome::Approved { .. } => OutcomeKind::Approved,
+            Outcome::Rejected { .. } => OutcomeKind::Rejected,
+            Outcome::Expired => OutcomeKind::Expired,
+            Outcome::StillHolds => OutcomeKind::StillHolds,
+            Outcome::NoLongerHolds => OutcomeKind::NoLongerHolds,
+            Outcome::NotReadable => OutcomeKind::NotReadable,
+        }
+    }
+}
+
+/// Which [`Outcome`] a job had, without what it says: written as its
+/// JSON's `outcome` (`done`, `dead`…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OutcomeKind {
+    /// [`Outcome::Done`].
+    Done,
+    /// [`Outcome::Retrying`].
+    Retrying,
+    /// [`Outcome::Dead`].
+    Dead,
+    /// [`Outcome::Cancelled`].
+    Cancelled,
+    /// [`Outcome::Asked`].
+    Asked,
+    /// [`Outcome::Approved`].
+    Approved,
+    /// [`Outcome::Rejected`].
+    Rejected,
+    /// [`Outcome::Expired`].
+    Expired,
+    /// [`Outcome::StillHolds`].
+    StillHolds,
+    /// [`Outcome::NoLongerHolds`].
+    NoLongerHolds,
+    /// [`Outcome::NotReadable`].
+    NotReadable,
+}
+
 /// Why a job was cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -733,6 +783,42 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outcomes_kind_is_the_name_its_json_says() {
+        let at = SystemTime::UNIX_EPOCH;
+        let outcomes = [
+            Outcome::Done {
+                result: Some(serde_json::json!({"id": 1})),
+                cost: None,
+            },
+            Outcome::Retrying {
+                attempt: 1,
+                at,
+                reason: "busy".into(),
+            },
+            Outcome::Dead {
+                reason: "no".into(),
+            },
+            Outcome::Cancelled {
+                cause: CancelCause::Archived,
+                detail: None,
+            },
+            Outcome::Asked { until: at },
+            Outcome::Approved { by: "ann".into() },
+            Outcome::Rejected { by: "bob".into() },
+            Outcome::Expired,
+            Outcome::StillHolds,
+            Outcome::NoLongerHolds,
+            Outcome::NotReadable,
+        ];
+        for outcome in outcomes {
+            let kind = outcome.kind();
+            let name = serde_json::to_value(&outcome).unwrap()["outcome"].clone();
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            assert_eq!(serde_json::from_value::<OutcomeKind>(name).unwrap(), kind);
+        }
+    }
 
     #[test]
     fn a_key_is_stored_as_json_and_read_back() {

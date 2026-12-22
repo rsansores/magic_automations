@@ -122,12 +122,11 @@ mod tests {
 
     #[test]
     fn every_step_records_its_version() {
-        assert!(migration(1).unwrap().contains("VALUES (1, 1)"));
-        assert!(migration(2).unwrap().contains("VALUES (1, 2)"));
-        assert!(migration(3).unwrap().contains("VALUES (1, 3)"));
-        assert!(migration(4).unwrap().contains("VALUES (1, 4)"));
-        assert!(migration(5).unwrap().contains("VALUES (1, 5)"));
-        assert!(migration(6).unwrap().contains("VALUES (1, 6)"));
+        for version in 1..=SCHEMA_VERSION {
+            assert!(migration(version)
+                .unwrap()
+                .contains(&format!("VALUES (1, {version})")));
+        }
         assert_eq!(migration(0), None);
         assert_eq!(migration(-1), None);
         assert_eq!(migration(SCHEMA_VERSION + 1), None);

@@ -89,12 +89,14 @@ pub use hooks::{
 pub use interval::{Interval, IntervalError};
 pub use jobs::{Job, JobState, Waiting, WaitingApproval};
 pub use log::{
-    CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome,
+    CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, OutcomeKind,
+    RunOutcome,
 };
 pub use schema::{install, migration, SCHEMA_VERSION};
 pub use template::Format;
 pub use view::{
-    AiView, DeliveryView, FiredView, JobMoment, JobSummary, JobView, RowView, RunSummary, RunView,
+    AiView, DeliveryView, FiredView, JobMoment, JobSummary, JobView, RowView, RunJobs, RunSummary,
+    RunView,
 };
 
 use crate::value::rfc3339 as moment;

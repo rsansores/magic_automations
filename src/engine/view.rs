@@ -10,8 +10,8 @@
 
 use super::log::{plain, Read, COLUMNS};
 use super::{
-    Cause, Cost, Delivery, Engine, Entry, Error, Guard, Job, JobId, LogEntry, Outcome, RuleId,
-    RunId, RunOutcome,
+    Cause, Cost, Delivery, Engine, Entry, Error, Guard, Job, JobId, LogEntry, Outcome, OutcomeKind,
+    RuleId, RunId, RunOutcome,
 };
 use crate::value::rfc3339 as moment;
 use crate::Value;
@@ -570,17 +570,31 @@ pub struct RunSummary {
     pub not_readable: Option<u64>,
     /// How many rows fired, once it ended.
     pub fired: Option<u64>,
-    /// How many of its jobs that have ended ended each way, by the name of
-    /// their last outcome (`done`, `dead`, `cancelled`…, as an
-    /// [`Outcome`]'s `outcome` says it); a job not ended yet is counted in
-    /// `unfinished` alone, and a job with no outcome logged in neither.
-    pub ended: BTreeMap<String, u64>,
+    /// How many of its jobs that have ended ended each way, by the kind of
+    /// their last outcome (in JSON its name: `done`, `dead`…); a job not
+    /// ended yet is counted in `unfinished` alone, and a job with no
+    /// outcome logged in neither.
+    pub ended: BTreeMap<OutcomeKind, u64>,
     /// How many of its jobs have not ended yet: they wait to run, run, or
     /// wait for an answer or a moment.
     pub unfinished: u64,
     /// The first of its ended jobs, in the order each first had an outcome,
     /// whose last outcome is `dead`: what failed for good.
     pub failed: Option<JobSummary>,
+}
+
+/// The jobs a run made, as [`Engine::run_jobs`] reads them: its first
+/// jobs by id, as many as asked.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RunJobs {
+    /// The run.
+    pub run: RunId,
+    /// Its jobs, by id: the first, as many as asked.
+    pub jobs: Vec<Job>,
+    /// Whether it made more than those: they are read by asking it alone
+    /// with a larger limit.
+    pub more: bool,
 }
 
 /// What became of a job last, as a run in a list says it.
@@ -629,7 +643,7 @@ impl RunSummary {
             let Some(ended) = JobSummary::of(entry) else {
                 continue;
             };
-            *summary.ended.entry(name(&ended.outcome)).or_default() += 1;
+            *summary.ended.entry(ended.outcome.kind()).or_default() += 1;
             if summary.failed.is_none() && matches!(ended.outcome, Outcome::Dead { .. }) {
                 summary.failed = Some(ended);
             }
@@ -704,14 +718,6 @@ impl JobSummary {
     }
 }
 
-/// An outcome's name, as its JSON's `outcome` says it.
-fn name(outcome: &Outcome) -> String {
-    serde_json::to_value(outcome)
-        .ok()
-        .and_then(|json| json.get("outcome")?.as_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 /// A row of a page's job tallies: a run and the name of its jobs' last
 /// outcome (none for those not ended) and how many; or, with the columns
 /// of a log row, the job that failed first.
@@ -780,7 +786,7 @@ impl Engine {
                                      WHERE o.id = (l.entry->>'job')::bigint) \
                  WINDOW w AS (PARTITION BY l.run, l.entry->>'job') \
                   ORDER BY l.run, l.entry->>'job', l.id DESC) \
-             SELECT run, coalesce(entry->'outcome'->>'outcome', ''), count(*), \
+             SELECT run, coalesce(entry->'outcome'->>'outcome', '?'), count(*), \
                     NULL::bigint, NULL::timestamptz, NULL::bigint, NULL::int, NULL::text, \
                     NULL::jsonb \
                FROM last GROUP BY 1, 2 \
@@ -818,7 +824,9 @@ impl Engine {
                     summary.failed = failed.first().and_then(JobSummary::of);
                 }
                 (Some(name), ..) => {
-                    summary.ended.insert(name, count);
+                    let kind = serde_json::from_value(serde_json::Value::String(name))
+                        .map_err(|e| Error::Database(sqlx::Error::Decode(Box::new(e))))?;
+                    summary.ended.insert(kind, count);
                 }
                 (None, ..) => summary.unfinished = count,
             }
@@ -826,11 +834,14 @@ impl Engine {
         Ok(runs.iter().filter_map(|run| by_run.remove(run)).collect())
     }
 
-    /// The jobs `runs` of `rule` made, whatever became of them, by run and
-    /// then by id, `limit` of them at most: where each sits in the rule,
-    /// and whether it has ended. Read through the index of the schema's
-    /// version 7 by rule and run. A job the engine pruned
-    /// ([`Engine::prune`]) is not among them.
+    /// The jobs each of `runs` of `rule` made, whatever became of them:
+    /// where each sits in the rule, and whether it has ended. One
+    /// [`RunJobs`] per run asked, in the order of `runs` (a run asked twice
+    /// answered once), each with its first `limit` jobs by id and whether
+    /// it made more — read on by asking that run alone with a larger limit.
+    /// One statement, bounded by the runs asked and `limit`, through the
+    /// index of the schema's version 7 by rule and run. A job the engine
+    /// pruned ([`Engine::prune`]) is not among them.
     ///
     /// # Errors
     ///
@@ -840,9 +851,28 @@ impl Engine {
         rule: RuleId,
         runs: &[RunId],
         limit: u32,
-    ) -> Result<Vec<Job>, Error> {
-        let ids: Vec<i64> = runs.iter().map(|r| r.0).collect();
-        super::jobs::of_runs(self.pool(), rule, &ids, limit).await
+    ) -> Result<Vec<RunJobs>, Error> {
+        let mut asked: Vec<RunId> = Vec::with_capacity(runs.len());
+        for run in runs {
+            if !asked.contains(run) {
+                asked.push(*run);
+            }
+        }
+        let ids: Vec<i64> = asked.iter().map(|r| r.0).collect();
+        let mut jobs: HashMap<RunId, Vec<Job>> = HashMap::new();
+        for job in super::jobs::of_runs(self.pool(), rule, &ids, limit).await? {
+            jobs.entry(job.run).or_default().push(job);
+        }
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        Ok(asked
+            .into_iter()
+            .map(|run| {
+                let mut jobs = jobs.remove(&run).unwrap_or_default();
+                let more = jobs.len() > limit;
+                jobs.truncate(limit);
+                RunJobs { run, jobs, more }
+            })
+            .collect())
     }
 }
 
@@ -1027,7 +1057,7 @@ mod tests {
         assert_eq!(summary.fired, Some(4));
         assert_eq!(
             summary.ended,
-            BTreeMap::from([("done".into(), 1), ("dead".into(), 2)])
+            BTreeMap::from([(OutcomeKind::Done, 1), (OutcomeKind::Dead, 2)])
         );
         assert_eq!(summary.unfinished, 2);
         let failed = summary.failed.unwrap();
@@ -1051,6 +1081,6 @@ mod tests {
             (at(4), None, None),
             "the earliest entry, not its job's last"
         );
-        assert_eq!(summary.ended, BTreeMap::from([("done".into(), 1)]));
+        assert_eq!(summary.ended, BTreeMap::from([(OutcomeKind::Done, 1)]));
     }
 }

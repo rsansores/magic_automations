@@ -25,13 +25,16 @@ now, with the same answers.
   nearest it, in both folds.
 - **`Engine::run_summaries(rule, &runs)`** (`RunSummary`, `JobSummary`): each
   run's cause, start, end and counts, how many of its jobs ended each way
-  (`ended`, by the name of their last outcome) and how many have not
+  (`ended`, by their last outcome's kind: **`OutcomeKind`**, from
+  **`Outcome::kind`**, in JSON its name) and how many have not
   (`unfinished`), and the first that failed for good (`failed`) — two
   statements however many runs, what they read growing with the jobs a run
   made and never with the rows it decided, what they answer with neither.
   `first` is the run's first entry the log still keeps. **`RunSummary::of`**
   makes the same of a run's whole log. **`Engine::run_jobs(rule, &runs,
-  limit)`**: their jobs, by run and id. **`Engine::waiting(rule)`**
+  limit)`** (`RunJobs`): each run's first `limit` jobs by id, in the order
+  of `runs`, and whether it made more (`more`) — one statement, bounded per
+  run. **`Engine::waiting(rule)`**
   (`Waiting`): the follow-ups and approvals that wait.
   **`Engine::fired_since(&rules, since)`**: how often each rule fired, in
   one statement. **`Engine::rules_in(conn, &rules)`**, and `Engine::rule_in`

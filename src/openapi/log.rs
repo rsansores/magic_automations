@@ -275,7 +275,7 @@ fn guard_max_per_hour() -> RefOr<Schema> {
 }
 
 /// The alternatives of a job's outcome: its tag's value, its schema's name.
-const OUTCOMES: [(&str, &str); 11] = [
+pub(super) const OUTCOMES: [(&str, &str); 11] = [
     ("done", "AutomationJobOutcomeDone"),
     ("retrying", "AutomationJobOutcomeRetrying"),
     ("dead", "AutomationJobOutcomeDead"),

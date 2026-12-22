@@ -1415,12 +1415,15 @@ condition, the AI's answer, the guard, the firing and every job — its last
 outcome, its history and how far its message got — serialized as the Vue
 package's `runOf` answers it. What a list of runs shows is read without
 their logs: `Engine::run_summaries(rule, &runs)` — each run's cause, start,
-end and counts, how many of its jobs ended each way and how many have not,
+end and counts, how many of its jobs ended each way (by `OutcomeKind`) and
+how many have not,
 and the first that failed for good (`RunSummary::of` makes the same of a
 run's whole log) — in two statements however many runs, each served by
 the indexes of the schema's version 7: what they read grows with the jobs
 a run made, never with the rows it decided, and what they answer with
-neither. `Engine::run_jobs(rule, &runs, limit)` reads their jobs. `Engine::waiting(rule)` counts
+neither. `Engine::run_jobs(rule, &runs, limit)` reads their jobs: each
+run's first `limit` by id, in the order of `runs`, and whether it made
+more (`RunJobs::more`). `Engine::waiting(rule)` counts
 the follow-ups and approvals that wait, `Engine::fired_since(&rules,
 since)` how often each rule fired, and `Engine::rules_in(conn, &rules)`
 reads many rules at once.

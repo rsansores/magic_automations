@@ -7130,9 +7130,11 @@ async fn summary_of_log(
     let log = shop.engine.log(run).await.unwrap();
     let unfinished: Vec<_> = shop
         .engine
-        .run_jobs(rule, &[run], u32::MAX)
+        .run_jobs(rule, &[run], 100)
         .await
         .unwrap()
+        .remove(0)
+        .jobs
         .into_iter()
         .filter(|j| {
             matches!(
@@ -7181,26 +7183,50 @@ async fn many_runs_are_read_at_once_as_each_is_read_alone(pool: PgPool) {
         assert_eq!(summary.unfinished, 0);
         assert_eq!(summary.failed, None);
     }
-    assert_eq!(summaries[1].ended, BTreeMap::from([("done".to_owned(), 2)]));
+    assert_eq!(
+        summaries[1].ended,
+        BTreeMap::from([(engine::OutcomeKind::Done, 2)])
+    );
     assert_eq!(summaries[1].fired, Some(2));
 
     let jobs = shop
         .engine
-        .run_jobs(rule.id, &[second, first], 10)
+        .run_jobs(
+            rule.id,
+            &[second, first, second, engine::RunId(i64::MAX)],
+            10,
+        )
         .await
         .unwrap();
     assert_eq!(
-        jobs.iter().map(|j| j.run).collect::<Vec<_>>(),
-        [first, first, second],
-        "by run, then by id"
+        jobs.iter()
+            .map(|r| (r.run, r.jobs.len(), r.more))
+            .collect::<Vec<_>>(),
+        [
+            (second, 1, false),
+            (first, 2, false),
+            (engine::RunId(i64::MAX), 0, false)
+        ],
+        "each run asked once, in the order asked, the newest first"
     );
-    assert!(jobs.iter().all(|j| j.state == JobState::Done));
-    let page = shop
+    assert!(jobs
+        .iter()
+        .flat_map(|r| &r.jobs)
+        .all(|j| j.state == JobState::Done));
+    assert!(jobs[1].jobs[0].id < jobs[1].jobs[1].id, "by id");
+    let cut = shop
         .engine
-        .run_jobs(rule.id, &[second, first], 2)
+        .run_jobs(rule.id, &[second, first], 1)
         .await
         .unwrap();
-    assert_eq!(page, jobs[..2], "a limit's worth");
+    assert_eq!(
+        cut.iter()
+            .map(|r| (r.run, r.jobs.len(), r.more))
+            .collect::<Vec<_>>(),
+        [(second, 1, false), (first, 1, true)],
+        "a limit per run, and a run cut says so"
+    );
+    assert_eq!(cut[1].jobs[0], jobs[1].jobs[0]);
 
     let other = active(&shop, "Paid", paid()).await;
     assert_eq!(
@@ -7365,7 +7391,10 @@ async fn a_planted_run_is_read_as_one_the_engine_ran(pool: PgPool) {
     );
     assert_eq!(
         summary.ended,
-        BTreeMap::from([("dead".to_owned(), 2), ("done".to_owned(), 1)])
+        BTreeMap::from([
+            (engine::OutcomeKind::Dead, 2),
+            (engine::OutcomeKind::Done, 1)
+        ])
     );
     let failed = summary.failed.as_ref().unwrap();
     assert_eq!(
