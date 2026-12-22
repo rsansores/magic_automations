@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.0 — unreleased
+## 0.26.0 — 2026-12-22
 
 **Breaking: the schema's version 7**, and a change to the log's JSON.
 What an application wired the engine with by hand — folding a run's log on
