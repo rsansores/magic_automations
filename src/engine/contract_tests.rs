@@ -37,7 +37,7 @@ fn at(minutes: u64) -> SystemTime {
 
 /// The sample catalogue, with a calculated fact and a registered one on
 /// its customers.
-fn facts() -> Facts {
+pub(crate) fn facts() -> Facts {
     let mut facts = Facts::new(sample());
     facts
         .define(
@@ -248,7 +248,7 @@ fn versions() -> Vec<Version> {
 /// One sweep of the first rule: one customer fires, one is held back by
 /// the cooldown, one does not meet the condition; then what became of the
 /// firing's jobs.
-fn log() -> Vec<LogEntry> {
+pub(crate) fn log() -> Vec<LogEntry> {
     let facts = |vip: bool, orders: i64| {
         BTreeMap::from([
             ("district.name".to_owned(), "North".into()),
@@ -330,6 +330,8 @@ fn log() -> Vec<LogEntry> {
             Some(1),
             Entry::Quiet {
                 job: JobId(9),
+                step: "actions[0].then[0]".into(),
+                action: "send".into(),
                 until: at(60 * 23),
             },
         ),
@@ -428,9 +430,112 @@ fn log() -> Vec<LogEntry> {
         .collect()
 }
 
+/// A page of a rule's log, as `Engine::rule_log` reads it, the latest
+/// first: a run whose start is no longer on it (partial), its message sent,
+/// delivered, said to be sent again (which goes back, and counts for
+/// nothing), failed for good, retried by hand (which starts its delivery
+/// afresh) and sent; and a run with an entry about no row, and a row whose
+/// key is past 2^53, written as JavaScript writes it.
+pub(crate) fn page() -> Vec<LogEntry> {
+    let send = |job: i64, outcome: Outcome| Entry::Action {
+        job: JobId(job),
+        step: "actions[0]".into(),
+        action: "send".into(),
+        outcome,
+    };
+    let delivery = |job: i64, status: Delivery| Entry::Delivery {
+        job: JobId(job),
+        step: "actions[0]".into(),
+        status,
+        message_id: format!("wamid.{job}"),
+        at: None,
+        reason: None,
+    };
+    let done = || Outcome::Done {
+        result: None,
+        cost: None,
+    };
+    let entries = [
+        (51, Some(Value::Int(4)), send(20, done())),
+        (51, Some(Value::Int(4)), delivery(20, Delivery::Sent)),
+        (51, Some(Value::Int(4)), delivery(20, Delivery::Delivered)),
+        (51, Some(Value::Int(4)), delivery(20, Delivery::Sent)),
+        (
+            51,
+            Some(Value::Int(4)),
+            send(
+                20,
+                Outcome::Dead {
+                    reason: "the number is not on WhatsApp".into(),
+                },
+            ),
+        ),
+        (
+            51,
+            Some(Value::Int(4)),
+            send(
+                20,
+                Outcome::Retrying {
+                    attempt: 0,
+                    at: at(60),
+                    reason: "retried by hand".into(),
+                },
+            ),
+        ),
+        (51, Some(Value::Int(4)), send(20, done())),
+        (51, Some(Value::Int(4)), delivery(20, Delivery::Sent)),
+        (
+            52,
+            None,
+            Entry::Triggered {
+                by: Cause::Manual {
+                    request: "r-52".into(),
+                    by: Some("ann".into()),
+                },
+            },
+        ),
+        (52, None, Entry::NotReadable),
+        (
+            52,
+            Some(Value::Int(9_007_199_254_740_994)),
+            Entry::Evaluated {
+                holds: false,
+                facts: BTreeMap::new(),
+                error: None,
+            },
+        ),
+        (
+            52,
+            None,
+            Entry::Finished {
+                evaluated: 1,
+                not_readable: 0,
+                fired: 0,
+                outcome: RunOutcome::Completed,
+            },
+        ),
+    ];
+    let mut page: Vec<LogEntry> = entries
+        .into_iter()
+        .zip(101..)
+        .map(|((run, key, entry), id)| LogEntry {
+            id,
+            at: at(id as u64),
+            run: RunId(run),
+            rule: RuleId(1),
+            version: 3,
+            key: key.map(|k| vec![k]),
+            entry,
+        })
+        .collect();
+    // The latest first, as a page is read.
+    page.reverse();
+    page
+}
+
 /// What the second rule's AI and approvals log: every other entry and
 /// outcome.
-fn ai_log() -> Vec<LogEntry> {
+pub(crate) fn ai_log() -> Vec<LogEntry> {
     let entries = [
         Entry::Triggered {
             by: Cause::Event {
@@ -573,7 +678,7 @@ fn ai_log() -> Vec<LogEntry> {
         .collect()
 }
 
-fn backtest() -> Backtest {
+pub(crate) fn backtest() -> Backtest {
     let firing = |minutes, id, name: &str| Firing {
         at: at(minutes),
         key: vec![Value::Int(id)],
@@ -636,6 +741,7 @@ fn the_json_the_package_reads_is_the_contract() {
     fixture("versions", "Array<Version>", versions());
     fixture("log", "Array<LogEntry>", log());
     fixture("ai_log", "Array<LogEntry>", ai_log());
+    fixture("page", "Array<LogEntry>", page());
     fixture("backtest", "Backtest", backtest());
     fixture("invalid", "Invalid", invalid);
     fixture("drafted", "Drafted", drafted());
@@ -643,6 +749,36 @@ fn the_json_the_package_reads_is_the_contract() {
         "waiting_approvals",
         "Array<WaitingApproval>",
         waiting_approvals(),
+    );
+}
+
+/// A run as the crate folds its log is the run the package folds of it:
+/// the package's tests hold its `runOf` of each log fixture to these, so
+/// that a host that folds in Rust shows what one that folds in Vue does.
+#[test]
+fn a_run_folded_in_rust_is_the_run_the_package_folds() {
+    for (file, entries) in [("run_view", log()), ("ai_run_view", ai_log())] {
+        let view = RunView::of(&entries).unwrap();
+        let json = serde_json::to_string_pretty(&view).unwrap();
+        matches_contract(
+            &format!("fixtures/{file}.ts"),
+            &format!(
+                "// Generated by magic_automations' `a_run_folded_in_rust_is_the_run_the_package_folds`: \
+                 UPDATE_CONTRACT=1 rewrites it.\n\
+                 import type {{ RunView }} from '../../log.js'\n\n\
+                 export default {json} satisfies RunView\n"
+            ),
+        );
+    }
+    let json = serde_json::to_string_pretty(&RunView::runs_of(&page())).unwrap();
+    matches_contract(
+        "fixtures/page_runs.ts",
+        &format!(
+            "// Generated by magic_automations' `a_run_folded_in_rust_is_the_run_the_package_folds`: \
+             UPDATE_CONTRACT=1 rewrites it.\n\
+             import type {{ RunView }} from '../../log.js'\n\n\
+             export default {json} satisfies RunView[]\n"
+        ),
     );
 }
 
@@ -929,12 +1065,9 @@ fn the_package_names_and_bounds_calculated_facts_as_the_crate_does() {
     assert_eq!(words, crate::catalog::RESERVED);
 }
 
-/// A host's vocabulary is the package's `Catalogue` but its facts: what
-/// the crate serializes of one is a catalogue to the package's type-check,
-/// and a catalogue's JSON is one to the crate.
-#[test]
-fn a_vocabulary_is_a_catalogue_without_its_facts() {
-    let vocabulary = Vocabulary::default()
+/// A host's vocabulary of every kind of thing it lists.
+pub(crate) fn vocabulary() -> Vocabulary {
+    Vocabulary::default()
         .event(
             EventType::new("order.placed.v1", Some("orders"))
                 .label("An order is placed")
@@ -978,7 +1111,15 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
             SharedFact::new("customers", "spent_30d", spent_30d())
                 .description("What the customer spent in the last 30 days.")
                 .rules(2),
-        );
+        )
+}
+
+/// A host's vocabulary is the package's `Catalogue` but its facts: what
+/// the crate serializes of one is a catalogue to the package's type-check,
+/// and a catalogue's JSON is one to the crate.
+#[test]
+fn a_vocabulary_is_a_catalogue_without_its_facts() {
+    let vocabulary = vocabulary();
     let mut catalogue = serde_json::to_value(&vocabulary).unwrap();
     catalogue["templates"][0]["language"] = "es_MX".into();
     catalogue["facts"] = serde_json::to_value(facts().listing()).unwrap();
@@ -1028,7 +1169,7 @@ fn a_vocabulary_is_a_catalogue_without_its_facts() {
 
 /// A rule drafted from "tell sales about big orders that look odd": the
 /// audience left to the person, a fact the AI made up taken out.
-fn drafted() -> Drafted {
+pub(crate) fn drafted() -> Drafted {
     let definition = Definition::new(
         "orders",
         Trigger::Event {
@@ -1814,7 +1955,7 @@ fn aggregations_fixture(file: &str, json: &str) {
 
 /// The facts of a catalogue whose customers and orders have values by
 /// field, with a keyed value of each type an owner declares.
-fn owned() -> Facts {
+pub(crate) fn owned() -> Facts {
     use crate::{KeyedChoice, KeyedType, KeyedValue};
     let mut facts = Facts::new(crate::catalog::tests::with_values());
     let customer = |key: &str, ty| {

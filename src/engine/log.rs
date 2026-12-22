@@ -12,8 +12,11 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 /// One entry of the log. Serialized for a front end, its moment in RFC
-/// 3339 and the row's key as the JSON of its values.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// 3339 and the row's key as the JSON of its values; read back from that
+/// JSON — what a test of an application's own view of a run builds its
+/// entries from — each value of the key as the log stores it (a whole
+/// number, a number, a text, a boolean).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct LogEntry {
@@ -31,7 +34,10 @@ pub struct LogEntry {
     pub version: i32,
     /// The row it is about, by its primary key; none for what is about the
     /// whole run.
-    #[serde(serialize_with = "plain::optional_key")]
+    #[serde(
+        serialize_with = "plain::optional_key",
+        deserialize_with = "plain::read_optional_key"
+    )]
     #[cfg_attr(test, ts(type = "Array<unknown> | null"))]
     pub key: Option<Vec<Value>>,
     /// What happened.
@@ -165,6 +171,13 @@ pub enum Entry {
     Quiet {
         /// Its job.
         job: JobId,
+        /// The action's place in the rule; empty in an entry logged before
+        /// 0.26, which named the job alone.
+        #[serde(default)]
+        step: String,
+        /// Its kind (`send`); empty in an entry logged before 0.26.
+        #[serde(default)]
+        action: String,
         /// When it goes.
         #[serde(with = "moment")]
         #[cfg_attr(test, ts(type = "string"))]
@@ -356,6 +369,56 @@ pub enum Outcome {
     NotReadable,
 }
 
+impl Outcome {
+    /// Which outcome it is, without what it says: its JSON's `outcome`.
+    #[must_use]
+    pub fn kind(&self) -> OutcomeKind {
+        match self {
+            Outcome::Done { .. } => OutcomeKind::Done,
+            Outcome::Retrying { .. } => OutcomeKind::Retrying,
+            Outcome::Dead { .. } => OutcomeKind::Dead,
+            Outcome::Cancelled { .. } => OutcomeKind::Cancelled,
+            Outcome::Asked { .. } => OutcomeKind::Asked,
+            Outcome::Approved { .. } => OutcomeKind::Approved,
+            Outcome::Rejected { .. } => OutcomeKind::Rejected,
+            Outcome::Expired => OutcomeKind::Expired,
+            Outcome::StillHolds => OutcomeKind::StillHolds,
+            Outcome::NoLongerHolds => OutcomeKind::NoLongerHolds,
+            Outcome::NotReadable => OutcomeKind::NotReadable,
+        }
+    }
+}
+
+/// Which [`Outcome`] a job had, without what it says: written as its
+/// JSON's `outcome` (`done`, `dead`…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OutcomeKind {
+    /// [`Outcome::Done`].
+    Done,
+    /// [`Outcome::Retrying`].
+    Retrying,
+    /// [`Outcome::Dead`].
+    Dead,
+    /// [`Outcome::Cancelled`].
+    Cancelled,
+    /// [`Outcome::Asked`].
+    Asked,
+    /// [`Outcome::Approved`].
+    Approved,
+    /// [`Outcome::Rejected`].
+    Rejected,
+    /// [`Outcome::Expired`].
+    Expired,
+    /// [`Outcome::StillHolds`].
+    StillHolds,
+    /// [`Outcome::NoLongerHolds`].
+    NoLongerHolds,
+    /// [`Outcome::NotReadable`].
+    NotReadable,
+}
+
 /// Why a job was cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -407,7 +470,7 @@ pub enum RunOutcome {
 /// Values written as the log keeps them, for a front end: `#[serde(serialize_with = …)]`.
 pub(crate) mod plain {
     use crate::Value;
-    use serde::Serializer;
+    use serde::{Deserialize, Deserializer, Serializer};
     use std::collections::BTreeMap;
 
     pub(crate) fn key<S: Serializer>(key: &[Value], s: S) -> Result<S::Ok, S::Error> {
@@ -422,6 +485,15 @@ pub(crate) mod plain {
             Some(key) => s.serialize_some(&key.iter().map(super::json).collect::<Vec<_>>()),
             None => s.serialize_none(),
         }
+    }
+
+    /// [`optional_key`] read back: each value as [`super::key_of`] reads
+    /// a stored key's.
+    pub(crate) fn read_optional_key<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Vec<Value>>, D::Error> {
+        let key = Option::<Vec<serde_json::Value>>::deserialize(d)?;
+        Ok(key.map(super::values_of))
     }
 
     pub(crate) fn facts<S: Serializer>(
@@ -457,6 +529,11 @@ pub(crate) fn key_of(text: &str) -> Vec<Value> {
     let Ok(serde_json::Value::Array(values)) = serde_json::from_str(text) else {
         return Vec::new();
     };
+    values_of(values)
+}
+
+/// The values of a key as JSON: each as [`key_of`] reads it.
+fn values_of(values: Vec<serde_json::Value>) -> Vec<Value> {
     values
         .into_iter()
         .map(|v| match v {
@@ -550,7 +627,7 @@ fn upgraded(mut entry: serde_json::Value) -> serde_json::Value {
 }
 
 /// The rows of the log, read.
-fn entries(rows: Vec<Read>) -> Result<Vec<LogEntry>, Error> {
+pub(crate) fn entries(rows: Vec<Read>) -> Result<Vec<LogEntry>, Error> {
     rows.into_iter()
         .map(|row| entry_of(row).map_err(|e| Error::Database(sqlx::Error::Decode(Box::new(e)))))
         .collect()
@@ -669,11 +746,79 @@ impl Engine {
         };
         Ok(runs.into_iter().map(RunId).collect())
     }
+
+    /// How many times each of `rules` fired a row after `since`: one per
+    /// row a firing fired for, kept until [`Engine::prune`]. Every rule
+    /// asked is answered, in the order asked, a rule that fired nothing
+    /// with 0. One statement, whatever the number of rules.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn fired_since(
+        &self,
+        rules: &[RuleId],
+        since: SystemTime,
+    ) -> Result<Vec<(RuleId, u64)>, Error> {
+        let ids: Vec<i64> = rules.iter().map(|r| r.0).collect();
+        let counts: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT rule_id, count(*) FROM magic_automations.fired \
+              WHERE rule_id = ANY($1) AND at > $2 GROUP BY rule_id",
+        )
+        .bind(&ids)
+        .bind(crate::value::clamped(since))
+        .fetch_all(self.pool())
+        .await?;
+        let counts: std::collections::HashMap<i64, i64> = counts.into_iter().collect();
+        Ok(rules
+            .iter()
+            .map(|rule| {
+                let count = counts.get(&rule.0).copied().unwrap_or_default();
+                (*rule, u64::try_from(count).unwrap_or_default())
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outcomes_kind_is_the_name_its_json_says() {
+        let at = SystemTime::UNIX_EPOCH;
+        let outcomes = [
+            Outcome::Done {
+                result: Some(serde_json::json!({"id": 1})),
+                cost: None,
+            },
+            Outcome::Retrying {
+                attempt: 1,
+                at,
+                reason: "busy".into(),
+            },
+            Outcome::Dead {
+                reason: "no".into(),
+            },
+            Outcome::Cancelled {
+                cause: CancelCause::Archived,
+                detail: None,
+            },
+            Outcome::Asked { until: at },
+            Outcome::Approved { by: "ann".into() },
+            Outcome::Rejected { by: "bob".into() },
+            Outcome::Expired,
+            Outcome::StillHolds,
+            Outcome::NoLongerHolds,
+            Outcome::NotReadable,
+        ];
+        for outcome in outcomes {
+            let kind = outcome.kind();
+            let name = serde_json::to_value(&outcome).unwrap()["outcome"].clone();
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            assert_eq!(serde_json::from_value::<OutcomeKind>(name).unwrap(), kind);
+        }
+    }
 
     #[test]
     fn a_key_is_stored_as_json_and_read_back() {
@@ -760,11 +905,47 @@ mod tests {
         assert_eq!(unread, serde_json::json!({"kind": "not_readable"}));
         let quiet = Entry::Quiet {
             job: JobId(7),
+            step: "actions[0]".into(),
+            action: "send".into(),
             until: std::time::UNIX_EPOCH,
         };
         let json = serde_json::to_value(&quiet).unwrap();
         assert_eq!(json["until"], "1970-01-01T00:00:00Z");
+        assert_eq!(json["step"], "actions[0]");
         assert_eq!(serde_json::from_value::<Entry>(json).unwrap(), quiet);
+    }
+
+    #[test]
+    fn a_quiet_entry_logged_before_0_26_names_its_job_alone() {
+        let before =
+            serde_json::json!({"kind": "quiet", "job": 7, "until": "1970-01-01T00:00:00Z"});
+        assert_eq!(
+            serde_json::from_value::<Entry>(before).unwrap(),
+            Entry::Quiet {
+                job: JobId(7),
+                step: String::new(),
+                action: String::new(),
+                until: std::time::UNIX_EPOCH,
+            }
+        );
+    }
+
+    #[test]
+    fn an_entry_is_read_back_as_it_is_written() {
+        let entry = LogEntry {
+            id: 3,
+            at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(60),
+            run: RunId(41),
+            rule: RuleId(1),
+            version: 2,
+            key: Some(vec![Value::Int(7), Value::String("north".into())]),
+            entry: Entry::NotReadable,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(serde_json::from_value::<LogEntry>(json).unwrap(), entry);
+        let whole = LogEntry { key: None, ..entry };
+        let json = serde_json::to_value(&whole).unwrap();
+        assert_eq!(serde_json::from_value::<LogEntry>(json).unwrap(), whole);
     }
 
     #[test]

@@ -285,7 +285,11 @@ shared facts (`withSharedFacts`, `sharedUses`, `renameShared`,
 sentence (`sentenceOf`, `stepSentences`, `actionSentence`, `sayFormula`); the
 choices as one picker draws them (`subjectGroups`, `factTree`,
 `actionCatalogue`, `INTENT_OF`); and the summaries (`backtestSummary`, `runsOf`,
-`versionRows`).
+`versionRows`). A run's fold (`runsOf`, `runOf`) is the crate's
+`RunView::runs_of` field for field — the crate's tests write the run it
+folds, and the package's hold `runsOf` to it — so a host that folds on the
+server answers the same JSON; each job keeps its `history`, every outcome
+and quiet-hours wait in the order logged.
 
 A condition the editor draws is clauses joined by `&&` — `vip == true`,
 `district.name in ["North", "South"]`, `orders_30d > 0`,
@@ -296,7 +300,9 @@ rewritten into another.
 ## Words and names
 
 Every word is a message with a key, in English by default; none names a
-product or an industry. A host rewords any of them, or says them in its
+product or an industry. Spanish is built in beside it (`builtinMessages.es`,
+every key): a `locale` of `es` or `es-MX` says the views in Spanish with no
+messages of the host's. A host rewords any of them, or says them in its
 language, through `messages`, and calls its subjects, facts, values,
 events, operations, documents, audiences and templates — and the lists a
 calculated fact aggregates (`list`) — its own way through `names`:

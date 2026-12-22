@@ -54,20 +54,21 @@ mod hooks;
 pub(crate) mod interval;
 #[cfg(feature = "jetstream")]
 pub mod jetstream;
-mod jobs;
+pub(crate) mod jobs;
 mod lease;
-mod log;
+pub(crate) mod log;
 mod rules;
 mod run;
 mod schema;
 mod template;
 mod time;
 mod uses;
+mod view;
 
 #[cfg(test)]
-mod contract_tests;
+pub(crate) mod contract_tests;
 
-pub use backtest::{Backtest, Explain, Firing};
+pub use backtest::{Backtest, Explain, Firing, PlanSummary};
 pub use check::{Invalid, InvalidCode, Unlisted, UnlistedKind, LONGEST_NAME};
 pub use definition::{
     Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
@@ -81,16 +82,22 @@ pub use describe::{
 };
 pub use hooks::{
     ActionExecutor, Ai, AsRole, Channels, Cost, Decision, Document, DocumentRequest, Documents,
-    DraftReply, DraftRequest, Execution, Failure, Formatter, Formatting, History, Neutral, Notice,
-    Notifier, Origin, OwnerFacts, Owners, Question, Reply, Session, SharedFacts,
+    DraftReply, DraftRequest, Execution, Failure, Formatter, Formatting, Grouped, History, Neutral,
+    Notice, Notifier, Origin, OwnerFacts, Owners, PatternError, Question, Reply, Session,
+    SharedFacts,
 };
 pub use interval::{Interval, IntervalError};
-pub use jobs::{Job, JobState, WaitingApproval};
+pub use jobs::{Job, JobState, Waiting, WaitingApproval};
 pub use log::{
-    CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, RunOutcome,
+    CancelCause, Cause, Entry, Guard, LogCursor, LogCursorError, LogEntry, Outcome, OutcomeKind,
+    RunOutcome,
 };
 pub use schema::{install, migration, SCHEMA_VERSION};
 pub use template::Format;
+pub use view::{
+    AiView, DeliveryView, FiredView, JobMoment, JobSummary, JobView, RowView, RunJobs, RunSummary,
+    RunView,
+};
 
 use crate::value::rfc3339 as moment;
 use crate::{Facts, Listing, Thresholds};

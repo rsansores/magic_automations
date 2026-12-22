@@ -51,11 +51,11 @@ describe('a draft', () => {
     expect(gapMessage(t, asked!)).toBe('To say: Who should be told?')
     expect(gapMessage(t, refused!)).toBe('Taken out: there is no fact total_margin.')
     expect(gapMessage(t, { ...refused!, unlisted: null })).toBe(`Taken out: ${refused!.detail}`)
-    const spanish = translator('es', {
-      es: { 'describe.unlisted.template': 'No existe la plantilla {name}.' },
+    const portuguese = translator('pt', {
+      pt: { 'describe.unlisted.template': 'Não há o modelo {name}.' },
     })
     const template = { ...refused!, unlisted: { kind: 'template', name: 'promo' } } as Missing
-    expect(gapMessage(spanish, template)).toBe('No existe la plantilla promo.')
+    expect(gapMessage(portuguese, template)).toBe('Não há o modelo promo.')
     // Else by its code, as the host words a refusal, else the crate's reason.
     const zone = {
       part: 'time_zone',
@@ -64,8 +64,8 @@ describe('a draft', () => {
       code: 'time_zone',
     } as Missing
     expect(gapMessage(t, zone)).toBe('Taken out: `+99:00` is no time zone')
-    const worded = translator('es', { es: { 'refusal.time_zone': 'Zona horaria desconocida: {reason}' } })
-    expect(gapMessage(worded, zone)).toBe('Taken out: Zona horaria desconocida: `+99:00` is no time zone')
+    const worded = translator('pt', { pt: { 'refusal.time_zone': 'Fuso horário desconhecido: {reason}' } })
+    expect(gapMessage(worded, zone)).toBe('Taken out: Fuso horário desconhecido: `+99:00` is no time zone')
     expect(gapMessage(worded, asked!)).toBe('To say: Who should be told?')
   })
 })

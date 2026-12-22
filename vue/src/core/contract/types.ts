@@ -791,7 +791,10 @@ expires_at: string, };
 
 /**
  * One entry of the log. Serialized for a front end, its moment in RFC
- * 3339 and the row's key as the JSON of its values.
+ * 3339 and the row's key as the JSON of its values; read back from that
+ * JSON — what a test of an application's own view of a run builds its
+ * entries from — each value of the key as the log stores it (a whole
+ * number, a number, a text, a boolean).
  */
 export type LogEntry = { 
 /**
@@ -898,6 +901,15 @@ window: string, } | { "kind": "quiet",
  * Its job.
  */
 job: JobId, 
+/**
+ * The action's place in the rule; empty in an entry logged before
+ * 0.26, which named the job alone.
+ */
+step: string, 
+/**
+ * Its kind (`send`); empty in an entry logged before 0.26.
+ */
+action: string, 
 /**
  * When it goes.
  */

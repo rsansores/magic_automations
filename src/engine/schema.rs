@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool};
 
 /// The version of the engine's tables, in the schema `magic_automations`:
 /// the engine refuses a database that installed another.
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;
 
 /// The steps, in order: the `n`th (from 1) brings the tables from version
 /// `n - 1` to `n`.
@@ -17,6 +17,7 @@ const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
     include_str!("../../sql/postgres/4.sql"),
     include_str!("../../sql/postgres/5.sql"),
     include_str!("../../sql/postgres/6.sql"),
+    include_str!("../../sql/postgres/7.sql"),
 ];
 
 /// Installs and upgrades one process at a time ("AUTOINST").
@@ -121,12 +122,11 @@ mod tests {
 
     #[test]
     fn every_step_records_its_version() {
-        assert!(migration(1).unwrap().contains("VALUES (1, 1)"));
-        assert!(migration(2).unwrap().contains("VALUES (1, 2)"));
-        assert!(migration(3).unwrap().contains("VALUES (1, 3)"));
-        assert!(migration(4).unwrap().contains("VALUES (1, 4)"));
-        assert!(migration(5).unwrap().contains("VALUES (1, 5)"));
-        assert!(migration(6).unwrap().contains("VALUES (1, 6)"));
+        for version in 1..=SCHEMA_VERSION {
+            assert!(migration(version)
+                .unwrap()
+                .contains(&format!("VALUES (1, {version})")));
+        }
         assert_eq!(migration(0), None);
         assert_eq!(migration(-1), None);
         assert_eq!(migration(SCHEMA_VERSION + 1), None);

@@ -31,6 +31,93 @@ pub struct Explain {
     pub in_memory: Vec<String>,
 }
 
+impl Explain {
+    /// What the plan comes to ([`PlanSummary`]): how long the query ran,
+    /// the rows read without an index and the rows answered.
+    pub fn summary(&self) -> PlanSummary {
+        let root = self
+            .plan
+            .as_ref()
+            .and_then(serde_json::Value::as_array)
+            .and_then(|plans| plans.first());
+        let top = root.and_then(|r| r.get("Plan"));
+        PlanSummary {
+            execution_ms: root
+                .and_then(|r| r.get("Execution Time"))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|ms| ms.is_finite() && *ms >= 0.0),
+            timed_out: self.timed_out,
+            seq_scan_rows: top.map_or(0, seq_scan_rows),
+            rows: top
+                .and_then(|p| p.get("Actual Rows"))
+                .and_then(serde_json::Value::as_f64)
+                .map_or(0, rounded),
+            in_memory: self.in_memory.clone(),
+        }
+    }
+}
+
+/// What reading a rule's rows cost the database, as its plan says it
+/// ([`Explain::summary`]): what an application grades a rule's cost by.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct PlanSummary {
+    /// How long the query ran, in milliseconds: the plan's `Execution
+    /// Time`; none when it did not finish, or the plan does not say.
+    pub execution_ms: Option<f64>,
+    /// Whether `statement_timeout` cancelled the query before it finished.
+    pub timed_out: bool,
+    /// How many rows the plan read table by table, without an index: of
+    /// each `Seq Scan` node, the rows it kept and those its filter
+    /// removed, times its loops.
+    pub seq_scan_rows: u64,
+    /// How many rows the query answered: its top node's `Actual Rows`.
+    pub rows: u64,
+    /// The conjuncts of the condition evaluated in memory.
+    pub in_memory: Vec<String>,
+}
+
+/// `value` rounded to a whole number of rows: none below 0, none past the
+/// most a 64-bit signed number holds.
+fn rounded(value: f64) -> u64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0;
+    }
+    let most = i64::MAX as f64;
+    if value.round() >= most {
+        i64::MAX as u64
+    } else {
+        value.round() as u64
+    }
+}
+
+/// The rows the `Seq Scan` nodes of `node` and of the nodes under it read.
+fn seq_scan_rows(node: &serde_json::Value) -> u64 {
+    let read = |key: &str, least: f64, absent: f64| {
+        node.get(key)
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(absent)
+            .max(least)
+    };
+    let own = if node.get("Node Type").and_then(serde_json::Value::as_str) == Some("Seq Scan") {
+        rounded(
+            (read("Actual Rows", 0.0, 0.0) + read("Rows Removed by Filter", 0.0, 0.0))
+                * read("Actual Loops", 1.0, 1.0),
+        )
+    } else {
+        0
+    };
+    node.get("Plans")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .fold(own, |total, child| {
+            total
+                .saturating_add(seq_scan_rows(child))
+                .min(i64::MAX as u64)
+        })
+}
+
 /// What a rule would have done over a period. Serialized for a front end,
 /// each moment in RFC 3339 and each row's key and facts as the JSON of
 /// their values.

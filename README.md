@@ -1227,6 +1227,12 @@ is 0. Unless it gives one, the engine's is `Neutral`, which writes for no
 locale, as the table says; a formatter that writes some formats its own way
 hands the others to it.
 
+`Grouped` writes them as the application sets it up, with no code of its
+own: a currency sign before the amount, the thousands and decimal
+separators, and a `strftime` pattern for a date and for a moment
+(`Grouped::new().currency("$").date("%d/%m/%Y")?`) — `$48,320.50`,
+`48,320.5`, `07/12/2026` — and `Neutral`'s way for the rest.
+
 ```rust,no_run
 use magic_automations::engine::{Engine, Failure, Format, Formatter, Formatting, Neutral};
 use magic_automations::{Facts, Value};
@@ -1403,11 +1409,32 @@ reading the log; a run that read its rows and fired nothing is not among
 them. `Engine::prune` deletes what it lists of both kinds together, so a
 run of either kind is listed as long as the other.
 
+A run's log is folded into what a screen draws by `RunView::of(&log)`
+(`RunView::runs_of` for the entries of many runs): per row, the facts, the
+condition, the AI's answer, the guard, the firing and every job — its last
+outcome, its history and how far its message got — serialized as the Vue
+package's `runOf` answers it. What a list of runs shows is read without
+their logs: `Engine::run_summaries(rule, &runs)` — each run's cause, start,
+end and counts, how many of its jobs ended each way (by `OutcomeKind`) and
+how many have not,
+and the first that failed for good (`RunSummary::of` makes the same of a
+run's whole log) — in two statements however many runs, each served by
+the indexes of the schema's version 7: what they read grows with the jobs
+a run made, never with the rows it decided, and what they answer with
+neither. `Engine::run_jobs(rule, &runs, limit)` reads their jobs: each
+run's first `limit` by id, in the order of `runs`, and whether it made
+more (`RunJobs::more`). `Engine::waiting(rule)` counts
+the follow-ups and approvals that wait, `Engine::fired_since(&rules,
+since)` how often each rule fired, and `Engine::rules_in(conn, &rules)`
+reads many rules at once.
+
 `Engine::explain(rule, at, timeout)` runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`
 on the rule's sweep query inside a rolled-back read-only transaction under the
 rule's `Session` (verifying row-level security) with a clamped
 `statement_timeout`, returning an `Explain` carrying PostgreSQL's JSON plan (or
-`timed_out: true` on cancellation) alongside any conjuncts evaluated in memory.
+`timed_out: true` on cancellation) alongside any conjuncts evaluated in memory;
+`Explain::summary` reads the plan's execution time, its rows and the rows
+it scanned sequentially.
 
 ### A front end
 
@@ -1474,6 +1501,23 @@ fills each `{{…}}` of an input's texts with a fact of the row, and holds
 them to the bounds above: an input's schema takes a text with `{{…}}`
 wherever a value may come from a fact, and is no looser than those bounds.
 
+What the engine answers has its schema too: a log entry
+(`AutomationLogEntry`, its `entry` a `oneOf` by `kind`), a folded run
+(`AutomationRunView`), a run's summary (`AutomationRunSummary`), what
+waits (`AutomationWaiting`), the listing and the vocabulary an editor reads
+(`AutomationListing`, `AutomationVocabulary`), a backtest
+(`AutomationBacktest`), a draft (`AutomationDrafted`) and a plan's summary
+(`AutomationPlanSummary`).
+
+`openapi::OfferedOperation::of_document(&document, routes)` reads, of the
+application's own document, the writes an execute action may run — each
+route asked that is a `POST`, `PUT` or `PATCH` with an `operationId`, a
+JSON body or none, and no secret (`writeOnly`) field — and the input each
+takes: its parameters by name and its body under `body`.
+`OperationInputs::offered` makes them the execute action's alternatives;
+`OfferedOperation::refusal` says what of an input the operation does not
+take, and `OfferedOperation::target` which record it changes.
+
 A schema is a type's, the same in every document, so the threshold of
 `AutomationAiCondition` says 0 to 1 whatever the engine allows. An
 application that narrows it lays its range over the document with
@@ -1524,6 +1568,29 @@ fn document() -> utoipa::openapi::OpenApi {
     api
 }
 # }
+```
+
+### Tests of the application
+
+With the `testkit` feature, `testkit` does in a test what the engine never
+would, so an application's tests read and write none of the engine's
+tables: `testkit::run` numbers a run, `testkit::log` and `testkit::fired`
+plant what a past run logged and fired, `testkit::hold` and
+`testkit::release` say whether a row holds a rule's condition already,
+`testkit::age_jobs` moves a rule's jobs back in time, `testkit::next_tick`
+and `testkit::jobs_about` read what the engine scheduled, and
+`testkit::snapshot` is every rule, version and job as one JSON value, to
+compare before and after.
+
+Enable `testkit` under `[dev-dependencies]` only — never under
+`[dependencies]`, nor in a crate a production build depends on, where a
+workspace's feature unification turns it on there too: each of its
+functions writes the engine's tables with no check, and `snapshot` reads
+every owner's rules and jobs.
+
+```toml
+[dev-dependencies]
+magic_automations = { version = "0.26", features = ["testkit"] }
 ```
 
 ## Security

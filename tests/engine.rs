@@ -1044,9 +1044,11 @@ async fn a_message_of_a_sweep_that_fires_at_every_run_waits_for_quiet_hours_to_e
     assert!(shop.outbox.sent("whatsapp").is_empty(), "it waits");
     let eight: SystemTime = Utc.with_ymd_and_hms(2026, 12, 3, 14, 0, 0).unwrap().into();
     let log = shop.engine.log(run).await.unwrap();
-    assert!(log
-        .iter()
-        .any(|e| matches!(e.entry, Entry::Quiet { until, .. } if until == eight)));
+    assert!(log.iter().any(|e| matches!(
+        &e.entry,
+        Entry::Quiet { until, step, action, .. }
+            if *until == eight && step == "0" && action == "send"
+    )));
 
     // The sweeps of the night find her message waiting: they queue no other.
     for minute in [15, 30, 45] {
@@ -7114,4 +7116,382 @@ async fn engine_explain_enforces_rls_policy_with_set_config_session(pool: PgPool
     assert_eq!(south_rows, Some(1.0), "only Cid belongs to district 2");
 
     drop(shop);
+}
+
+// What a host reads of many rules and runs at once.
+
+/// What `RunSummary::of` makes of `run`'s whole log and its jobs not ended:
+/// what `Engine::run_summaries` reads without the log.
+async fn summary_of_log(
+    shop: &Shop,
+    rule: engine::RuleId,
+    run: engine::RunId,
+) -> engine::RunSummary {
+    let log = shop.engine.log(run).await.unwrap();
+    let unfinished: Vec<_> = shop
+        .engine
+        .run_jobs(rule, &[run], 100)
+        .await
+        .unwrap()
+        .remove(0)
+        .jobs
+        .into_iter()
+        .filter(|j| {
+            matches!(
+                j.state,
+                JobState::Pending | JobState::Running | JobState::Waiting
+            )
+        })
+        .map(|j| j.id)
+        .collect();
+    engine::RunSummary::of(&log, &unfinished).unwrap()
+}
+
+#[sqlx::test]
+async fn many_runs_are_read_at_once_as_each_is_read_alone(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    shop.owes("Ann", 1).await;
+    shop.owes("Bob", 2).await;
+    let first = shop.engine.sweep(rule.id).await.unwrap();
+    shop.clock.advance(Duration::from_secs(60));
+    shop.owes("Cid", 3).await;
+    let second = shop.engine.sweep(rule.id).await.unwrap();
+    let unworked = shop.engine.run_summaries(rule.id, &[second]).await.unwrap();
+    assert_eq!(unworked[0].unfinished, 1, "Cid's notice waits");
+    assert!(unworked[0].ended.is_empty(), "nothing ran of it yet");
+    assert_eq!(unworked, [summary_of_log(&shop, rule.id, second).await]);
+    shop.work().await;
+
+    let summaries = shop
+        .engine
+        .run_summaries(rule.id, &[second, engine::RunId(i64::MAX), first])
+        .await
+        .unwrap();
+    assert_eq!(
+        summaries.iter().map(|s| s.run).collect::<Vec<_>>(),
+        [second, first],
+        "in the order asked, a run with no log left out"
+    );
+    for summary in &summaries {
+        assert_eq!(summary, &summary_of_log(&shop, rule.id, summary.run).await);
+        let view = engine::RunView::of(&shop.engine.log(summary.run).await.unwrap()).unwrap();
+        assert_eq!(
+            (summary.started, summary.finished, &summary.outcome),
+            (view.started, view.finished, &view.outcome)
+        );
+        assert_eq!(summary.unfinished, 0);
+        assert_eq!(summary.failed, None);
+    }
+    assert_eq!(
+        summaries[1].ended,
+        BTreeMap::from([(engine::OutcomeKind::Done, 2)])
+    );
+    assert_eq!(summaries[1].fired, Some(2));
+
+    let jobs = shop
+        .engine
+        .run_jobs(
+            rule.id,
+            &[second, first, second, engine::RunId(i64::MAX)],
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        jobs.iter()
+            .map(|r| (r.run, r.jobs.len(), r.more))
+            .collect::<Vec<_>>(),
+        [
+            (second, 1, false),
+            (first, 2, false),
+            (engine::RunId(i64::MAX), 0, false)
+        ],
+        "each run asked once, in the order asked, the newest first"
+    );
+    assert!(jobs
+        .iter()
+        .flat_map(|r| &r.jobs)
+        .all(|j| j.state == JobState::Done));
+    assert!(jobs[1].jobs[0].id < jobs[1].jobs[1].id, "by id");
+    let cut = shop
+        .engine
+        .run_jobs(rule.id, &[second, first], 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        cut.iter()
+            .map(|r| (r.run, r.jobs.len(), r.more))
+            .collect::<Vec<_>>(),
+        [(second, 1, false), (first, 1, true)],
+        "a limit per run, and a run cut says so"
+    );
+    assert_eq!(cut[1].jobs[0], jobs[1].jobs[0]);
+
+    let other = active(&shop, "Paid", paid()).await;
+    assert_eq!(
+        shop.engine
+            .fired_since(
+                &[other.id, rule.id, engine::RuleId(i64::MAX)],
+                SystemTime::from(noon()) - Duration::from_secs(1),
+            )
+            .await
+            .unwrap(),
+        [(other.id, 0), (rule.id, 3), (engine::RuleId(i64::MAX), 0)]
+    );
+    assert_eq!(
+        shop.engine
+            .fired_since(&[rule.id], SystemTime::from(noon()))
+            .await
+            .unwrap(),
+        [(rule.id, 1)],
+        "only what fired after"
+    );
+
+    let mut conn = shop.pool.acquire().await.unwrap();
+    let rules = shop
+        .engine
+        .rules_in(&mut conn, &[other.id, engine::RuleId(i64::MAX), rule.id])
+        .await
+        .unwrap();
+    assert_eq!(
+        rules.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [other.id, rule.id]
+    );
+    assert_eq!(
+        rules[1],
+        shop.engine.rule_in(&mut conn, rule.id).await.unwrap()
+    );
+}
+
+#[sqlx::test]
+async fn a_rule_says_how_many_follow_ups_and_approvals_wait(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        overdue()
+            .action(Action::FollowUp {
+                after: Interval::hours(1),
+                recheck: None,
+                then: vec![notify("{{name}} still owes")],
+            })
+            .action(Action::Approval {
+                audience: "managers".into(),
+                title: "Write {{name}} off?".into(),
+                message: "{{name}} owes for {{overdue_days}} days.".into(),
+                expires: Interval::hours(72),
+                then: vec![notify("Written off")],
+            }),
+    )
+    .await;
+    assert_eq!(
+        shop.engine.waiting(rule.id).await.unwrap(),
+        engine::Waiting::default()
+    );
+    shop.owes("Ann", 1).await;
+    shop.owes("Bob", 1).await;
+    shop.engine.sweep(rule.id).await.unwrap();
+    shop.work().await;
+    let waiting = shop.engine.waiting(rule.id).await.unwrap();
+    assert_eq!((waiting.follow_ups, waiting.approvals), (2, 2));
+}
+
+// The testkit.
+
+#[cfg(feature = "testkit")]
+#[sqlx::test]
+async fn a_planted_run_is_read_as_one_the_engine_ran(pool: PgPool) {
+    use magic_automations::testkit;
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    let mut conn = shop.pool.acquire().await.unwrap();
+    let run = testkit::run(&mut conn).await.unwrap();
+    let ann = [Value::Int(1)];
+    let at = SystemTime::from(noon());
+    for (key, entry) in [
+        (
+            None,
+            Entry::Triggered {
+                by: Cause::Manual {
+                    request: "r1".into(),
+                    by: Some("ann".into()),
+                },
+            },
+        ),
+        (Some(&ann[..]), Entry::NotReadable),
+        (
+            None,
+            Entry::Finished {
+                evaluated: 1,
+                not_readable: 1,
+                fired: 0,
+                outcome: RunOutcome::Completed,
+            },
+        ),
+    ] {
+        testkit::log(&mut conn, rule.id, 1, run, key, at, &entry)
+            .await
+            .unwrap();
+    }
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(not_readable(&log), (vec![ann.to_vec()], 1));
+    let summary = &shop.engine.run_summaries(rule.id, &[run]).await.unwrap()[0];
+    assert_eq!(summary.outcome, Some(RunOutcome::Completed));
+
+    // A run whose start the log no longer keeps, two jobs failed and one
+    // done, the job that failed first acted first.
+    let gone = testkit::run(&mut conn).await.unwrap();
+    let act = |job: i64, outcome: Outcome| Entry::Action {
+        job: engine::JobId(job),
+        step: "0".into(),
+        action: "notify".into(),
+        outcome,
+    };
+    let dead = |reason: &str| Outcome::Dead {
+        reason: reason.into(),
+    };
+    let done = Outcome::Done {
+        result: None,
+        cost: None,
+    };
+    for (seconds, entry) in [
+        (
+            10,
+            act(
+                2,
+                Outcome::Retrying {
+                    attempt: 1,
+                    at,
+                    reason: "busy".into(),
+                },
+            ),
+        ),
+        (20, act(1, dead("first"))),
+        (30, act(3, done.clone())),
+        (40, act(2, dead("second"))),
+    ] {
+        testkit::log(
+            &mut conn,
+            rule.id,
+            1,
+            gone,
+            Some(&ann),
+            at + Duration::from_secs(seconds),
+            &entry,
+        )
+        .await
+        .unwrap();
+    }
+    let summary = &shop.engine.run_summaries(rule.id, &[gone]).await.unwrap()[0];
+    assert_eq!(
+        (summary.first, summary.started, summary.finished),
+        (at + Duration::from_secs(10), None, None),
+        "its first entry kept, not its first job's last"
+    );
+    assert_eq!(
+        summary.ended,
+        BTreeMap::from([
+            (engine::OutcomeKind::Dead, 2),
+            (engine::OutcomeKind::Done, 1)
+        ])
+    );
+    let failed = summary.failed.as_ref().unwrap();
+    assert_eq!(
+        (failed.job, &failed.outcome),
+        (engine::JobId(2), &dead("second")),
+        "the first to have had an outcome"
+    );
+    assert_eq!(summary, &summary_of_log(&shop, rule.id, gone).await);
+
+    testkit::fired(&mut conn, rule.id, 1, &ann, "", run, at)
+        .await
+        .unwrap();
+    assert_eq!(
+        shop.engine
+            .fired_since(&[rule.id], at - Duration::from_secs(1))
+            .await
+            .unwrap(),
+        [(rule.id, 1)]
+    );
+}
+
+#[cfg(feature = "testkit")]
+#[sqlx::test]
+async fn a_held_row_does_not_fire_until_it_is_let_go(pool: PgPool) {
+    use magic_automations::testkit;
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    let mut conn = shop.pool.acquire().await.unwrap();
+    let ann = [Value::Int(1)];
+    testkit::hold(&mut conn, rule.id, &ann).await.unwrap();
+    assert!(testkit::holds(&mut conn, rule.id, &ann).await.unwrap());
+    shop.owes("Ann", 1).await;
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 0, "held");
+
+    testkit::release(&mut conn, rule.id, &ann).await.unwrap();
+    shop.clock.advance(Duration::from_secs(60));
+    let run = shop.engine.sweep(rule.id).await.unwrap();
+    assert_eq!(fired(&shop.engine.log(run).await.unwrap()), 1, "let go");
+    let jobs = testkit::jobs_about(&mut conn, &ann).await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!((jobs[0].rule, jobs[0].run), (rule.id, run));
+    assert!(testkit::jobs_about(&mut conn, &[Value::Int(2)])
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[cfg(feature = "testkit")]
+#[sqlx::test]
+async fn aged_jobs_are_due_that_much_sooner_and_a_snapshot_sees_it(pool: PgPool) {
+    use magic_automations::testkit;
+    let shop = shop(pool).await;
+    let rule = active(
+        &shop,
+        "Overdue",
+        Definition::new("customers", Trigger::sweep("daily 09:00".parse().unwrap()))
+            .condition("overdue_days > 0")
+            .action(Action::FollowUp {
+                after: Interval::hours(2),
+                recheck: None,
+                then: vec![notify("{{name}} still owes")],
+            }),
+    )
+    .await;
+    let mut conn = shop.pool.acquire().await.unwrap();
+    assert!(testkit::next_tick(&mut conn, rule.id)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(matches!(
+        testkit::next_tick(&mut conn, engine::RuleId(i64::MAX)).await,
+        Err(Error::UnknownRule(_))
+    ));
+    shop.owes("Ann", 1).await;
+    shop.engine.sweep(rule.id).await.unwrap();
+    shop.work().await;
+    let before = testkit::snapshot(&mut conn).await.unwrap();
+    assert_eq!(before["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(before["versions"][0]["version"], 1);
+    let ann = [Value::Int(1)];
+    let due = testkit::jobs_about(&mut conn, &ann).await.unwrap()[0].run_at;
+
+    testkit::age_jobs(&mut conn, rule.id, Duration::from_secs(3_600))
+        .await
+        .unwrap();
+    let aged = testkit::jobs_about(&mut conn, &ann).await.unwrap()[0].run_at;
+    assert_eq!(
+        due.duration_since(aged).unwrap(),
+        Duration::from_secs(3_600)
+    );
+    assert_ne!(testkit::snapshot(&mut conn).await.unwrap(), before);
+    shop.clock.advance(Duration::from_secs(3_600));
+    shop.work().await;
+    assert_eq!(
+        shop.notices.sorted(),
+        ["Ann still owes"],
+        "an hour aged and an hour passed: the two hours are up"
+    );
 }

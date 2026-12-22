@@ -1,10 +1,33 @@
 import { describe, expect, it } from 'vitest'
 import aiLog from './contract/fixtures/ai_log.js'
+import aiRunView from './contract/fixtures/ai_run_view.js'
 import log from './contract/fixtures/log.js'
+import page from './contract/fixtures/page.js'
+import pageRuns from './contract/fixtures/page_runs.js'
+import runView from './contract/fixtures/run_view.js'
 import type { Delivery, LogEntry } from './contract/types.js'
 import { jobStateOf, runOf, runsOf } from './log.js'
 
 describe('a run’s log', () => {
+  it('folds as the crate folds it, field for field', () => {
+    expect(runOf(log)).toStrictEqual(runView)
+    expect(runOf(aiLog)).toStrictEqual(aiRunView)
+    // A page of two runs: one partial, its delivery going back and reset
+    // by a retry by hand; one with an entry about no row, and a key past
+    // 2^53.
+    expect(runsOf(page)).toStrictEqual(pageRuns)
+  })
+
+  it('lays each job’s waits and outcomes out in the order they were logged', () => {
+    const [ann] = runOf(log)!.rows
+    expect(ann!.jobs[2]!.history.map((m) => [m.id, m.outcome?.outcome ?? null, m.quietUntil])).toEqual([
+      [9, null, '2026-12-02T08:00:00Z'],
+      [10, 'retrying', null],
+      [12, 'done', null],
+    ])
+    expect(ann!.jobs[2]!.step).toBe('actions[0].then[0]')
+  })
+
   it('tells what set it off, each row it decided, and how it ended', () => {
     const run = runOf(log)!
     expect(run).toMatchObject({ run: 41, rule: 1, version: 3, evaluated: 3, fired: 1 })
