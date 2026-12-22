@@ -32,6 +32,10 @@ utoipa = ["dep:utoipa"]
 # (`fields`): read from the column of its type, with no glue in the
 # application but saying which fields each owner has.
 magic_fields = ["dep:magic_fields", "dep:uuid"]
+# What an application's tests do to the engine's tables that the
+# engine never would — plant a run's log or firings, hold a row, age jobs,
+# snapshot every rule, version and job.
+testkit = []
 
 [dependencies]
 async-nats = { version = "0.50", default-features = false, features = ["jetstream", "ring", "server_2_10"], optional = true }

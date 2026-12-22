@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.26.0 — unreleased
+
+What an application wired the engine with by hand — folding a run's log on
+the server, reading the engine's tables for its lists and its tests,
+writing money and dates for a locale, reading the writes an execute action
+may run out of its own OpenAPI document — the crate and the Vue package do
+now, with the same answers.
+
+- **`Entry::Quiet` names its job's place**: `step` and `action` (`"0"`,
+  `"send"`) beside `job` and `until`, so a run's log says which job waits
+  for quiet hours to end without reading the jobs. An entry logged before
+  0.26 reads with both empty. `LogEntry` is `Deserialize` too: what a host
+  stores of a log reads back.
+- **`RunView`** (`RunView::of`, `RunView::runs_of`) and the views it holds
+  (`RowView`, `AiView`, `FiredView`, `JobView`, `JobMoment`,
+  `DeliveryView`): a run's log folded as the Vue package's `runOf` folds
+  it, field for field and in its JSON (camelCase, `started` and `finished`
+  in milliseconds); the crate's tests write the folded run as a fixture the
+  package's tests hold `runsOf` to.
+- **`Engine::run_summaries(rule, &runs)`** (`RunSummary`, `JobSummary`):
+  each run's cause, start, end, counts and its jobs' last outcomes, with
+  the jobs not finished, in two statements however many runs — a list of
+  runs without their logs. **`Engine::run_jobs(rule, &runs)`**: their jobs,
+  by run and id. **`Engine::waiting(rule)`** (`Waiting`): the follow-ups
+  and approvals that wait. **`Engine::fired_since(&rules, since)`**: how
+  often each rule fired, in one statement. **`Engine::rules_in(conn,
+  &rules)`**, and `Engine::rule_in` public: rules read in the caller's
+  transaction.
+- **`Grouped`**, a `Formatter` set up rather than written: a currency sign,
+  thousands and decimal separators, and a `strftime` pattern for a date and
+  a moment (`PatternError` for one that does not read). Neutral's way for
+  the rest.
+- **`Explain::summary`** (`PlanSummary`): a plan's execution time, rows,
+  rows scanned sequentially and whether a conjunct runs in memory.
+- With `utoipa`, **the schemas of what the engine answers**:
+  `AutomationLogEntry` (an `AutomationEntry` `oneOf` by `kind`, each job
+  and run outcome by `outcome`, a cause by `trigger`), `AutomationRunView`,
+  `AutomationRunSummary`, `AutomationWaiting`, `AutomationListing`,
+  `AutomationVocabulary`, `AutomationBacktest`, `AutomationDrafted` and
+  `AutomationPlanSummary`, every type and property described.
+- With `utoipa`, **`openapi::OfferedOperation`**: the writes of an
+  application's own document an execute action may run
+  (`OfferedOperation::of_document`) and the input each takes, its
+  parameters by name and its body under `openapi::BODY`; what of an input
+  it does not take (`refusal`, `InputRefusal`) and which record it changes
+  (`target`). `OperationInputs::offered` makes them the execute action's
+  alternatives.
+- **The `testkit` feature** (`testkit`): what an application's tests do to
+  the engine's tables that the engine never would — `run`, `log`, `fired`,
+  `hold`, `release`, `holds`, `age_jobs`, `next_tick`, `jobs_about`,
+  `snapshot`.
+- **Vue**: Spanish is built in (`builtinMessages.es`, every key), so a
+  `locale` of `es` or `es-MX` is said in Spanish with no messages of the
+  host's. A `JobView` keeps its `history` (`JobMoment`: each outcome and
+  quiet-hours wait, in the order logged), and a quiet entry fills the
+  job's `step` and `action`. A run's AI answer no longer carries the
+  entry's `kind`.
+
+Upgrading: a pattern that names every field of `Entry::Quiet`
+(`Entry::Quiet { job, until }`) adds `..`; an `Entry::Quiet` built by hand
+gives `step` and `action`. A host whose `es` messages were the whole
+table can drop them. No schema change.
+
 ## 0.25.1 — 2026-12-17
 
 The `magic_fields` feature reads a field of several references

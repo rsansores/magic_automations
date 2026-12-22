@@ -2224,5 +2224,10 @@ fn operation_action(operation: &str, input: RefOr<Schema>) -> RefOr<Schema> {
     .into()
 }
 
+mod catalogue;
+mod log;
+mod operations;
+
+pub use operations::{InputRefusal, OfferedOperation, BODY};
 #[cfg(test)]
 mod tests;

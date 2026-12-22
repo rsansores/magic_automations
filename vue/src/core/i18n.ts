@@ -6,6 +6,7 @@
 // own names (`Names`).
 
 import { count, normalizeLocale, pluralRules } from './format.js'
+import { es } from './i18n.es.js'
 
 /** A message that depends on a count `n`: one form per plural category the
  * locale uses (`Intl.PluralRules`), `other` always. */
@@ -552,7 +553,8 @@ const en: MessageTable = {
   'problem.link': 'A button goes to a link that starts with https://, http:// or mailto:.',
 }
 
-export const builtinMessages: Messages = { en }
+/** The package's own tables: English, and Spanish (`i18n.es.ts`). */
+export const builtinMessages: Messages = { en, es }
 
 /** The table for a locale: its own, else its language's (`pt-BR` → `pt`). */
 function tableFor(messages: Messages, locale: string): MessageTable | undefined {

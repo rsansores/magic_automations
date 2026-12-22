@@ -584,6 +584,203 @@ fn neutral(formatting: &Formatting) -> String {
     }
 }
 
+/// A [`Formatter`] set up rather than written: money with a currency's
+/// sign and the digits grouped by thousands, a number grouped the same
+/// way, and a day and a moment by patterns of chrono's
+/// [`strftime`](https://docs.rs/chrono/0.4/chrono/format/strftime/index.html),
+/// in the rule's time zone; a percentage, and whatever it does not write,
+/// as [`Neutral`] does.
+///
+/// - `money`: the sign before the currency, the cents rounded half away
+///   from zero, a zero never signed: `-$48,320.50`, `$0.00`.
+/// - `number`: a whole number grouped, `48,320`; a decimal grouped with
+///   its decimals as it holds them, `48,320.5`.
+/// - `date` and `datetime`: as their patterns say, `07/12/2026` and
+///   `07/12/2026 09:30` for `%d/%m/%Y` and `%d/%m/%Y %H:%M`. An infinite
+///   moment is written as [`Neutral`] writes it.
+///
+/// ```
+/// use magic_automations::engine::{Format, Formatter, Formatting, Grouped};
+/// use magic_automations::Value;
+///
+/// let mexico = Grouped::new()
+///     .currency("$")
+///     .date("%d/%m/%Y")
+///     .unwrap()
+///     .datetime("%d/%m/%Y %H:%M")
+///     .unwrap();
+/// # block_on(async {
+/// let balance = Formatting::new("acme", Format::Money, Value::Double(48320.0), 0);
+/// assert_eq!(mexico.format(&balance).await.unwrap(), "$48,320.00");
+/// # });
+/// # fn block_on(f: impl std::future::Future<Output = ()>) {
+/// #     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grouped {
+    currency: String,
+    thousands: String,
+    decimal: String,
+    date: String,
+    datetime: String,
+}
+
+/// A pattern of a date or a moment chrono cannot write
+/// ([`Grouped::date`], [`Grouped::datetime`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is no pattern of a date or a moment")]
+pub struct PatternError(String);
+
+impl Default for Grouped {
+    fn default() -> Self {
+        Grouped::new()
+    }
+}
+
+impl Grouped {
+    /// No currency sign, `,` between thousands and `.` before decimals, a
+    /// day as `%Y-%m-%d` and a moment as `%Y-%m-%d %H:%M`.
+    pub fn new() -> Self {
+        Grouped {
+            currency: String::new(),
+            thousands: ",".to_owned(),
+            decimal: ".".to_owned(),
+            date: "%Y-%m-%d".to_owned(),
+            datetime: "%Y-%m-%d %H:%M".to_owned(),
+        }
+    }
+
+    /// Money with `sign` before its digits: `$`.
+    #[must_use]
+    pub fn currency(mut self, sign: impl Into<String>) -> Self {
+        self.currency = sign.into();
+        self
+    }
+
+    /// `thousands` between each three digits, and `decimal` before the
+    /// decimals: `.` and `,` for `48.320,50`.
+    #[must_use]
+    pub fn separators(mut self, thousands: impl Into<String>, decimal: impl Into<String>) -> Self {
+        self.thousands = thousands.into();
+        self.decimal = decimal.into();
+        self
+    }
+
+    /// A day written as `pattern`: `%d/%m/%Y`.
+    ///
+    /// # Errors
+    ///
+    /// [`PatternError`] for a pattern chrono cannot write.
+    pub fn date(mut self, pattern: impl Into<String>) -> Result<Self, PatternError> {
+        self.date = writable(pattern.into())?;
+        Ok(self)
+    }
+
+    /// A moment written as `pattern`: `%d/%m/%Y %H:%M`.
+    ///
+    /// # Errors
+    ///
+    /// [`PatternError`] for a pattern chrono cannot write.
+    pub fn datetime(mut self, pattern: impl Into<String>) -> Result<Self, PatternError> {
+        self.datetime = writable(pattern.into())?;
+        Ok(self)
+    }
+
+    /// What it writes of `formatting`, or `None` where it writes as
+    /// [`Neutral`] does.
+    fn written(&self, formatting: &Formatting) -> Option<String> {
+        let number = match formatting.value {
+            Value::Int(i) => Some(i as f64),
+            Value::Double(d) => Some(d),
+            _ => None,
+        };
+        match formatting.format {
+            Format::Money => {
+                let n = number?;
+                let cents = (n.abs() * 100.0).round();
+                let sign = if n < 0.0 && cents > 0.0 { "-" } else { "" };
+                let whole = (cents / 100.0).trunc() as u64;
+                let fraction = (cents % 100.0) as u64;
+                Some(format!(
+                    "{sign}{}{}{}{fraction:02}",
+                    self.currency,
+                    self.grouped(whole),
+                    self.decimal
+                ))
+            }
+            Format::Number => match formatting.value {
+                Value::Int(i) => {
+                    let sign = if i < 0 { "-" } else { "" };
+                    Some(format!("{sign}{}", self.grouped(i.unsigned_abs())))
+                }
+                Value::Double(d) => {
+                    let written = if d == 0.0 {
+                        "0".to_owned()
+                    } else {
+                        d.abs().to_string()
+                    };
+                    let (whole, fraction) = written.split_once('.').unwrap_or((&written, ""));
+                    let sign = if d < 0.0 { "-" } else { "" };
+                    let whole = self.grouped(whole.parse().ok()?);
+                    Some(if fraction.is_empty() {
+                        format!("{sign}{whole}")
+                    } else {
+                        format!("{sign}{whole}{}{fraction}", self.decimal)
+                    })
+                }
+                _ => None,
+            },
+            Format::Date | Format::DateTime => {
+                let Value::Timestamp(at) = formatting.value else {
+                    return None;
+                };
+                let zone = chrono::FixedOffset::east_opt(formatting.utc_offset)?;
+                let utc = chrono::DateTime::from_timestamp_micros(crate::value::micros(at))?;
+                let pattern = if formatting.format == Format::Date {
+                    &self.date
+                } else {
+                    &self.datetime
+                };
+                Some(utc.with_timezone(&zone).format(pattern).to_string())
+            }
+            Format::Percent => None,
+        }
+    }
+
+    /// `n` with the thousands separator between each three digits.
+    fn grouped(&self, n: u64) -> String {
+        let digits = n.to_string();
+        let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+        for (i, digit) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push_str(&self.thousands);
+            }
+            out.push(digit);
+        }
+        out
+    }
+}
+
+/// `pattern`, when chrono can write it.
+fn writable(pattern: String) -> Result<String, PatternError> {
+    use chrono::format::{Item, StrftimeItems};
+    if StrftimeItems::new(&pattern).any(|item| matches!(item, Item::Error)) {
+        return Err(PatternError(pattern));
+    }
+    Ok(pattern)
+}
+
+#[async_trait]
+impl Formatter for Grouped {
+    async fn format(&self, formatting: &Formatting) -> Result<String, Failure> {
+        match self.written(formatting) {
+            Some(written) => Ok(written),
+            None => Neutral.format(formatting).await,
+        }
+    }
+}
+
 /// The calculated facts each owner shares among its rules, as the
 /// application keeps them: the engine asks for an owner's when it saves
 /// one of its rules and each time one runs, so a shared fact changed
@@ -750,6 +947,83 @@ mod tests {
             write(Format::DateTime, Value::Timestamp(earliest), 0),
             "-infinity"
         );
+    }
+
+    /// The cases of an application that writes for Mexico, from its own
+    /// formatter's tests: what `Grouped` set up as Mexico writes is what
+    /// that formatter wrote, character for character.
+    #[test]
+    fn a_grouped_formatter_writes_as_it_is_set_up() {
+        let mexico = Grouped::new()
+            .currency("$")
+            .date("%d/%m/%Y")
+            .unwrap()
+            .datetime("%d/%m/%Y %H:%M")
+            .unwrap();
+        let write = |grouped: &Grouped, format: Format, value: Value, offset: i32| {
+            let formatting = Formatting::new("acme", format, value, offset);
+            grouped
+                .written(&formatting)
+                .unwrap_or_else(|| neutral(&formatting))
+        };
+        let mx = |format, value| write(&mexico, format, value, 0);
+        assert_eq!(mx(Format::Money, Value::Double(48320.0)), "$48,320.00");
+        assert_eq!(mx(Format::Money, Value::Int(5)), "$5.00");
+        assert_eq!(
+            mx(Format::Money, Value::Double(1234567.891)),
+            "$1,234,567.89"
+        );
+        assert_eq!(mx(Format::Money, Value::Double(-12.5)), "-$12.50");
+        assert_eq!(mx(Format::Money, Value::Double(-0.001)), "$0.00");
+        assert_eq!(mx(Format::Money, Value::Double(0.005)), "$0.01");
+        assert_eq!(mx(Format::Money, Value::Double(999.999)), "$1,000.00");
+        assert_eq!(mx(Format::Number, Value::Int(48320)), "48,320");
+        assert_eq!(
+            mx(Format::Number, Value::Int(i64::MIN)),
+            "-9,223,372,036,854,775,808"
+        );
+        assert_eq!(mx(Format::Number, Value::Double(48320.5)), "48,320.5");
+        assert_eq!(mx(Format::Number, Value::Double(-0.0)), "0");
+        assert_eq!(mx(Format::Number, Value::Double(-1234.25)), "-1,234.25");
+        assert_eq!(mx(Format::Number, Value::Int(-1000)), "-1,000");
+        assert_eq!(mx(Format::Number, Value::Int(999)), "999");
+        // What it cannot write in groups it writes as `Neutral` does.
+        assert_eq!(mx(Format::Number, Value::Double(f64::NAN)), "NaN");
+        assert_eq!(mx(Format::Number, Value::Double(1e300)), 1e300.to_string());
+        assert_eq!(mx(Format::Percent, Value::Double(0.155)), "15.5%");
+        assert_eq!(mx(Format::Money, Value::String("x".into())), "");
+        // 2026-12-07T15:30:00Z, six hours west.
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_796_657_400);
+        assert_eq!(
+            write(&mexico, Format::Date, Value::Timestamp(at), -21_600),
+            "07/12/2026"
+        );
+        assert_eq!(
+            write(&mexico, Format::DateTime, Value::Timestamp(at), -21_600),
+            "07/12/2026 09:30"
+        );
+        let latest = crate::value::from_micros(i64::MAX);
+        assert_eq!(
+            write(&mexico, Format::Date, Value::Timestamp(latest), 0),
+            "infinity"
+        );
+        assert_eq!(
+            write(&mexico, Format::Date, Value::Timestamp(at), 100_000),
+            "2026-12-07",
+            "an offset of no zone is the engine's"
+        );
+        // Set up otherwise.
+        let europe = Grouped::default().currency("€").separators(".", ",");
+        let eu = |format, value| write(&europe, format, value, 0);
+        assert_eq!(eu(Format::Money, Value::Double(48320.5)), "€48.320,50");
+        assert_eq!(eu(Format::Number, Value::Double(1234.5)), "1.234,5");
+        assert_eq!(eu(Format::Date, Value::Timestamp(at)), "2026-12-07");
+        assert_eq!(
+            eu(Format::DateTime, Value::Timestamp(at)),
+            "2026-12-07 15:30"
+        );
+        assert_eq!(Grouped::new().date("%Q"), Err(PatternError("%Q".into())));
+        assert!(Grouped::new().datetime("%d %").is_err());
     }
 
     #[test]

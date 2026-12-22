@@ -23,6 +23,23 @@ export interface JobView {
   /** How far the message it sent has got, as its provider told: the
    * furthest status logged, which never goes back. */
   delivery: DeliveryView | null
+  /** Each entry about it that is no delivery, in order: when it waited for
+   * the quiet hours and each outcome, with the moment of each — for a view
+   * that lays a row's jobs out on one line of time. */
+  history: JobMoment[]
+}
+
+/** An entry of the log about a job: a wait for the quiet hours, or an
+ * outcome. */
+export interface JobMoment {
+  /** The entry's id: a run's entries are in its order. */
+  id: number
+  /** When it was logged. */
+  at: string
+  /** The outcome; null for a wait for the quiet hours. */
+  outcome: Outcome | null
+  /** Until when its message waits for the quiet hours; null for an outcome. */
+  quietUntil: string | null
 }
 
 /** How far a job's message has got. */
@@ -135,7 +152,16 @@ function add(cost: Cost, more: Cost): Cost {
 function job(row: RowView, id: number): JobView {
   let found = row.jobs.find((j) => j.job === id)
   if (!found) {
-    found = { job: id, step: '', action: '', outcomes: [], outcome: null, quietUntil: null, delivery: null }
+    found = {
+      job: id,
+      step: '',
+      action: '',
+      outcomes: [],
+      outcome: null,
+      quietUntil: null,
+      delivery: null,
+      history: [],
+    }
     row.jobs.push(found)
   }
   return found
@@ -171,7 +197,14 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
       r.notReadable = true
       break
     case 'asked':
-      r.ai = { ...e }
+      r.ai = {
+        holds: e.holds,
+        answer: e.answer,
+        confidence: e.confidence,
+        threshold: e.threshold,
+        fields: e.fields,
+        cost: e.cost,
+      }
       run.cost = add(run.cost, e.cost)
       break
     case 'asked_before':
@@ -193,9 +226,15 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
     case 'repeated':
       r.repeated = e.window
       break
-    case 'quiet':
-      job(r, e.job).quietUntil = e.until
+    case 'quiet': {
+      const j = job(r, e.job)
+      j.quietUntil = e.until
+      // An entry logged before 0.26 names the job alone: its step is empty.
+      j.step ||= e.step
+      j.action ||= e.action
+      j.history.push({ id: entry.id, at: entry.at, outcome: null, quietUntil: e.until })
       break
+    }
     case 'delivery': {
       const j = job(r, e.job)
       j.step ||= e.step
@@ -210,6 +249,7 @@ function apply(run: RunView, rowOf: () => RowView | null, entry: LogEntry) {
       j.action = e.action
       j.outcomes.push(e.outcome)
       j.outcome = e.outcome
+      j.history.push({ id: entry.id, at: entry.at, outcome: e.outcome, quietUntil: null })
       // Retried by hand (attempt 0): it sends a new message, whose status
       // starts afresh, as the crate's does.
       if (e.outcome.outcome === 'retrying' && e.outcome.attempt === 0) j.delivery = null

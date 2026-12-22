@@ -819,17 +819,45 @@ impl Engine {
             .ok_or(Error::UnknownRule(rule))
     }
 
-    /// The rule as the transaction `conn` is in reads it.
-    pub(crate) async fn rule_in(
-        &self,
-        conn: &mut PgConnection,
-        rule: RuleId,
-    ) -> Result<Rule, Error> {
+    /// The rule as the transaction `conn` is in reads it: what an
+    /// application that keeps a row of its own beside the rule reads in
+    /// the transaction that locks that row.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`].
+    pub async fn rule_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<Rule, Error> {
         let row: Option<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE r.id = $1"))
             .bind(rule.0)
             .fetch_optional(conn)
             .await?;
         row.map(rule_of).ok_or(Error::UnknownRule(rule))
+    }
+
+    /// Each of `rules` as the transaction `conn` is in reads it, in the
+    /// order asked; one that is none is left out. One statement, whatever
+    /// the number of rules: what an application that lists rows of its own
+    /// beside the rules reads a page's rules with.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn rules_in(
+        &self,
+        conn: &mut PgConnection,
+        rules: &[RuleId],
+    ) -> Result<Vec<Rule>, Error> {
+        let ids: Vec<i64> = rules.iter().map(|r| r.0).collect();
+        let rows: Vec<RuleRow> = sqlx::query_as(&format!("{RULE} WHERE r.id = ANY($1)"))
+            .bind(&ids)
+            .fetch_all(conn)
+            .await?;
+        let mut read: std::collections::HashMap<RuleId, Rule> = rows
+            .into_iter()
+            .map(rule_of)
+            .map(|rule| (rule.id, rule))
+            .collect();
+        Ok(rules.iter().filter_map(|id| read.remove(id)).collect())
     }
 
     /// Turns the rule's kill switch on: nothing fires, and none of its jobs

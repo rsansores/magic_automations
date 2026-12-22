@@ -237,7 +237,13 @@ pub(crate) async fn enqueue(
             };
             log::write(conn, now, place, &entry).await?;
         } else if let (Action::Send { .. }, Some(until)) = (action, quiet) {
-            log::write(conn, now, place, &Entry::Quiet { job: id, until }).await?;
+            let entry = Entry::Quiet {
+                job: id,
+                step,
+                action: action.kind().to_owned(),
+                until,
+            };
+            log::write(conn, now, place, &entry).await?;
         }
         jobs.push(id);
     }
@@ -1274,6 +1280,57 @@ impl Engine {
         .await?;
         rows.into_iter().map(job_of).collect()
     }
+
+    /// What of `rule` waits: its follow-ups that wait for their time, and
+    /// its approvals that wait for an answer — what a new version of it,
+    /// or its deactivation, cancels.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`].
+    pub async fn waiting(&self, rule: RuleId) -> Result<Waiting, Error> {
+        let (follow_ups, approvals): (i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE kind = 'follow_up'), \
+                    count(*) FILTER (WHERE kind = 'approval') \
+               FROM magic_automations.jobs \
+              WHERE rule_id = $1 AND state IN ('pending', 'running', 'waiting') \
+                AND kind IN ('follow_up', 'approval')",
+        )
+        .bind(rule.0)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(Waiting {
+            follow_ups: u64::try_from(follow_ups).unwrap_or_default(),
+            approvals: u64::try_from(approvals).unwrap_or_default(),
+        })
+    }
+}
+
+/// What of a rule waits ([`Engine::waiting`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Waiting {
+    /// Its follow-ups that wait for their time.
+    pub follow_ups: u64,
+    /// Its approvals that wait for an answer.
+    pub approvals: u64,
+}
+
+/// The jobs `runs` of `rule` made, by run and then by id.
+pub(crate) async fn of_runs(
+    pool: &sqlx::PgPool,
+    rule: RuleId,
+    runs: &[i64],
+) -> Result<Vec<Job>, Error> {
+    let rows: Vec<JobRow> = sqlx::query_as(&format!(
+        "SELECT {JOB} FROM magic_automations.jobs j \
+         WHERE j.rule_id = $1 AND j.run = ANY($2) ORDER BY j.run, j.id"
+    ))
+    .bind(rule.0)
+    .bind(runs)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(job_of).collect()
 }
 
 /// The columns of a [`Job`] as [`job_of`] reads them, of `j`.

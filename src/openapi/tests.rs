@@ -23,6 +23,7 @@ fn document_with(modify: &dyn Modify) -> (Map<String, Value>, BTreeSet<String>) 
     add_type::<Invalid>(&mut schemas);
     add_type::<WaitingApproval>(&mut schemas);
     add_type::<DraftDefinition>(&mut schemas);
+    answered(&mut schemas);
     let mut api = OpenApi::default();
     api.components = Some(utoipa::openapi::Components::default());
     if let Some(components) = api.components.as_mut() {
@@ -40,6 +41,23 @@ fn document_with(modify: &dyn Modify) -> (Map<String, Value>, BTreeSet<String>) 
             .cloned(),
     );
     (all, sent)
+}
+
+/// The schemas of what an application answers besides a rule: the run
+/// log, its views and summaries, and what an editor reads.
+fn answered(schemas: &mut Schemas) {
+    use crate::engine::{
+        Backtest, Drafted, LogEntry, PlanSummary, RunSummary, RunView, Vocabulary, Waiting,
+    };
+    add_type::<LogEntry>(schemas);
+    add_type::<RunView>(schemas);
+    add_type::<RunSummary>(schemas);
+    add_type::<Waiting>(schemas);
+    add_type::<crate::Listing>(schemas);
+    add_type::<Vocabulary>(schemas);
+    add_type::<Backtest>(schemas);
+    add_type::<Drafted>(schemas);
+    add_type::<PlanSummary>(schemas);
 }
 
 /// [`document_with`] the default input of an operation: any JSON.
@@ -322,7 +340,21 @@ fn a_host_document_holds_every_schema_a_rule_reaches() {
     }
 
     #[derive(utoipa::OpenApi)]
-    #[openapi(components(schemas(Create, Rule, Invalid, DraftDefinition)))]
+    #[openapi(components(schemas(
+        Create,
+        Rule,
+        Invalid,
+        DraftDefinition,
+        crate::engine::LogEntry,
+        crate::engine::RunView,
+        crate::engine::RunSummary,
+        crate::engine::Waiting,
+        crate::Listing,
+        crate::engine::Vocabulary,
+        crate::engine::Backtest,
+        crate::engine::Drafted,
+        crate::engine::PlanSummary,
+    )))]
     struct Api;
 
     let mut api = <Api as utoipa::OpenApi>::openapi();
@@ -1137,6 +1169,177 @@ fn what_the_engine_drafts_is_what_the_draft_schema_says() {
         });
         if name != "AutomationDefinition" {
             assert_eq!(named_as_theirs, theirs, "{name}");
+        }
+    }
+}
+
+/// What the engine answers of its run log, of a run, of a page of runs and
+/// of what an editor reads validates against the schemas, every property
+/// of each answered by some value, and every alternative of each union.
+#[test]
+fn what_the_engine_answers_of_its_runs_and_catalogue_is_what_the_schemas_say() {
+    use crate::engine::contract_tests as fixtures;
+    use crate::engine::{Cause, Entry, Explain, LogEntry, RunOutcome, RunView, Waiting};
+    let (schemas, _) = document();
+    let mut validator = Validator {
+        schemas: &schemas,
+        seen: BTreeSet::new(),
+    };
+    let mut holds = |name: &str, value: Value| {
+        assert_eq!(
+            validator.errors(name, &value),
+            Vec::<String>::new(),
+            "{name}: {value}"
+        );
+    };
+    let mut entries = [fixtures::log(), fixtures::ai_log()].concat();
+    let mut more = |entry: Entry| {
+        let mut logged = entries[0].clone();
+        logged.id = 1000 + entries.len() as i64;
+        logged.entry = entry;
+        entries.push(logged);
+    };
+    more(Entry::Evaluated {
+        holds: false,
+        facts: std::collections::BTreeMap::new(),
+        error: Some("no such column".into()),
+    });
+    more(Entry::Triggered {
+        by: Cause::Manual {
+            request: "r-1".into(),
+            by: Some("ann".into()),
+        },
+    });
+    for outcome in [
+        RunOutcome::LimitReached,
+        RunOutcome::Halted,
+        RunOutcome::Deactivated,
+        RunOutcome::Archived,
+        RunOutcome::Superseded,
+        RunOutcome::Stopped,
+        RunOutcome::LeaseLost,
+    ] {
+        more(Entry::Finished {
+            evaluated: 0,
+            not_readable: 0,
+            fired: 0,
+            outcome,
+        });
+    }
+    for entry in &entries {
+        holds("AutomationLogEntry", serde_json::to_value(entry).unwrap());
+    }
+    // A run's view, with an entry about no row among what it holds.
+    let mut log = fixtures::log();
+    let mut whole_run: LogEntry = log[1].clone();
+    whole_run.id = 99;
+    whole_run.key = None;
+    log.push(whole_run);
+    for entries in [log, fixtures::ai_log()] {
+        let view = RunView::of(&entries).unwrap();
+        holds("AutomationRunView", serde_json::to_value(&view).unwrap());
+    }
+    let summary = serde_json::json!({
+        "run": 41, "rule": 1, "version": 3, "first": "2026-12-01T09:00:00Z",
+        "cause": {"trigger": "sweep", "tick": "2026-12-01T09:00:00Z"},
+        "started": "2026-12-01T09:00:00Z", "finished": null, "outcome": null,
+        "evaluated": null, "not_readable": null, "fired": null,
+        "jobs": [{"job": 7, "step": "0", "action": "send", "outcome": {"outcome": "done"},
+                  "at": "2026-12-01T09:01:00Z"}],
+        "unfinished": [8],
+    });
+    holds("AutomationRunSummary", summary);
+    holds(
+        "AutomationWaiting",
+        serde_json::to_value(Waiting {
+            follow_ups: 1,
+            approvals: 0,
+        })
+        .unwrap(),
+    );
+    for facts in [fixtures::facts(), fixtures::owned()] {
+        holds(
+            "AutomationListing",
+            serde_json::to_value(facts.listing()).unwrap(),
+        );
+    }
+    // A template's language is the provider's, which the crate passes on.
+    let mut vocabulary = serde_json::to_value(fixtures::vocabulary()).unwrap();
+    vocabulary["templates"][0]["language"] = "es_MX".into();
+    holds("AutomationVocabulary", vocabulary);
+    holds(
+        "AutomationBacktest",
+        serde_json::to_value(fixtures::backtest()).unwrap(),
+    );
+    holds(
+        "AutomationDrafted",
+        serde_json::to_value(fixtures::drafted()).unwrap(),
+    );
+    for plan in [
+        Some(json!([{"Execution Time": 1.5, "Plan": {"Actual Rows": 3}}])),
+        None,
+    ] {
+        let explain = Explain {
+            rule: RuleId(1),
+            version: 1,
+            timed_out: plan.is_none(),
+            plan,
+            in_memory: vec!["vip".into()],
+        };
+        holds(
+            "AutomationPlanSummary",
+            serde_json::to_value(explain.summary()).unwrap(),
+        );
+    }
+    drop(holds);
+    for (name, schema) in &schemas {
+        let Some(properties) = schema["properties"].as_object() else {
+            continue;
+        };
+        let families = [
+            "AutomationEntry",
+            "AutomationRunCause",
+            "AutomationHoldingGuard",
+            "AutomationJobOutcome",
+            "AutomationRunOutcome",
+        ];
+        let answered = [
+            "AutomationLogEntry",
+            "AutomationRunView",
+            "AutomationRowView",
+            "AutomationAiView",
+            "AutomationFiredView",
+            "AutomationJobView",
+            "AutomationJobMoment",
+            "AutomationDeliveryView",
+            "AutomationRunSummary",
+            "AutomationJobSummary",
+            "AutomationWaiting",
+            "AutomationCost",
+            "AutomationListing",
+            "AutomationThresholds",
+            "AutomationListedSubject",
+            "AutomationListedFact",
+            "AutomationListedRelation",
+            "AutomationVocabulary",
+            "AutomationEventType",
+            "AutomationVocabularyOperation",
+            "AutomationNamed",
+            "AutomationMessageTemplate",
+            "AutomationBacktest",
+            "AutomationFiring",
+            "AutomationDrafted",
+            "AutomationMissing",
+            "AutomationPlanSummary",
+        ];
+        if !answered.contains(&name.as_str()) && !families.iter().any(|f| name.starts_with(f)) {
+            continue;
+        }
+        for property in properties.keys() {
+            assert!(
+                validator.seen.contains(&(name.clone(), property.clone())),
+                "{name}.{property} is answered by no value"
+            );
         }
     }
 }

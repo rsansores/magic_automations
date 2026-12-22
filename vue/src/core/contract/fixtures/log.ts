@@ -164,6 +164,8 @@ export default [
     "entry": {
       "kind": "quiet",
       "job": 9,
+      "step": "actions[0].then[0]",
+      "action": "send",
       "until": "2026-12-02T08:00:00Z"
     }
   },

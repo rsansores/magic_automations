@@ -93,12 +93,18 @@
 //!   [`engine::Saving`], [`engine::Rule`], [`engine::Version`],
 //!   [`engine::Invalid`] and every type they hold — each schema named
 //!   `Automation…`, every text, number and list bounded as the engine
-//!   checks it; and `openapi::OperationInputs`, which says the input of
-//!   each operation an execute action runs.
+//!   checks it; the schemas of what the engine answers (a log entry, a
+//!   folded run, a run's summary, the listing, the vocabulary, a backtest);
+//!   `openapi::OperationInputs`, which says the input of each operation an
+//!   execute action runs; and `openapi::OfferedOperation`, which reads
+//!   those operations of the application's own document.
 //! - `magic_fields`: `fields`, which makes every field of a
 //!   [`magic_fields`](https://docs.rs/magic_fields) table of values a fact
 //!   of its owner's, read from the column of its type
 //!   (`fields::FieldFacts`).
+//! - `testkit`: `testkit`, what an application's tests do to the engine's
+//!   tables that the engine never would — plant a run's log and firings,
+//!   hold a row, age a rule's jobs, snapshot every rule, version and job.
 //!
 //! # Public dependencies
 //!
@@ -146,6 +152,8 @@ mod query;
 mod role;
 mod sql;
 mod strict;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod value;
 mod window;
 
