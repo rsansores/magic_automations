@@ -698,6 +698,8 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         archived_at: None,
         archived_by: None,
         renames: 0,
+        holding_of: None,
+        baseline: false,
     };
     let archived = Rule {
         archived_at: Some(at),
@@ -1216,7 +1218,13 @@ fn what_the_engine_answers_of_its_runs_and_catalogue_is_what_the_schemas_say() {
             by: Some("ann".into()),
         },
     });
+    for since in [None, Some(2)] {
+        more(Entry::Triggered {
+            by: Cause::Baseline { since },
+        });
+    }
     for outcome in [
+        RunOutcome::Recorded { rows: 3 },
         RunOutcome::LimitReached,
         RunOutcome::Halted,
         RunOutcome::Deactivated,

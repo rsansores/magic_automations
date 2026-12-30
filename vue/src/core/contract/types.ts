@@ -996,7 +996,13 @@ request: string,
 /**
  * Who asked, if the application said.
  */
-by?: string | null, };
+by?: string | null, } | { "trigger": "baseline", 
+/**
+ * The version whose condition the edited one was compared with;
+ * none for a rule activated, which records every row its condition
+ * holds of.
+ */
+since?: number | null, };
 
 /**
  * A guard that held a row back.
@@ -1082,7 +1088,13 @@ export type CancelCause = "new_version" | "deactivated" | "archived";
 /**
  * How a run ended.
  */
-export type RunOutcome = { "outcome": "completed" } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
+export type RunOutcome = { "outcome": "completed" } | { "outcome": "recorded", 
+/**
+ * How many it recorded: every row the condition held of, for a
+ * rule activated; for a condition edited, those the one before did
+ * not hold of.
+ */
+rows: number, } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
 /**
  * Why.
  */
@@ -1267,7 +1279,10 @@ asks_ai: boolean,
  * Whether the rule's subject was read as it was at each moment
  * ([`History::table_at`](super::History::table_at)); otherwise as it
  * is now, aggregations alone by their time. A related subject the
- * history has no past of is read as it is now either way.
+ * history has no past of is read as it is now either way. Of a sweep
+ * that fires on entering read as it is now, the firings hold the rows
+ * its condition held of before the period, which an activation at its
+ * start would have recorded without firing.
  */
 as_of: boolean, };
 

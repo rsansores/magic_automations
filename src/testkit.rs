@@ -16,9 +16,14 @@
 //! job of a rule, decides whether a row fires, plants history, and
 //! `snapshot` reads every owner's rules and jobs.
 //!
+//! A sweep just activated, or its condition edited, waits for its baseline,
+//! which records what holds and overwrites what [`hold`] and [`release`]
+//! said: call [`Engine::take_baseline`](crate::engine::Engine::take_baseline)
+//! before them, and before the sweep.
+//!
 //! ```toml
 //! [dev-dependencies]
-//! magic_automations = { version = "0.26", features = ["testkit"] }
+//! magic_automations = { version = "0.27", features = ["testkit"] }
 //! ```
 //!
 //! ```no_run

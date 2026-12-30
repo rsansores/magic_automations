@@ -1,0 +1,520 @@
+//! A sweep's baseline: the rows its condition holds of already when its
+//! rule is activated, or only its edited condition holds of, recorded as in
+//! the state before the rule is swept, so that a sweep that fires on
+//! entering fires for what enters from then on. An activation and an edit
+//! say it is to be recorded, in their transaction; the engine reads the rows
+//! in a pass of its own, holding the rule's sweep lease, and fires nothing
+//! whatever happens.
+
+use super::log::{self, key_text};
+use super::run::{list, next_run, place_of, worth_retrying, Stop};
+use super::{
+    lease, Cause, Definition, Engine, Entry, Error, Failure, Rule, RuleId, RunId, RunOutcome,
+    Trigger,
+};
+use crate::value::clamped;
+use crate::Scope;
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
+use sqlx::PgConnection;
+use std::collections::BTreeSet;
+use std::time::SystemTime;
+use tokio::task::JoinSet;
+
+/// What activating a sweep that fires on entering does with the rows its
+/// condition holds of already ([`Engine::activate`]). It says nothing to a
+/// rule of another trigger, nor to a sweep that fires at every run.
+///
+/// ```no_run
+/// # use magic_automations::engine::{Engine, Error, Existing, RuleId};
+/// # async fn activate(engine: &Engine, rule: RuleId, tell_of_them: bool) -> Result<(), Error> {
+/// // "12 customers owe already. Tell me of them too?"
+/// let already = engine.count_holding(rule).await?;
+/// # let _ = already;
+/// let existing = if tell_of_them { Existing::Include } else { Existing::Skip };
+/// engine.activate(rule, existing).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Existing {
+    /// They are recorded, and fire nothing until they leave the state and
+    /// enter it again.
+    #[default]
+    Skip,
+    /// They fire at the first sweep, as rows that entered the state do:
+    /// those the rule fired for before it was deactivated too, within its
+    /// cooldown and its other limits.
+    Include,
+}
+
+/// The version a rule's `holding_of` says when what is held is no
+/// version's: the rule was just activated, or its sweep is of another
+/// subject.
+pub(crate) const NONE: i32 = 0;
+
+/// The rows a baseline read: every one the condition holds of, and those of
+/// them to record.
+struct Found {
+    holds: BTreeSet<String>,
+    entered: BTreeSet<String>,
+}
+
+impl Engine {
+    /// Records the baseline of every rule that waits for it — activated, or
+    /// its condition edited, since the last pass — each once in however many
+    /// processes, as [`Engine::take_baseline`] does: what [`Engine::start`]
+    /// does every poll. One that failed is tried again half a minute later
+    /// (the first wait of [`Builder::retries`](super::Builder::retries)). A
+    /// rule whose owner [`Owners`](super::Owners) holds back waits until its
+    /// rules run; a kill switch keeps no baseline waiting, as it fires
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// The first error of a baseline, once every one due was tried.
+    pub async fn take_baselines(&self) -> Result<Vec<RunId>, Error> {
+        self.take_baselines_until(&Stop::default()).await
+    }
+
+    /// The same, until `stop` is asked: those under way are recorded, the
+    /// rest wait for the next pass.
+    pub(crate) async fn take_baselines_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
+        let due: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, owner FROM magic_automations.rules \
+             WHERE baseline_at <= $1 ORDER BY baseline_at, id",
+        )
+        .bind(clamped(self.now()))
+        .fetch_all(self.pool())
+        .await?;
+        let mut failed = None;
+        let owners = self.owners_running(&due, stop, &mut failed).await;
+        let mut rules = due
+            .iter()
+            .filter(|(_, owner)| owners.get(owner.as_str()) == Some(&true))
+            .map(|(id, _)| RuleId(*id));
+        let most = usize::try_from(self.0.settings.batch).unwrap_or(1).max(1);
+        let mut runs = Vec::new();
+        let mut recording = JoinSet::new();
+        loop {
+            while recording.len() < most && !stop.requested() {
+                let Some(rule) = rules.next() else { break };
+                let engine = self.clone();
+                recording.spawn(async move { engine.record(rule).await });
+            }
+            match recording.join_next().await {
+                None => break,
+                Some(Ok(Ok(run))) => runs.extend(run),
+                Some(Ok(Err(e))) => {
+                    failed.get_or_insert(e);
+                }
+                Some(Err(e)) => tracing::error!("automations: a baseline's task failed: {e}"),
+            }
+        }
+        failed.map_or(Ok(runs), Err)
+    }
+
+    /// Records now, off the engine's passes, the rows `rule`'s condition
+    /// holds of already, if it waits for it ([`Rule::awaits_baseline`]): each
+    /// is in the state from here on, and fires once it left it and entered
+    /// it again. A rule just activated records every row its condition holds
+    /// of; one whose condition was edited, those the condition before did
+    /// not hold of. They are read as a sweep reads them — in the rule's
+    /// session, with what it sees — and nothing fires, no job is made, no
+    /// limit is counted and no AI asked.
+    ///
+    /// The run it answers is logged ([`Cause::Baseline`],
+    /// [`RunOutcome::Recorded`]) and listed among the rule's
+    /// ([`Engine::rule_runs`]). None when there was nothing to record, when
+    /// another process records it, when the rule was edited, deactivated or
+    /// archived meanwhile — nothing of what was read is kept then — or while
+    /// [`Owners`](super::Owners) holds its owner back.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`]; and why the rows could not be read, or
+    /// recorded: the rule still waits, no sweep of it runs, and the engine
+    /// tries again. Its log says why, once for the same reason.
+    pub async fn take_baseline(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
+        let read = self.rule(rule).await?;
+        if !read.awaits_baseline() || !self.runs(&read.owner).await? {
+            return Ok(None);
+        }
+        self.record(rule).await
+    }
+
+    /// How many rows `rule`'s condition holds of now, read as a sweep reads
+    /// them — in the rule's session, with what it sees — whatever its
+    /// trigger, active or not: what an application says before the rule is
+    /// activated, of the rows [`Existing`] is about. It reads them all, as a
+    /// sweep does, and writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRule`]; [`Error::Invalid`] when the condition no
+    /// longer checks; [`Error::Facts`] and [`Error::Failure`] when the rows,
+    /// or the facts of the owner's, cannot be read.
+    pub async fn count_holding(&self, rule: RuleId) -> Result<u64, Error> {
+        let rule = self.rule(rule).await?;
+        let rows = self.rows_held(&rule, &rule.definition, self.now()).await?;
+        Ok(count(&rows))
+    }
+
+    /// Records the baseline of `rule`, whose owner's rules run: a task of
+    /// its own from the lease to its release, so that a caller that stops
+    /// waiting does not cut it short.
+    async fn record(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
+        let engine = self.clone();
+        tokio::spawn(async move { engine.recorded(rule).await })
+            .await
+            .unwrap_or_else(|e| Err(cut_short(&e)))
+    }
+
+    /// The run `record` spawns: the rule's lease taken first, and freed on
+    /// every path.
+    async fn recorded(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
+        let mut conn = self.pool().acquire().await?;
+        let run = next_run(&mut conn).await?;
+        if !lease::take_baseline(&mut conn, rule, run).await? {
+            return Ok(None);
+        }
+        drop(conn);
+        let now = self.now();
+        // Read apart, so that a read that panics still frees its rule and
+        // says how it ended.
+        let engine = self.clone();
+        let applied = tokio::spawn(async move { engine.baseline(rule, run, now).await })
+            .await
+            .unwrap_or_else(|e| Err(cut_short(&e)));
+        match applied {
+            Ok(true) => Ok(Some(run)),
+            Ok(false) => {
+                lease::release(&mut *self.pool().acquire().await?, rule, run).await?;
+                Ok(None)
+            }
+            Err(e) => {
+                if let Err(unsaid) = self.not_recorded(rule, run, &e).await {
+                    tracing::warn!(%rule, %run, "automations: a baseline's failure could not be recorded — its lease runs out by itself: {unsaid}");
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Reads the baseline of `rule`, held by `run`, and applies it: whether
+    /// it did, the rule being what it was when it was read.
+    async fn baseline(&self, rule: RuleId, run: RunId, now: SystemTime) -> Result<bool, Error> {
+        // Read once the lease is taken: whatever changes of the rule after
+        // changes its version, its renames or its lease.
+        let rule = self.rule(rule).await?;
+        let from = rule.holding_of.unwrap_or(NONE);
+        let found = match self.found(&rule, from, now).await {
+            Ok(found) => found,
+            Err(e) => {
+                // What a rename or an edit changed under the read is no
+                // failure: the next pass reads the rule as it is.
+                let current = self.rule(rule.id).await?;
+                let same = (current.version, current.renames) == (rule.version, rule.renames);
+                return if same { Err(e) } else { Ok(false) };
+            }
+        };
+        let mut tx = self.pool().begin().await?;
+        // Applied only while the rule is still this run's, as it was read:
+        // its row is locked against an edit, a deactivation and an archive
+        // until this commits.
+        let still = sqlx::query(
+            "UPDATE magic_automations.rules \
+             SET holding_of = NULL, baseline_at = NULL, baseline_error = NULL, \
+                 sweep_run = NULL, sweep_until = NULL \
+             WHERE id = $1 AND sweep_run = $2 AND version = $3 AND renames = $4 \
+               AND active AND archived_at IS NULL AND baseline_at IS NOT NULL",
+        )
+        .bind(rule.id.0)
+        .bind(run.0)
+        .bind(rule.version)
+        .bind(rule.renames)
+        .execute(&mut *tx)
+        .await?;
+        if still.rows_affected() == 0 {
+            return Ok(false);
+        }
+        // Held as a sweep leaves it: what is no longer in the state is let
+        // go, what is stays.
+        sqlx::query(
+            "DELETE FROM magic_automations.holding h WHERE h.rule_id = $1 \
+               AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS s (subject) \
+                                WHERE s.subject = h.subject)",
+        )
+        .bind(rule.id.0)
+        .bind(found.holds.iter().collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO magic_automations.holding (rule_id, subject) \
+             SELECT $1, s.subject FROM unnest($2::text[]) AS s (subject) ON CONFLICT DO NOTHING",
+        )
+        .bind(rule.id.0)
+        .bind(found.entered.iter().collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+        let rows = count(&found.entered);
+        let how = (count(&found.holds), RunOutcome::Recorded { rows });
+        self.say(&mut tx, &rule, run, (now, self.now()), how)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// The rows `rule`'s condition holds of at `now`, and those of them the
+    /// condition of its version `from` does not.
+    async fn found(&self, rule: &Rule, from: i32, now: SystemTime) -> Result<Found, Error> {
+        // The condition as it is now first: a row that enters both between
+        // the two reads is read by the second alone, and fires.
+        let holds = self.rows_held(rule, &rule.definition, now).await?;
+        if from == NONE {
+            let entered = holds.clone();
+            return Ok(Found { holds, entered });
+        }
+        let previous = version(&mut *self.pool().acquire().await?, rule.id, from).await?;
+        let before = match self.rows_held(rule, &previous, now).await {
+            // What it read is gone: which rows it held of cannot be known,
+            // and none fires for not knowing it.
+            Err(e) if !worth_retrying(&e) => {
+                tracing::warn!(rule = %rule.id, version = from, "automations: the condition a rule had no longer reads, and every row its new one holds of is recorded: {e}");
+                BTreeSet::new()
+            }
+            read => read?,
+        };
+        let entered = holds.difference(&before).cloned().collect();
+        Ok(Found { holds, entered })
+    }
+
+    /// The rows the condition of `definition` holds of at `now`, as a sweep
+    /// of `rule` reads them.
+    async fn rows_held(
+        &self,
+        rule: &Rule,
+        definition: &Definition,
+        now: SystemTime,
+    ) -> Result<BTreeSet<String>, Error> {
+        let only = condition_of(definition);
+        let condition = only.condition.as_deref();
+        let (rows, _) = self.read(rule, &only, condition, &Scope::All, now).await?;
+        let holds = rows.iter().filter(|r| r.holds());
+        Ok(holds.map(|r| key_text(r.key())).collect())
+    }
+
+    /// Frees `rule`, whose baseline `run` could not record for `error`, to
+    /// be tried again: it is not swept until it is recorded. Logged unless
+    /// the last attempt failed for the same reason.
+    async fn not_recorded(&self, rule: RuleId, run: RunId, error: &Error) -> Result<(), Error> {
+        let reason = error.to_string();
+        let now = self.now();
+        let mut tx = self.pool().begin().await?;
+        let told: Option<bool> = sqlx::query_scalar(
+            "UPDATE magic_automations.rules r \
+             SET baseline_at = $3, baseline_error = $4, sweep_run = NULL, sweep_until = NULL \
+             FROM (SELECT id, baseline_error FROM magic_automations.rules \
+                    WHERE id = $1 FOR UPDATE) was \
+             WHERE r.id = was.id AND r.sweep_run = $2 AND r.baseline_at IS NOT NULL \
+             RETURNING was.baseline_error IS NOT DISTINCT FROM $4",
+        )
+        .bind(rule.0)
+        .bind(run.0)
+        .bind(clamped(now + self.0.settings.first_retry))
+        .bind(&reason)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if told == Some(false) {
+            let rule = self.rule_in(&mut tx, rule).await?;
+            let how = (0, RunOutcome::Failed { reason });
+            self.say(&mut tx, &rule, run, (now, now), how).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Logs `run`, which recorded the baseline of `rule` as it read it, or
+    /// could not, and lists it: when it began and ended, how many rows the
+    /// condition held of and how it ended.
+    async fn say(
+        &self,
+        conn: &mut PgConnection,
+        rule: &Rule,
+        run: RunId,
+        (began, ended): (SystemTime, SystemTime),
+        (evaluated, outcome): (u64, RunOutcome),
+    ) -> Result<(), sqlx::Error> {
+        let place = place_of(run, rule, None);
+        let since = rule.holding_of.filter(|from| *from != NONE);
+        let by = Cause::Baseline { since };
+        log::write(&mut *conn, began, place, &Entry::Triggered { by }).await?;
+        let finished = Entry::Finished {
+            evaluated,
+            not_readable: 0,
+            fired: 0,
+            outcome,
+        };
+        log::write(&mut *conn, ended, place, &finished).await?;
+        list(conn, rule, run, began).await
+    }
+}
+
+/// How many `rows` there are.
+fn count(rows: &BTreeSet<String>) -> u64 {
+    u64::try_from(rows.len()).unwrap_or(u64::MAX)
+}
+
+/// A baseline whose task ended before it could say how.
+fn cut_short(e: &tokio::task::JoinError) -> Error {
+    Error::Failure(Failure::transient(format!(
+        "the rule's baseline failed before its end was recorded ({e})"
+    )))
+}
+
+/// What the edit of `previous` to `next` leaves of what is held: the version
+/// whose condition it holds of, none when that is `next`'s — as of a rule
+/// that is not active, or no longer sweeps, of which nothing is held.
+pub(crate) async fn after_edit(
+    conn: &mut PgConnection,
+    previous: &Rule,
+    next: &Definition,
+) -> Result<Option<i32>, sqlx::Error> {
+    if !previous.active || !next.trigger.sweeps() {
+        return Ok(None);
+    }
+    let was = &previous.definition;
+    if !was.trigger.sweeps() || was.subject != next.subject {
+        return Ok(Some(NONE));
+    }
+    // An edit after another whose baseline was not recorded is compared with
+    // the version what is held is of.
+    let from = previous.holding_of.unwrap_or(previous.version);
+    let held = match from {
+        NONE => return Ok(Some(NONE)),
+        from if from == previous.version => condition_of(was),
+        from => condition_of(&version(conn, previous.id, from).await?),
+    };
+    Ok((held != condition_of(next)).then_some(from))
+}
+
+/// What `rule`'s version `version` says.
+async fn version(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    version: i32,
+) -> Result<Definition, sqlx::Error> {
+    let Json(definition) = sqlx::query_scalar(
+        "SELECT definition FROM magic_automations.versions WHERE rule_id = $1 AND version = $2",
+    )
+    .bind(rule.0)
+    .bind(version)
+    .fetch_one(conn)
+    .await?;
+    Ok(definition)
+}
+
+/// The condition of `definition` alone, as a rule of its own: its text, its
+/// time zone, and the facts of the rule's own it names, or that those name.
+/// Two definitions with the same hold of the same rows, whatever else they
+/// say.
+pub(crate) fn condition_of(definition: &Definition) -> Definition {
+    let mut only = Definition::new(definition.subject.clone(), Trigger::Manual);
+    only.condition.clone_from(&definition.condition);
+    only.time_zone.clone_from(&definition.time_zone);
+    let mut named: BTreeSet<String> = words(definition.condition.as_deref().unwrap_or_default());
+    let mut kept = vec![false; definition.facts.len()];
+    while let Some(i) = definition
+        .facts
+        .iter()
+        .zip(&kept)
+        .position(|(fact, kept)| !kept && named.contains(&fact.name))
+    {
+        kept[i] = true;
+        let formula = serde_json::to_string(&definition.facts[i].formula);
+        named.extend(words(&formula.unwrap_or_default()));
+    }
+    let facts = definition.facts.iter().zip(kept);
+    only.facts = facts.filter(|(_, k)| *k).map(|(f, _)| f.clone()).collect();
+    only
+}
+
+/// The names `text` may hold: every run of letters, digits and `_` of it,
+/// those in a quoted text among them.
+fn words(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Action, CalculatedFact, Interval, Schedule};
+    use crate::{Aggregation, Formula};
+
+    fn fact(name: &str, filter: &str) -> CalculatedFact {
+        let count = Aggregation::count("orders_by_customer").filter(filter);
+        CalculatedFact::new(name, Formula::from(count))
+    }
+
+    fn rule() -> Definition {
+        Definition::new(
+            "customers",
+            Trigger::sweep(Schedule::Every(Interval::minutes(1))),
+        )
+        .fact(fact("paid", "status == 'paid'"))
+        .fact(fact("open", "status == 'open'"))
+        .condition("paid > 3")
+    }
+
+    #[test]
+    fn only_what_the_condition_reads_makes_it_another() {
+        let is = condition_of(&rule());
+        assert_eq!(is.facts, [fact("paid", "status == 'paid'")]);
+        assert!(is.actions.is_empty() && !is.trigger.sweeps());
+
+        let mut other = rule().action(Action::notify("sales", "{{open}}", "{{paid}}"));
+        other.trigger = Trigger::sweep(Schedule::Every(Interval::minutes(5)));
+        other.facts[1] = fact("open", "status == 'new'");
+        assert_eq!(condition_of(&other), is, "its texts, its schedule");
+
+        assert_ne!(condition_of(&rule().condition("paid > 2")), is);
+        let mut fact_edited = rule();
+        fact_edited.facts[0] = fact("paid", "status != 'open'");
+        assert_ne!(condition_of(&fact_edited), is, "a fact it names");
+        let mut elsewhere = rule();
+        elsewhere.time_zone = "America/Merida".into();
+        assert_ne!(condition_of(&elsewhere), is, "the days it counts");
+        let mut every = rule();
+        every.condition = None;
+        assert_ne!(condition_of(&every), is);
+        assert!(condition_of(&every).facts.is_empty());
+    }
+
+    #[test]
+    fn the_facts_a_named_fact_names_are_kept_with_it() {
+        let chain = rule()
+            .fact(fact("late", "customer.open > 1"))
+            .condition("late > 0");
+        let kept: Vec<String> = condition_of(&chain)
+            .facts
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(kept, ["open", "late"]);
+    }
+
+    #[test]
+    fn existing_is_said_in_json_by_its_name() {
+        assert_eq!(Existing::default(), Existing::Skip);
+        for (existing, name) in [(Existing::Skip, "skip"), (Existing::Include, "include")] {
+            let json = serde_json::json!(name);
+            assert_eq!(serde_json::to_value(existing).unwrap(), json);
+            assert_eq!(serde_json::from_value::<Existing>(json).unwrap(), existing);
+        }
+    }
+}

@@ -3,13 +3,14 @@ import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it } from 'vitest'
 import aiLog from '../core/contract/fixtures/ai_log.js'
 import backtest from '../core/contract/fixtures/backtest.js'
+import baselineLog from '../core/contract/fixtures/baseline_log.js'
 import listing from '../core/contract/fixtures/listing.js'
 import ownedListing from '../core/contract/fixtures/owned_listing.js'
 import log from '../core/contract/fixtures/log.js'
 import rules from '../core/contract/fixtures/rules.js'
 import drafted from '../core/contract/fixtures/drafted.js'
 import sharedFacts from '../core/contract/fixtures/shared.js'
-import type { Definition, Drafted } from '../core/contract/types.js'
+import type { Definition, Drafted, LogEntry } from '../core/contract/types.js'
 import CalculatedFacts from './CalculatedFacts.vue'
 import { useDescribe } from './useDescribe.js'
 import { useRuleEditor } from './useRuleEditor.js'
@@ -525,6 +526,34 @@ describe('the views', () => {
     expect(words).toContain('for 2 rows')
     expect(words).toContain('up to 3 times')
     expect(words).toContain('30 moments evaluated')
+    expect(words).not.toContain('Rows were read as they are now')
+    const now = { backtest: { ...backtest, as_of: false }, definition: rules[0]!.definition }
+    const hints = text(await render(BacktestPanel, now))
+    expect(hints).toContain('Rows were read as they are now, not as they were then.')
+    expect(hints).toContain('Those the condition already held of when the period began are counted too.')
+  })
+
+  it('tell the run that recorded a baseline: what asked for it, how many rows', async () => {
+    const words = text(await render(RunLog, { entries: baselineLog }))
+    expect(words).toContain('Activated')
+    expect(words).toContain('Baseline: the condition already held of 3 rows.')
+    const [asked, ended] = baselineLog
+    const edited: LogEntry[] = [
+      { ...asked!, entry: { kind: 'triggered', by: { trigger: 'baseline', since: 2 } } },
+      {
+        ...ended!,
+        entry: {
+          kind: 'finished',
+          evaluated: 9,
+          not_readable: 0,
+          fired: 0,
+          outcome: { outcome: 'recorded', rows: 1 },
+        },
+      },
+    ]
+    const es = text(await render(RunLog, { entries: edited, locale: 'es' }))
+    expect(es).toContain('Condición editada desde la versión 2')
+    expect(es).toContain('Registro inicial: 1 registro ya cumplía la condición.')
   })
 
   it('tell a run: what set it off, each row, each job, how it ended', async () => {

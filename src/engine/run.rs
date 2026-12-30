@@ -44,7 +44,7 @@ impl Stop {
         Stop(Some(stopping))
     }
 
-    fn requested(&self) -> bool {
+    pub(crate) fn requested(&self) -> bool {
         self.0.as_ref().is_some_and(|s| *s.borrow())
     }
 }
@@ -331,12 +331,14 @@ impl Engine {
     }
 
     /// Sweeps the active `rule` now, off its schedule: it fires for the rows
-    /// its condition became true of since its last sweep.
+    /// its condition became true of since its last sweep — or, before the
+    /// first, since it was activated ([`Engine::activate_in`]).
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that is no sweep, [`Error::Archived`],
-    /// [`Error::Inactive`],
+    /// [`Error::Inactive`], [`Error::BaselinePending`] until the rows the
+    /// condition held of already are recorded ([`Engine::take_baseline`]),
     /// [`Error::Sweeping`] while another sweep of it runs; and as
     /// [`Engine::handle`].
     pub async fn sweep(&self, rule: RuleId) -> Result<RunId, Error> {
@@ -355,6 +357,9 @@ impl Engine {
         if !rule.active {
             return Err(Error::Inactive(rule.id));
         }
+        if rule.awaits_baseline() {
+            return Err(Error::BaselinePending(rule.id));
+        }
         let run = self.new_run().await?;
         let tick = self.now();
         let rows = Rows::Sweep { tick };
@@ -366,7 +371,8 @@ impl Engine {
     /// Sweeps every active sweep rule whose tick is due, each tick once in
     /// however many processes: ticks missed while nothing ran are swept
     /// once, at the latest of them. A rule whose owner [`Owners`](super::Owners) holds
-    /// back is not swept and stays due.
+    /// back is not swept and stays due, as does one whose baseline is not
+    /// recorded yet ([`Engine::take_baselines`]).
     ///
     /// # Errors
     ///
@@ -381,7 +387,7 @@ impl Engine {
         let now = self.now();
         let due: Vec<(i64, String)> = sqlx::query_as(
             "SELECT id, owner FROM magic_automations.rules \
-             WHERE active AND NOT halted AND next_tick <= $1 \
+             WHERE active AND NOT halted AND next_tick <= $1 AND baseline_at IS NULL \
                AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
              ORDER BY next_tick",
         )
@@ -390,25 +396,7 @@ impl Engine {
         .await?;
         let mut runs = Vec::new();
         let mut failed = None;
-        // Each owner with a sweep due asked once a pass, before any of its
-        // rules is read: a held one's rules are skipped unread.
-        let mut owners: HashMap<&str, bool> = HashMap::new();
-        for (_, owner) in &due {
-            if stop.requested() {
-                break;
-            }
-            if owners.contains_key(owner.as_str()) {
-                continue;
-            }
-            let told = match self.runs(owner).await {
-                Ok(told) => told,
-                Err(e) => {
-                    failed.get_or_insert(e);
-                    false
-                }
-            };
-            owners.insert(owner, told);
-        }
+        let owners = self.owners_running(&due, stop, &mut failed).await;
         for (id, owner) in &due {
             if stop.requested() {
                 break;
@@ -453,6 +441,37 @@ impl Engine {
             }
         }
         failed.map_or(Ok(runs), Err)
+    }
+
+    /// Whether each owner of the rules `due` has its rules run now, asked
+    /// once a pass before any of its rules is read: a held one's are skipped
+    /// unread, as are those of one that could not be asked, the first of
+    /// which `failed` keeps. Those not asked by the time `stop` is are not
+    /// among them.
+    pub(crate) async fn owners_running<'a>(
+        &self,
+        due: &'a [(i64, String)],
+        stop: &Stop,
+        failed: &mut Option<Error>,
+    ) -> HashMap<&'a str, bool> {
+        let mut owners: HashMap<&str, bool> = HashMap::new();
+        for (_, owner) in due {
+            if stop.requested() {
+                break;
+            }
+            if owners.contains_key(owner.as_str()) {
+                continue;
+            }
+            let told = match self.runs(owner).await {
+                Ok(told) => told,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    false
+                }
+            };
+            owners.insert(owner, told);
+        }
+        owners
     }
 
     /// A run that cannot read the rows an event names: logged, never
@@ -513,9 +532,9 @@ impl Engine {
     /// every path. [`Error::Sweeping`] when the rule's lease, or its tick,
     /// could not be taken — another sweep holds the rule, or the tick was
     /// taken, the rule deactivated, archived or saved anew since it was
-    /// due; a sweep asked for of a rule deactivated or archived since it was
-    /// read answers [`Error::Inactive`] or [`Error::Archived`]: nothing
-    /// ran.
+    /// due; a sweep asked for of a rule deactivated, archived or edited
+    /// since it was read answers [`Error::Inactive`], [`Error::Archived`]
+    /// or [`Error::BaselinePending`]: nothing ran.
     async fn whole_run(
         &self,
         rule: &Rule,
@@ -531,13 +550,17 @@ impl Engine {
                 let mut conn = self.pool().acquire().await?;
                 let taken = lease::take(&mut conn, rule.id, run).await?;
                 if !taken {
-                    // Archived or deactivated since it was read, it is not swept.
+                    // Archived, deactivated or edited since it was read, it
+                    // is not swept.
                     let now = self.rule_in(&mut conn, rule.id).await?;
                     if now.is_archived() {
                         return Err(Error::Archived(rule.id));
                     }
                     if !now.active {
                         return Err(Error::Inactive(rule.id));
+                    }
+                    if now.awaits_baseline() {
+                        return Err(Error::BaselinePending(rule.id));
                     }
                 }
                 taken
@@ -670,7 +693,7 @@ impl Engine {
                         // The run's first row not read is recorded with its entry.
                         let mut tx = conn.begin().await?;
                         log::write(&mut tx, at, place, &entry).await?;
-                        record_unread(&mut tx, rule, run, at).await?;
+                        list(&mut tx, rule, run, at).await?;
                         tx.commit().await?;
                         recorded = true;
                     } else {
@@ -685,7 +708,7 @@ impl Engine {
                     .await?;
                 let mut tx = self.pool().begin().await?;
                 // Applied only while the rule is still this sweep's.
-                if let Some(lost) = lease::fence(&mut tx, rule.id, run).await? {
+                if let Some(lost) = lease::fence(&mut tx, (rule.id, rule.version), run).await? {
                     return Ok(lost);
                 }
                 let entered = transitions(&mut tx, rule, read).await?;
@@ -705,7 +728,7 @@ impl Engine {
             }
             if sweep && renewed.elapsed() > lease::LEASE / 4 {
                 let mut conn = self.pool().acquire().await?;
-                if let Some(lost) = lease::renew(&mut conn, rule.id, run).await? {
+                if let Some(lost) = lease::renew(&mut conn, (rule.id, rule.version), run).await? {
                     outcome = lost;
                     break;
                 }
@@ -747,7 +770,7 @@ impl Engine {
                 // the AI's time.
                 let mut tx = self.pool().begin().await?;
                 let lost = match sweep {
-                    true => lease::fence(&mut tx, rule.id, run).await?,
+                    true => lease::fence(&mut tx, (rule.id, rule.version), run).await?,
                     false => None,
                 };
                 if let Some(lost) = lost {
@@ -778,7 +801,9 @@ impl Engine {
                         if !holds {
                             if sweep {
                                 let mut tx = self.pool().begin().await?;
-                                if let Some(lost) = lease::fence(&mut tx, rule.id, run).await? {
+                                if let Some(lost) =
+                                    lease::fence(&mut tx, (rule.id, rule.version), run).await?
+                                {
                                     outcome = lost;
                                     break;
                                 }
@@ -1176,7 +1201,8 @@ pub(crate) fn worth_retrying(error: &Error) -> bool {
 /// What a sweep fires for: the rows that entered the state since the last
 /// sweep, or, for one that fires at every run, every row in it. Those that
 /// left it are no longer held either way, so that an edit back to firing
-/// on entering finds which rows are in the state.
+/// on entering finds which rows are in the state: those `rule`'s version
+/// holds of, from then on.
 async fn transitions(
     conn: &mut PgConnection,
     rule: &Rule,
@@ -1201,6 +1227,16 @@ async fn transitions(
         .await?;
     }
     if !rule.definition.trigger.fires_on_entering() {
+        if rule.holding_of.is_some() {
+            sqlx::query(
+                "UPDATE magic_automations.rules SET holding_of = NULL \
+                 WHERE id = $1 AND version = $2",
+            )
+            .bind(rule.id.0)
+            .bind(rule.version)
+            .execute(&mut *conn)
+            .await?;
+        }
         return Ok(holds);
     }
     Ok(holds
@@ -1209,16 +1245,17 @@ async fn transitions(
         .collect())
 }
 
-/// Records that `run` of `rule` could not read a row, once however many it
-/// could not: kept beside the firings and pruned with them.
-async fn record_unread(
+/// Lists `run` among those of `rule` ([`Engine::rule_runs`]) though it
+/// fired nothing, once however often: kept beside the firings and pruned
+/// with them.
+pub(crate) async fn list(
     conn: &mut PgConnection,
     rule: &Rule,
     run: RunId,
     at: SystemTime,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO magic_automations.unread (rule_id, version, run, at) \
+        "INSERT INTO magic_automations.listed (rule_id, version, run, at) \
          VALUES ($1, $2, $3, $4) ON CONFLICT (rule_id, run) DO NOTHING",
     )
     .bind(rule.id.0)
@@ -1231,7 +1268,7 @@ async fn record_unread(
 }
 
 /// Where an entry of `run` about `subject` goes.
-fn place_of<'a>(run: RunId, rule: &Rule, subject: Option<&'a str>) -> Place<'a> {
+pub(crate) fn place_of<'a>(run: RunId, rule: &Rule, subject: Option<&'a str>) -> Place<'a> {
     Place {
         run,
         rule: rule.id,

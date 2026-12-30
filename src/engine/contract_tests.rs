@@ -208,6 +208,8 @@ fn rules() -> Vec<Rule> {
             archived_at: (id == 3).then(|| at(90)),
             archived_by: (id == 3).then(|| "ann".to_owned()),
             renames: 0,
+            holding_of: None,
+            baseline: false,
         })
         .collect()
 }
@@ -533,6 +535,35 @@ pub(crate) fn page() -> Vec<LogEntry> {
     page
 }
 
+/// The baseline of a rule activated: three rows its condition held of
+/// already.
+pub(crate) fn baseline_log() -> Vec<LogEntry> {
+    let entries = [
+        Entry::Triggered {
+            by: Cause::Baseline { since: None },
+        },
+        Entry::Finished {
+            evaluated: 3,
+            not_readable: 0,
+            fired: 0,
+            outcome: RunOutcome::Recorded { rows: 3 },
+        },
+    ];
+    entries
+        .into_iter()
+        .zip(201..)
+        .map(|(entry, id)| LogEntry {
+            id,
+            at: at(id as u64),
+            run: RunId(61),
+            rule: RuleId(1),
+            version: 3,
+            key: None,
+            entry,
+        })
+        .collect()
+}
+
 /// What the second rule's AI and approvals log: every other entry and
 /// outcome.
 pub(crate) fn ai_log() -> Vec<LogEntry> {
@@ -741,6 +772,7 @@ fn the_json_the_package_reads_is_the_contract() {
     fixture("versions", "Array<Version>", versions());
     fixture("log", "Array<LogEntry>", log());
     fixture("ai_log", "Array<LogEntry>", ai_log());
+    fixture("baseline_log", "Array<LogEntry>", baseline_log());
     fixture("page", "Array<LogEntry>", page());
     fixture("backtest", "Backtest", backtest());
     fixture("invalid", "Invalid", invalid);
@@ -757,7 +789,11 @@ fn the_json_the_package_reads_is_the_contract() {
 /// that a host that folds in Rust shows what one that folds in Vue does.
 #[test]
 fn a_run_folded_in_rust_is_the_run_the_package_folds() {
-    for (file, entries) in [("run_view", log()), ("ai_run_view", ai_log())] {
+    for (file, entries) in [
+        ("run_view", log()),
+        ("ai_run_view", ai_log()),
+        ("baseline_run_view", baseline_log()),
+    ] {
         let view = RunView::of(&entries).unwrap();
         let json = serde_json::to_string_pretty(&view).unwrap();
         matches_contract(

@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use magic_automations::engine::{
     self, Action, Ai, CalculatedFact, Cost, Decision, Definition, DraftReply, DraftRequest, Engine,
-    Entry, Error, Failure, OwnerFact, OwnerFacts, Question, Reply, Rule, RunOutcome, Saving,
-    Session, SharedFact, SharedFacts, Trigger, Vocabulary,
+    Entry, Error, Existing, Failure, OwnerFact, OwnerFacts, Question, Reply, Rule, RunOutcome,
+    Saving, Session, SharedFact, SharedFacts, Trigger, Vocabulary,
 };
 use magic_automations::{
     Aggregation, At, Catalog, DefinitionError, FactKind, Facts, Introspection, KeyedType,
@@ -275,7 +275,10 @@ async fn active(shop: &Shop, owner: &str, definition: Definition) -> Rule {
         .create(owner, &format!("Rule {}", keys_seen()), definition, None)
         .await
         .unwrap();
-    shop.engine.activate(rule.id).await.unwrap();
+    shop.engine
+        .activate(rule.id, Existing::Include)
+        .await
+        .unwrap();
     rule
 }
 

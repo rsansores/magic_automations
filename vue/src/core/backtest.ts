@@ -43,6 +43,11 @@ export interface BacktestSummary {
   actions: ActionCount[]
   asksAi: boolean
   asOf: boolean
+  /** Whether the firings hold the rows the condition held of before the
+   * period too, which activating the rule at its start would have recorded
+   * without firing: a sweep that fires on entering, its rows read as they
+   * are now. */
+  existing: boolean
 }
 
 /** A row key as one text. */
@@ -75,6 +80,7 @@ export function backtestSummary(backtest: Backtest, definition?: Definition): Ba
       walk(thenOf(action), [...at, i], true)
     })
   if (definition) walk(definition.actions, [], backtest.asks_ai)
+  const trigger = definition?.trigger
   return {
     firings,
     rows: [...rows.values()].sort((a, b) => b.times - a.times || (a.first ?? 0) - (b.first ?? 0)),
@@ -82,5 +88,6 @@ export function backtestSummary(backtest: Backtest, definition?: Definition): Ba
     actions,
     asksAi: backtest.asks_ai,
     asOf: backtest.as_of,
+    existing: !backtest.as_of && trigger?.on === 'sweep' && trigger.fires !== 'every_run',
   }
 }

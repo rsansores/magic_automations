@@ -393,6 +393,7 @@ export const es: MessageTable = {
   'backtest.asks_ai':
     'Cada disparo es un registro sobre el que se habría preguntado a la IA: dispara solo con un sí.',
   'backtest.now': 'Los registros se leyeron como están ahora, no como estaban entonces.',
+  'backtest.existing': 'También cuentan los que ya cumplían la condición al empezar el periodo.',
   'backtest.row': 'Registro',
   'backtest.times': 'Veces',
   'backtest.last': 'Último',
@@ -409,6 +410,8 @@ export const es: MessageTable = {
   'log.cause.sweep': 'Barrido de {tick}',
   'log.cause.manual': 'Pedida por {by}',
   'log.cause.manual.anonymous': 'Pedida',
+  'log.cause.baseline': 'Activación',
+  'log.cause.baseline.since': 'Condición editada desde la versión {since}',
   'log.evaluated': {
     one: '{n} registro evaluado',
     other: '{n} registros evaluados',
@@ -459,6 +462,10 @@ export const es: MessageTable = {
   'log.delivery.delivered': 'Entregado.',
   'log.delivery.read': 'Leído.',
   'log.finished.completed': 'Terminó.',
+  'log.finished.recorded': {
+    one: 'Registro inicial: {n} registro ya cumplía la condición.',
+    other: 'Registro inicial: {n} registros ya cumplían la condición.',
+  },
   'log.finished.limit_reached': 'Disparó su máximo por ejecución; el resto espera a la siguiente.',
   'log.finished.halted': 'Detenida.',
   'log.finished.deactivated': 'La regla se desactivó mientras corría.',
@@ -466,7 +473,7 @@ export const es: MessageTable = {
   'log.finished.superseded':
     'Se guardó una nueva versión, o se renombró un hecho compartido, mientras corría.',
   'log.finished.stopped': 'El motor se detuvo mientras corría.',
-  'log.finished.lease_lost': 'Otro barrido tomó la regla.',
+  'log.finished.lease_lost': 'Otro barrido tomó la regla, o se volvió a activar.',
   'log.finished.failed': 'Falló: {reason}',
   'log.running': 'Todavía corre.',
   'log.partial': 'Solo lo registrado después de su inicio; la ejecución empezó antes.',

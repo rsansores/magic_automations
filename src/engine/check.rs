@@ -391,7 +391,8 @@ pub(crate) enum Mode<'a> {
     /// To run: a fact of its own is read in place of a shared fact or an
     /// owner's fact of its subject that has its name; a threshold from 0
     /// to 1 runs, so that a rule saved before the application narrowed
-    /// its thresholds still does.
+    /// its thresholds still does; and a condition alone, with no action,
+    /// is read ([`condition_of`](super::baseline::condition_of)).
     Run,
 }
 
@@ -921,7 +922,7 @@ fn examine<'a>(
         scope.ai_fields.clone_from(&ask.fields);
     }
 
-    if definition.actions.is_empty() {
+    if definition.actions.is_empty() && matches!(mode, Mode::Save(..)) {
         checker.report(Err(Invalid::new(
             InvalidCode::NoAction,
             "actions",
@@ -1593,7 +1594,10 @@ mod tests {
 
     #[test]
     fn a_rule_is_refused_naming_its_part() {
-        assert_eq!(part(&rule()), "actions");
+        let save = Mode::Save(None, Thresholds::ANY);
+        let nothing = check(&rule(), &facts(), &[], save, None).unwrap_err();
+        assert_eq!(nothing.part(), "actions");
+        assert!(check(&rule(), &facts(), &[], Mode::Run, None).is_ok());
         let valid = rule().action(notify("hi"));
         let mut unknown = valid.clone();
         unknown.subject = "planets".into();
