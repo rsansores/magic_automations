@@ -701,7 +701,7 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         archived_by: None,
         renames: 0,
         holding_of: None,
-        baseline: None,
+        baseline: false,
     };
     let archived = Rule {
         archived_at: Some(at),
@@ -1233,7 +1233,10 @@ fn what_the_engine_answers_of_its_runs_and_catalogue_is_what_the_schemas_say() {
         });
     }
     for outcome in [
-        RunOutcome::Recorded { rows: 3 },
+        RunOutcome::Recorded {
+            rows: 3,
+            unread: Some("no such column".into()),
+        },
         RunOutcome::LimitReached,
         RunOutcome::Halted,
         RunOutcome::Deactivated,

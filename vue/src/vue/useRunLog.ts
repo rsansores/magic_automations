@@ -74,8 +74,12 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
   const sayFinished = (outcome: RunOutcome | null): string => {
     if (outcome == null) return t('log.running')
     switch (outcome.outcome) {
-      case 'recorded':
-        return t('log.finished.recorded', { n: outcome.rows })
+      case 'recorded': {
+        const recorded = t('log.finished.recorded', { n: outcome.rows })
+        return outcome.unread
+          ? t('log.finished.recorded.unread', { recorded, reason: outcome.unread })
+          : recorded
+      }
       case 'failed':
         return t('log.finished.failed', { reason: outcome.reason })
       default:

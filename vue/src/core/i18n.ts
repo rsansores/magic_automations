@@ -476,6 +476,8 @@ const en: MessageTable = {
     'It recorded {n} row the condition already held of, and fired nothing.',
     'It recorded {n} rows the condition already held of, and fired nothing.',
   ),
+  'log.finished.recorded.unread':
+    '{recorded} The condition before could not be read, so those that waited to fire are among them: {reason}',
   'log.finished.limit_reached': 'It fired its most for one run; the rest wait for the next.',
   'log.finished.halted': 'Halted.',
   'log.finished.deactivated': 'The rule was deactivated while it ran.',

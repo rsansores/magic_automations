@@ -7614,7 +7614,7 @@ async fn baseline(shop: &Shop) -> (Option<i32>, u64, RunOutcome) {
 }
 
 fn rows(rows: u64) -> RunOutcome {
-    RunOutcome::Recorded { rows }
+    RunOutcome::Recorded { rows, unread: None }
 }
 
 /// The keys held of `rule`.
@@ -8361,7 +8361,8 @@ async fn a_condition_whose_last_one_no_longer_reads_records_every_row(pool: PgPo
         .execute(&shop.pool)
         .await
         .unwrap();
-    assert_eq!(baseline(&shop).await, (None, 1, rows(1)));
+    let runs = shop.engine.take_baselines().await.unwrap();
+    assert_eq!(unread(&shop, runs[0], "email").await, (1, 1));
     assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
 }
 
@@ -8493,18 +8494,20 @@ async fn a_sweep_read_before_an_edit_undoes_nothing_of_its_baseline(pool: PgPool
     assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
 }
 
-/// A session whose every second read times out: of an edit's baseline, that
-/// of the condition before.
-struct EverySecond(AtomicUsize);
+/// A session whose reads time out: those counted, of the reads it began, by
+/// their number, or every second one when none is — of an edit's baseline,
+/// that of the condition before.
+struct Failing(AtomicUsize, &'static [usize]);
 
 #[async_trait]
-impl engine::Session for EverySecond {
+impl engine::Session for Failing {
     async fn begin(
         &self,
         conn: &mut sqlx::PgConnection,
         _: &engine::Rule,
     ) -> Result<(), sqlx::Error> {
-        if self.0.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
+        let read = self.0.fetch_add(1, Ordering::SeqCst);
+        if self.1.contains(&read) || (self.1.is_empty() && read % 2 == 1) {
             for statement in ["SET LOCAL statement_timeout = 1", "SELECT pg_sleep(1)"] {
                 sqlx::query(statement).execute(&mut *conn).await?;
             }
@@ -8530,7 +8533,7 @@ async fn a_condition_too_slow_to_read_again_does_not_stop_the_one_after_it(pool:
         shop.pool.clone(),
         Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap()),
     )
-    .session(EverySecond(AtomicUsize::new(0)))
+    .session(Failing(AtomicUsize::new(0), &[]))
     .clock(move || clock.now())
     .build();
     for wait in [30, 60, 120] {
@@ -8539,8 +8542,74 @@ async fn a_condition_too_slow_to_read_again_does_not_stop_the_one_after_it(pool:
         shop.clock.advance(Duration::from_secs(wait));
     }
     let runs = engine.take_baselines().await.unwrap();
-    assert_eq!(recorded(&shop, runs[0]).await, (None, 1, rows(1)));
+    assert_eq!(unread(&shop, runs[0], "statement timeout").await, (1, 1));
     assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
+}
+
+/// What `recorded` says of `run`, which could not read the condition before
+/// for `reason`: the version it is of, and how many rows it recorded.
+async fn unread(shop: &Shop, run: engine::RunId, reason: &str) -> (i32, u64) {
+    match recorded(shop, run).await {
+        (
+            Some(since),
+            _,
+            RunOutcome::Recorded {
+                rows,
+                unread: Some(why),
+            },
+        ) if why.contains(reason) => (since, rows),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Failures of the baseline that are not of the condition before the edit do
+/// not count for giving up on it: what waited for the next sweep still fires.
+#[sqlx::test]
+async fn what_waited_fires_however_often_the_database_failed(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", over(10)).await;
+    shop.owes("Ann", 5).await;
+    shop.owes("Bob", 15).await;
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    let fails = |reads: &'static [usize]| {
+        let clock = shop.clock.clone();
+        let pool = shop.pool.clone();
+        async move {
+            Engine::builder(
+                pool.clone(),
+                Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
+            )
+            .session(Failing(AtomicUsize::new(0), reads))
+            .clock(move || clock.now())
+            .build()
+        }
+    };
+    // Every read of the new condition; then one of the condition before.
+    let engine = fails(&[0, 1, 2, 3, 5]).await;
+    for _ in 0..5 {
+        assert!(engine.take_baseline(rule.id).await.is_err());
+    }
+    let run = engine.take_baseline(rule.id).await.unwrap().unwrap();
+    assert_eq!(recorded(&shop, run).await, (Some(1), 2, rows(1)));
+    assert_eq!(sweep(&shop, rule.id).await, [2]);
+}
+
+/// A read of a rule no longer its own is cut short: it holds neither a place
+/// among those read at once nor a connection.
+#[sqlx::test]
+async fn a_baseline_of_no_more_use_is_cut_short(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    let gate = Gate::of("Overdue");
+    let engine = gated(&shop, &gate, 20).await;
+    let reading = tokio::spawn(async move { engine.take_baseline(rule.id).await });
+    gate.began(1).await;
+    shop.engine.deactivate(rule.id).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    let ended = tokio::time::timeout(Duration::from_secs(5), reading).await;
+    assert_eq!(ended.expect("cut short").unwrap().unwrap(), None);
 }
 
 /// An edit that undoes the one whose baseline is being read is swept at once.

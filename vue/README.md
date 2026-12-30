@@ -331,7 +331,9 @@ The run that recorded a sweep's baseline, when its rule was activated or
 edited, is said by `log.cause.baseline` — or
 `log.cause.baseline.since`, with the version (`{since}`) the edited
 condition was compared with — and ends with `log.finished.recorded`, a
-plural by how many rows it recorded (`{n}`).
+plural by how many rows it recorded (`{n}`), or with that sentence
+(`{recorded}`) in `log.finished.recorded.unread` when the condition before
+the edit could not be read (`{reason}`).
 How far a job's message got, as its provider told the host
 (`Engine::record_delivery`), is said beside the job by its status —
 `log.delivery.sent`, `.delivered`, `.read`, `.failed` — and a failure's

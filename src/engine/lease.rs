@@ -94,23 +94,24 @@ pub(crate) async fn take_baseline(
     Ok(taken > 0)
 }
 
-/// Renews `run`'s lease of `rule`, if it still holds it.
+/// Renews `run`'s lease of `rule`, if it still holds it and the rule is
+/// active: whether it did.
 pub(crate) async fn extend(
     conn: &mut PgConnection,
     rule: RuleId,
     run: RunId,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "UPDATE magic_automations.rules \
          SET sweep_until = clock_timestamp() + make_interval(secs => $3) \
-         WHERE id = $1 AND sweep_run = $2",
+         WHERE id = $1 AND sweep_run = $2 AND active AND archived_at IS NULL",
     )
     .bind(rule.0)
     .bind(run.0)
     .bind(LEASE.as_secs_f64())
     .execute(conn)
     .await
-    .map(drop)
+    .map(|renewed| renewed.rows_affected() > 0)
 }
 
 /// Renews `run`'s lease of `rule`, read at `version`: why the sweep ends, if
@@ -120,7 +121,10 @@ pub(crate) async fn renew(
     (rule, version): (RuleId, i32),
     run: RunId,
 ) -> Result<Option<RunOutcome>, sqlx::Error> {
-    extend(&mut *conn, rule, run).await?;
+    if extend(&mut *conn, rule, run).await? {
+        // Whether it is as it was read is told before anything is written.
+        return Ok(None);
+    }
     fence(conn, (rule, version), run).await
 }
 

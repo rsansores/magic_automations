@@ -1113,7 +1113,13 @@ export type RunOutcome = { "outcome": "completed" } | { "outcome": "recorded",
  * How many it recorded: every row the condition held of or, when
  * it was compared with the one before, those that one did not.
  */
-rows: number, } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
+rows: number, 
+/**
+ * Why the condition before the edit could not be read, when it
+ * could not: which rows it held of is not known then, and every row
+ * is recorded, those that waited for the next sweep among them.
+ */
+unread?: string | null, } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
 /**
  * Why.
  */

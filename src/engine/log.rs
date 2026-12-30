@@ -460,6 +460,11 @@ pub enum RunOutcome {
         /// How many it recorded: every row the condition held of or, when
         /// it was compared with the one before, those that one did not.
         rows: u64,
+        /// Why the condition before the edit could not be read, when it
+        /// could not: which rows it held of is not known then, and every row
+        /// is recorded, those that waited for the next sweep among them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unread: Option<String>,
     },
     /// It fired its most per run, and stopped: the rest wait for the next.
     LimitReached,

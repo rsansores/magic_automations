@@ -381,7 +381,8 @@ impl Engine {
     /// however many processes: ticks missed while nothing ran are swept
     /// once, at the latest of them. A rule whose owner [`Owners`](super::Owners) holds
     /// back is not swept and stays due, as does one whose baseline is not
-    /// recorded yet ([`Engine::take_baselines`]).
+    /// recorded yet: an application that sweeps by itself, without
+    /// [`Engine::start`], calls [`Engine::take_baselines`] first.
     ///
     /// # Errors
     ///

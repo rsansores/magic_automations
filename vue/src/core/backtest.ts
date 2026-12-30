@@ -88,6 +88,6 @@ export function backtestSummary(backtest: Backtest, definition?: Definition): Ba
     actions,
     asksAi: backtest.asks_ai,
     asOf: backtest.as_of,
-    existing: !backtest.as_of && trigger?.on === 'sweep' && trigger.fires !== 'every_run',
+    existing: firings > 0 && !backtest.as_of && trigger?.on === 'sweep' && trigger.fires !== 'every_run',
   }
 }

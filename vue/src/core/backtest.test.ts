@@ -40,6 +40,7 @@ describe('a backtest', () => {
     expect(backtestSummary(now, definition).existing).toBe(true)
     expect(backtestSummary(backtest, definition).existing).toBe(false)
     expect(backtestSummary(now).existing).toBe(false)
+    expect(backtestSummary({ ...now, firings: [] }, definition).existing).toBe(false)
     const every: Definition = {
       ...definition,
       trigger: { on: 'sweep', schedule: 'every 1h', fires: 'every_run' },

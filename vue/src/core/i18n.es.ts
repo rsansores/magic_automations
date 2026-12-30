@@ -466,6 +466,8 @@ export const es: MessageTable = {
     one: 'Anotó {n} registro que ya cumplía la condición, sin disparar.',
     other: 'Anotó {n} registros que ya cumplían la condición, sin disparar.',
   },
+  'log.finished.recorded.unread':
+    '{recorded} No se pudo leer la condición anterior, así que incluye los que esperaban disparar: {reason}',
   'log.finished.limit_reached': 'Disparó su máximo por ejecución; el resto espera a la siguiente.',
   'log.finished.halted': 'Detenida.',
   'log.finished.deactivated': 'La regla se desactivó mientras corría.',

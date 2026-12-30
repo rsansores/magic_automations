@@ -507,8 +507,9 @@ const RUN_OUTCOMES: [(&str, &str, &str); 10] = [
     (
         "lease_lost",
         "AutomationRunOutcomeLeaseLost",
-        "Another sweep took the rule when this one's lease of it ran out: nothing more of this \
-         one is applied or fires.",
+        "Another sweep took the rule when this one's lease of it ran out, or the rule was \
+         deactivated and activated again while it ran: nothing more of this one is applied or \
+         fires.",
     ),
     (
         "failed",
@@ -563,6 +564,15 @@ fn run_outcome_of(i: usize) -> RefOr<Schema> {
                 ),
             )
             .required("rows")
+            .property(
+                "unread",
+                said(
+                    0,
+                    "Why the condition before the edit could not be read, in English, when it \
+                     could not: every row is recorded then, those that waited for the next sweep \
+                     among them.",
+                ),
+            )
             .into(),
         "failed" => alternative
             .property("reason", said(0, "Why, in English."))

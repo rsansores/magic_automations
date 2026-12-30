@@ -209,7 +209,7 @@ fn rules() -> Vec<Rule> {
             archived_by: (id == 3).then(|| "ann".to_owned()),
             renames: 0,
             holding_of: None,
-            baseline: None,
+            baseline: false,
         })
         .collect()
 }
@@ -546,7 +546,10 @@ pub(crate) fn baseline_log() -> Vec<LogEntry> {
             evaluated: 3,
             not_readable: 0,
             fired: 0,
-            outcome: RunOutcome::Recorded { rows: 3 },
+            outcome: RunOutcome::Recorded {
+                rows: 3,
+                unread: None,
+            },
         },
     ];
     entries

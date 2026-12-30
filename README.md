@@ -1069,11 +1069,11 @@ rows the new condition holds of and the one before did not are recorded, and
 fire nothing. Those the one before held of already, which waited for the
 next sweep, still fire — unless the condition before can no longer be read,
 its field dropped or its read too slow three times over: which rows it held
-of is not known then, and every row is recorded. What a condition reads is
-its text, the time zone and the rule's own facts it names; an edit of
-anything else — a text, a recipient, the schedule, a limit — records
-nothing. An edit of the subject, or one that makes a sweep of a rule that
-was none, records every row, as an activation does.
+of is not known then, and every row is recorded, as its log says. What a
+condition reads is its text, the time zone and the rule's own facts it
+names; an edit of anything else — a text, a recipient, the schedule, a limit
+— records nothing. An edit of the subject, or one that makes a sweep of a
+rule that was none, records every row, as an activation does.
 
 `Engine::start` records what waits at every poll, apart from its sweeps, in
 one process however many run: a second or so after the activation, never at
@@ -1086,13 +1086,15 @@ delays the others only when all four are. While a rule waits
 once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
 each time after twice the wait, up to `Builder::retries`' longest; one that
-is long to read keeps its lease, and one its process did not finish is taken
-by another once the lease runs out. None ever fires. An edit, a deactivation
-or an archive meanwhile discards what was read, and an engine that stops
-leaves it to the next. `Engine::take_baseline(rule)` records it at once —
-what a test calls after it activates, and an application before it sweeps a
-rule on request while `Owners` holds its owner back — and
-`Engine::take_baselines` every one that waits.
+is long to read renews its lease, and one its process did not finish is
+taken by another once the lease runs out. None ever fires. An edit, a
+deactivation or an archive meanwhile cuts the read short, and an engine that
+stops leaves it to the next. An application that calls `Engine::sweep_due`
+itself, without `Engine::start`, calls `Engine::take_baselines` before it.
+`Engine::take_baseline(rule)` records it at once — what a test calls after
+it activates, and an application before it sweeps a rule on request while
+`Owners` holds its owner back — and `Engine::take_baselines` every one that
+waits.
 
 Its run logs what asked for it (`Cause::Baseline`) and how many rows it
 recorded (`RunOutcome::Recorded`), and is listed among the rule's

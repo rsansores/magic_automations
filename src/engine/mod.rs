@@ -193,11 +193,10 @@ pub struct Rule {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub(crate) holding_of: Option<i32>,
-    /// How often its baseline could not be recorded so far, when it is to
-    /// be.
+    /// Whether its baseline is to be recorded.
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
-    pub(crate) baseline: Option<i32>,
+    pub(crate) baseline: bool,
 }
 
 impl Rule {
@@ -210,7 +209,7 @@ impl Rule {
     /// activated or its condition edited, are not recorded yet: no sweep of
     /// it runs until they are ([`Engine::take_baseline`]).
     pub fn awaits_baseline(&self) -> bool {
-        self.baseline.is_some()
+        self.baseline
     }
 }
 

@@ -40,7 +40,8 @@ the condition did the same.
   the new condition holds of and the one before did not. Those the one
   before held of, waiting for the next sweep, still fire, unless the one
   before can no longer be read (a field it names dropped, a read that failed
-  three times over): every row is recorded then. What a condition
+  three times over): every row is recorded then, and the log says why
+  (`RunOutcome::Recorded`'s `unread`). What a condition
   reads is its text, the time zone and the rule's own facts it names: an
   edit of a text, a recipient, the schedule or a limit records nothing. An
   edit of the subject, or one that makes a sweep of a rule that was none,
@@ -50,7 +51,7 @@ the condition did the same.
   what an application says beside the choice of `Existing`.
 - **The log**: **`Cause::Baseline { since }`** (`{"trigger": "baseline"}`,
   with the version the edited condition was compared with) and
-  **`RunOutcome::Recorded { rows }`** (`{"outcome": "recorded", "rows": 3}`).
+  **`RunOutcome::Recorded { rows, unread }`** (`{"outcome": "recorded", "rows": 3}`).
   `Engine::rule_runs` lists these runs, and those of a baseline that failed,
   beside the ones that fired or could not read a row.
 - **`Engine::backtest`** of a sweep that fires on entering is of a rule
@@ -59,8 +60,8 @@ the condition did the same.
   those were is not known, and the first moment fires for all the condition
   holds of now, as before (`Backtest::as_of` is false).
 - **Schema version 8** (`engine::SCHEMA_VERSION`, `engine::migration(8)`):
-  four columns of `magic_automations.rules` (`holding_of`, `baseline_at`,
-  `baseline_error`, `baseline_tries`) with an index of the rules that wait; and the table
+  five columns of `magic_automations.rules` (`holding_of`, `baseline_at`,
+  `baseline_error`, `baseline_tries`, `baseline_unread`) with an index of the rules that wait; and the table
   `magic_automations.unread` is **`magic_automations.listed`**, as it now
   holds the runs that recorded a baseline too.
 - With `utoipa`, `Existing` as `AutomationExisting`, for the body of an
@@ -99,6 +100,9 @@ Upgrading:
   for a rule never active before, `Existing::Skip` what a person who switches
   a rule on expects. A `match` over `Cause`, `RunOutcome` or `Error` (all
   `#[non_exhaustive]`) already has a wildcard.
+- **An application that calls `Engine::sweep_due` itself**, without
+  `Engine::start`, calls `Engine::take_baselines` before it: a rule
+  activated or edited is not swept until one of them does.
 - **Tests.** A sweep asked for right after an activation is refused with
   `Error::BaselinePending`: call `Engine::take_baseline(rule)` in between,
   and `testkit::hold` or `testkit::release` after it.

@@ -1,6 +1,7 @@
 //! Rules and their versions, as data: saving a rule checks it, editing one
 //! saves a version, and the switches that start and stop it.
 
+use super::baseline::UNTRIED;
 use super::check::{self, LONGEST_NAME};
 use super::jobs::{self, Cancel};
 use super::template::Bindings;
@@ -29,12 +30,12 @@ type RuleRow = (
     Option<String>,
     i32,
     Option<i32>,
-    Option<i32>,
+    bool,
 );
 
 const RULE: &str = "SELECT r.id, r.owner, r.name, r.version, r.active, r.halted, r.created_at, \
      v.definition, r.archived_at, r.archived_by, r.renames, r.holding_of, \
-     CASE WHEN r.baseline_at IS NOT NULL THEN r.baseline_tries END \
+     r.baseline_at IS NOT NULL \
      FROM magic_automations.rules r \
      JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version";
 
@@ -326,15 +327,14 @@ impl Engine {
         // baseline not to wait for it, and from the baseline of that version,
         // for the sweeps not to: neither has more to do.
         let taken = baseline.is_some() || previous.awaits_baseline();
-        sqlx::query(
+        sqlx::query(&format!(
             "UPDATE magic_automations.rules \
              SET version = $2, next_tick = CASE WHEN active THEN $3 END, \
-                 holding_of = $4, baseline_at = $5, baseline_error = NULL, \
-                 baseline_tries = 0, \
+                 holding_of = $4, baseline_at = $5, {UNTRIED}, \
                  sweep_run = CASE WHEN NOT $6 THEN sweep_run END, \
                  sweep_until = CASE WHEN NOT $6 THEN sweep_until END \
-             WHERE id = $1",
-        )
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .bind(version)
         .bind(next)
@@ -692,13 +692,12 @@ impl Engine {
         let next = first_tick(&mut *conn, &current.definition, now).await?;
         // The sweep lease is taken from a sweep that began before the rule
         // was deactivated: it fires nothing of what it read then.
-        sqlx::query(
+        sqlx::query(&format!(
             "UPDATE magic_automations.rules \
              SET active = true, activated_at = $2, next_tick = $3, holding_of = $4, \
-                 baseline_at = $5, baseline_error = NULL, baseline_tries = 0, \
-                 sweep_run = NULL, sweep_until = NULL \
-             WHERE id = $1",
-        )
+                 baseline_at = $5, {UNTRIED}, sweep_run = NULL, sweep_until = NULL \
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .bind(clamped(now))
         .bind(next)
@@ -734,12 +733,11 @@ impl Engine {
     ///
     /// [`Error::UnknownRule`].
     pub async fn deactivate_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<(), Error> {
-        let found = sqlx::query(
+        let found = sqlx::query(&format!(
             "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
-                 next_tick = NULL, holding_of = NULL, baseline_at = NULL, \
-                 baseline_error = NULL, baseline_tries = 0 \
-             WHERE id = $1",
-        )
+                 next_tick = NULL, holding_of = NULL, baseline_at = NULL, {UNTRIED} \
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .execute(&mut *conn)
         .await?;
@@ -787,14 +785,13 @@ impl Engine {
         let now = self.now();
         // The sweep lease is taken from whatever sweep holds it: its fence
         // fails from now on, and it applies and fires nothing more.
-        sqlx::query(
+        sqlx::query(&format!(
             "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
                  next_tick = NULL, sweep_run = NULL, sweep_until = NULL, \
-                 holding_of = NULL, baseline_at = NULL, baseline_error = NULL, \
-                 baseline_tries = 0, \
+                 holding_of = NULL, baseline_at = NULL, {UNTRIED}, \
                  archived_at = $2, archived_by = $3 \
-             WHERE id = $1",
-        )
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .bind(clamped(now))
         .bind(by)

@@ -872,6 +872,7 @@ pub magic_automations::engine::RunOutcome::LeaseLost
 pub magic_automations::engine::RunOutcome::LimitReached
 pub magic_automations::engine::RunOutcome::Recorded
 pub magic_automations::engine::RunOutcome::Recorded::rows: u64
+pub magic_automations::engine::RunOutcome::Recorded::unread: core::option::Option<alloc::string::String>
 pub magic_automations::engine::RunOutcome::Stopped
 pub magic_automations::engine::RunOutcome::Superseded
 impl core::clone::Clone for magic_automations::engine::RunOutcome

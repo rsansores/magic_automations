@@ -547,7 +547,7 @@ describe('the views', () => {
           evaluated: 9,
           not_readable: 0,
           fired: 0,
-          outcome: { outcome: 'recorded', rows: 1 },
+          outcome: { outcome: 'recorded', rows: 1, unread: 'no such column' },
         },
       },
     ]
@@ -555,6 +555,8 @@ describe('the views', () => {
     expect(es).toContain('Registro inicial de la condición editada desde la versión 2')
     expect(es).toContain('9 registros evaluados')
     expect(es).toContain('Anotó 1 registro que ya cumplía la condición, sin disparar.')
+    expect(es).toContain('No se pudo leer la condición anterior')
+    expect(es).toContain('no such column')
   })
 
   it('tell a run: what set it off, each row, each job, how it ended', async () => {
