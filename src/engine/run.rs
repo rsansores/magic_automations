@@ -47,6 +47,15 @@ impl Stop {
     pub(crate) fn requested(&self) -> bool {
         self.0.as_ref().is_some_and(|s| *s.borrow())
     }
+
+    /// Waits until it is.
+    pub(crate) async fn asked(&self) {
+        match self.0.clone() {
+            // The engine gone is one that stops too.
+            Some(mut stopping) => drop(stopping.wait_for(|asked| *asked).await),
+            None => std::future::pending().await,
+        }
+    }
 }
 
 /// The lock class of a rule's firings, so that two processes deciding for

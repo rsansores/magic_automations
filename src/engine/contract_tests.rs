@@ -209,7 +209,7 @@ fn rules() -> Vec<Rule> {
             archived_by: (id == 3).then(|| "ann".to_owned()),
             renames: 0,
             holding_of: None,
-            baseline: false,
+            baseline: None,
         })
         .collect()
 }
@@ -1813,6 +1813,7 @@ fn the_packages_types_are_generated_from_these() {
         (RunId::docs(), RunId::decl(&cfg)),
         (Rule::docs(), Rule::decl(&cfg)),
         (RuleStatus::docs(), RuleStatus::decl(&cfg)),
+        (Existing::docs(), Existing::decl(&cfg)),
         (Version::docs(), Version::decl(&cfg)),
         (Renamed::docs(), Renamed::decl(&cfg)),
         (Invalid::docs(), Invalid::decl(&cfg)),

@@ -1049,29 +1049,31 @@ types take the same `key` and `owner`; the AI is told neither.
 ### A sweep's baseline
 
 A sweep that fires on entering a state fires for what enters it from its
-activation on, not for what was in it already: a rule over a year of
-overdue accounts says nothing of them the minute it is switched on.
-Activating it (`Engine::activate(rule, Existing::Skip)`, the default)
-leaves it waiting for its baseline: the engine reads the rows its condition
-holds of and records them as in the state, and fires nothing. A row
-recorded fires once it left the state and entered it again. No date is
-involved, so an event of last week a device sends today fires, and so does
-a condition over a state no column dates.
+activation on, not for what was in it already: a rule over a year of overdue
+accounts says nothing of them the minute it is switched on. Activating it
+(`Engine::activate(rule, Existing::Skip)`, the default) leaves it waiting
+for its baseline: the engine reads the rows its condition holds of and
+records them as in the state, and fires nothing. A row recorded fires once
+it left the state and entered it again. No date is involved, so an event of
+last week a device sends today fires, and so does a condition over a state
+no column dates.
 
-`Existing::Include` asks for those rows too: the first sweep fires for
-every row the condition holds of, those the rule fired for before it was
+`Existing::Include` asks for those rows too: the first sweep fires for every
+row the condition holds of, those the rule fired for before it was
 deactivated among them, within the rule's cooldown and its other limits.
 `Engine::count_holding(rule)` says how many they are, read as a sweep reads
 them, for the application to say before anyone chooses.
 
 An edit of the condition of an active rule waits for a baseline too: the
-rows the new condition holds of and the one before did not are recorded,
-and fire nothing. Those the one before held of already, which waited for
-the next sweep, still fire. What a condition reads is its text, the time
-zone and the rule's own facts it names; an edit of anything else — a text, a
-recipient, the schedule, a limit — records nothing. An edit of the subject,
-or one that makes a sweep of a rule that was none, records every row, as an
-activation does.
+rows the new condition holds of and the one before did not are recorded, and
+fire nothing. Those the one before held of already, which waited for the
+next sweep, still fire — unless the condition before can no longer be read,
+its field dropped or its read too slow three times over: which rows it held
+of is not known then, and every row is recorded. What a condition reads is
+its text, the time zone and the rule's own facts it names; an edit of
+anything else — a text, a recipient, the schedule, a limit — records
+nothing. An edit of the subject, or one that makes a sweep of a rule that
+was none, records every row, as an activation does.
 
 `Engine::start` records what waits at every poll, apart from its sweeps, in
 one process however many run: a second or so after the activation, never at
@@ -1079,17 +1081,18 @@ the schedule's next tick. What enters the state between the commit of the
 activation and that read is recorded with the rest, and does not fire; what
 enters after it, before the first tick, fires at the first tick. Four are
 read at once at most, each on a connection of the pool, and a slow one
-delays the others only when all four are. While a
-rule waits (`Rule::awaits_baseline`), no sweep of it runs: a tick that comes
-due runs once it is recorded, and `Engine::sweep` is refused with
+delays the others only when all four are. While a rule waits
+(`Rule::awaits_baseline`), no sweep of it runs: a tick that comes due runs
+once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
 each time after twice the wait, up to `Builder::retries`' longest; one that
 is long to read keeps its lease, and one its process did not finish is taken
-by another once the lease runs out. None ever fires. An edit, a deactivation or an archive meanwhile
-discards what was read. `Engine::take_baseline(rule)` records it at once —
+by another once the lease runs out. None ever fires. An edit, a deactivation
+or an archive meanwhile discards what was read, and an engine that stops
+leaves it to the next. `Engine::take_baseline(rule)` records it at once —
 what a test calls after it activates, and an application before it sweeps a
-rule on request while `Owners` holds its owner back — and `Engine::take_baselines` every
-one that waits.
+rule on request while `Owners` holds its owner back — and
+`Engine::take_baselines` every one that waits.
 
 Its run logs what asked for it (`Cause::Baseline`) and how many rows it
 recorded (`RunOutcome::Recorded`), and is listed among the rule's
@@ -1100,8 +1103,8 @@ A rule active before the schema's version 8 keeps what it held: the upgrade
 records nothing of it. An event rule, a rule run only when asked and a sweep
 with `fires: EveryRun` have no baseline. And only the rule's own edits are
 compared: when a shared fact its condition names changes, or an owner's
-fact, the rows the condition holds of from then on enter the state, and
-fire at the next sweep.
+fact, the rows the condition holds of from then on enter the state, and fire
+at the next sweep.
 
 ### Evaluation
 
@@ -1528,7 +1531,7 @@ nested 4 deep): a refusal says `too_long` or `too_many` at the part.
 ### An OpenAPI document
 
 With the `utoipa` feature, `Definition`, `Saving`, `Rule`, `Version`,
-`Invalid`, `RuleId`, `RuleStatus`, `DraftDefinition` and every type a rule
+`Invalid`, `RuleId`, `RuleStatus`, `Existing`, `DraftDefinition` and every type a rule
 holds implement
 `utoipa::ToSchema`, so an API that takes or answers one names it in its own
 types and its document holds them all. A rule's name is the application's

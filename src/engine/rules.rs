@@ -29,12 +29,12 @@ type RuleRow = (
     Option<String>,
     i32,
     Option<i32>,
-    bool,
+    Option<i32>,
 );
 
 const RULE: &str = "SELECT r.id, r.owner, r.name, r.version, r.active, r.halted, r.created_at, \
      v.definition, r.archived_at, r.archived_by, r.renames, r.holding_of, \
-     r.baseline_at IS NOT NULL \
+     CASE WHEN r.baseline_at IS NOT NULL THEN r.baseline_tries END \
      FROM magic_automations.rules r \
      JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version";
 
@@ -322,15 +322,17 @@ impl Engine {
         let holding_of = baseline::after_edit(&mut *conn, previous, &definition).await?;
         let baseline = (holding_of.is_some() && definition.trigger.fires_on_entering())
             .then(|| clamped(self.now()));
-        // The sweep lease is taken from a sweep of the version before, which
-        // fires nothing more of it, for the baseline not to wait for it.
+        // The lease is taken from a sweep of the version before, for the
+        // baseline not to wait for it, and from the baseline of that version,
+        // for the sweeps not to: neither has more to do.
+        let taken = baseline.is_some() || previous.awaits_baseline();
         sqlx::query(
             "UPDATE magic_automations.rules \
              SET version = $2, next_tick = CASE WHEN active THEN $3 END, \
                  holding_of = $4, baseline_at = $5, baseline_error = NULL, \
                  baseline_tries = 0, \
-                 sweep_run = CASE WHEN $5::timestamptz IS NULL THEN sweep_run END, \
-                 sweep_until = CASE WHEN $5::timestamptz IS NULL THEN sweep_until END \
+                 sweep_run = CASE WHEN NOT $6 THEN sweep_run END, \
+                 sweep_until = CASE WHEN NOT $6 THEN sweep_until END \
              WHERE id = $1",
         )
         .bind(rule.0)
@@ -338,6 +340,7 @@ impl Engine {
         .bind(next)
         .bind(holding_of)
         .bind(baseline)
+        .bind(taken)
         .execute(&mut *conn)
         .await?;
         // What a sweep found held of another subject holds of no row of this one.

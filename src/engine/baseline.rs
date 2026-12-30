@@ -37,6 +37,7 @@ use tokio::task::JoinSet;
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Existing {
@@ -59,11 +60,16 @@ pub(crate) const NONE: i32 = 0;
 /// the application's pool while it reads.
 const AT_ONCE: usize = 4;
 
-/// The rows a baseline read: every one the condition holds of, and those of
-/// them to record.
+/// After how many failures of a baseline the condition before an edit, if it
+/// is what cannot be read, is given up on.
+const MOST_FAILURES: i32 = 3;
+
+/// The rows a baseline read: every one the condition holds of, those of them
+/// to record, and the version whose condition they were compared with.
 struct Found {
     holds: BTreeSet<String>,
     entered: BTreeSet<String>,
+    since: Option<i32>,
 }
 
 impl Engine {
@@ -85,8 +91,8 @@ impl Engine {
         self.take_baselines_until(&Stop::default()).await
     }
 
-    /// The same, until `stop` is asked: those under way are recorded, the
-    /// rest wait for the next pass.
+    /// The same, until `stop` is asked: those not recorded by then, those
+    /// being read among them, wait for the next pass.
     pub(crate) async fn take_baselines_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
         let mut failed = None;
         let mut runs = Vec::new();
@@ -95,8 +101,11 @@ impl Engine {
         loop {
             while recording.len() < AT_ONCE && !stop.requested() {
                 let Some(rule) = due.pop_front() else { break };
-                let engine = self.clone();
-                recording.spawn(async move { engine.record(rule).await });
+                let (engine, stop, now) = (self.clone(), stop.clone(), self.now());
+                recording.spawn(async move {
+                    let recorded = engine.record(rule, Some(now), &stop).await;
+                    recorded.map_err(|e| (rule, e))
+                });
             }
             // What became due while these are read is not left for a pass
             // after the slowest of them.
@@ -113,7 +122,8 @@ impl Engine {
             match recorded {
                 None => break,
                 Some(Ok(Ok(run))) => runs.extend(run),
-                Some(Ok(Err(e))) => {
+                Some(Ok(Err((rule, e)))) => {
+                    tracing::warn!(%rule, "automations: a rule's baseline could not be recorded, and is tried again: {e}");
                     failed.get_or_insert(e);
                 }
                 Some(Err(e)) => tracing::error!("automations: a baseline's task failed: {e}"),
@@ -168,7 +178,7 @@ impl Engine {
     /// tries again. Its log says why, once for the same reason.
     pub async fn take_baseline(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
         if self.rule(rule).await?.awaits_baseline() {
-            self.record(rule).await
+            self.record(rule, None, &Stop::default()).await
         } else {
             Ok(None)
         }
@@ -191,21 +201,33 @@ impl Engine {
         Ok(count(&rows))
     }
 
-    /// Records the baseline of `rule`, if it waits for it: a task of its own from the lease to its release, so that a caller that stops
-    /// waiting does not cut it short.
-    async fn record(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
-        let engine = self.clone();
-        tokio::spawn(async move { engine.recorded(rule).await })
+    /// Records the baseline of `rule`, if it waits for it: a task of its own
+    /// from the lease to its release, so that a caller that stops waiting
+    /// does not cut it short.
+    /// Only if it is due by `due`, when that is given.
+    async fn record(
+        &self,
+        rule: RuleId,
+        due: Option<SystemTime>,
+        stop: &Stop,
+    ) -> Result<Option<RunId>, Error> {
+        let (engine, stop) = (self.clone(), stop.clone());
+        tokio::spawn(async move { engine.recorded(rule, due, &stop).await })
             .await
             .unwrap_or_else(|e| Err(cut_short(&e)))
     }
 
     /// The run `record` spawns: the rule's lease taken first, and freed on
     /// every path.
-    async fn recorded(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
+    async fn recorded(
+        &self,
+        rule: RuleId,
+        due: Option<SystemTime>,
+        stop: &Stop,
+    ) -> Result<Option<RunId>, Error> {
         let mut conn = self.pool().acquire().await?;
         let run = next_run(&mut conn).await?;
-        if !lease::take_baseline(&mut conn, rule, run).await? {
+        if !lease::take_baseline(&mut conn, rule, run, due.map(clamped)).await? {
             return Ok(None);
         }
         drop(conn);
@@ -216,26 +238,31 @@ impl Engine {
         let mut reading = tokio::spawn(async move { engine.baseline(rule, run, now).await });
         let applied = loop {
             tokio::select! {
-                applied = &mut reading => break applied.unwrap_or_else(|e| Err(cut_short(&e))),
+                applied = &mut reading => break ended(applied),
                 () = tokio::time::sleep(lease::LEASE / 4) => self.keep(rule, run).await,
+                () = stop.asked() => {
+                    // Nothing is applied before all is read: it is left to
+                    // the next engine that runs.
+                    reading.abort();
+                    break ended((&mut reading).await);
+                }
             }
         };
         match applied {
-            Ok(true) => Ok(Some(run)),
-            Ok(false) => {
-                lease::release(&mut *self.pool().acquire().await?, rule, run).await?;
-                Ok(None)
-            }
+            Ok(true) => return Ok(Some(run)),
+            Ok(false) => {}
             Err(e) => match self.not_recorded(rule, run, &e).await {
-                Ok(true) => Err(e),
-                // The rule is no longer this run's: it did not fail it.
-                Ok(false) => Ok(None),
+                Ok(true) => return Err(e),
+                // The rule is no longer this run's to fail.
+                Ok(false) => {}
                 Err(unsaid) => {
                     tracing::warn!(%rule, %run, "automations: a baseline's failure could not be recorded — its lease runs out by itself: {unsaid}");
-                    Err(e)
+                    return Err(e);
                 }
             },
         }
+        lease::release(&mut *self.pool().acquire().await?, rule, run).await?;
+        Ok(None)
     }
 
     /// Renews `run`'s lease of `rule`, whose rows are still being read. One
@@ -313,7 +340,7 @@ impl Engine {
         .await?;
         let rows = count(&found.entered);
         let how = (count(&found.holds), RunOutcome::Recorded { rows });
-        self.say(&mut tx, &rule, run, (now, self.now()), how)
+        self.say(&mut tx, &rule, run, found.since, (now, self.now()), how)
             .await?;
         tx.commit().await?;
         Ok(true)
@@ -327,20 +354,28 @@ impl Engine {
         let holds = self.rows_held(rule, &rule.definition, now).await?;
         if from == NONE {
             let entered = holds.clone();
-            return Ok(Found { holds, entered });
+            return Ok(Found {
+                holds,
+                entered,
+                since: None,
+            });
         }
         let previous = version(&mut *self.pool().acquire().await?, rule.id, from).await?;
-        let before = match self.rows_held(rule, &previous, now).await {
-            // What it read is gone: which rows it held of cannot be known,
-            // and none fires for not knowing it.
-            Err(e) if !worth_retrying(&e) => {
-                tracing::warn!(rule = %rule.id, version = from, "automations: the condition a rule had no longer reads, and every row its new one holds of is recorded: {e}");
-                BTreeSet::new()
+        let (before, since) = match self.rows_held(rule, &previous, now).await {
+            // What it read is gone, or it is too slow to be read: which rows
+            // it held of cannot be known, and none fires for not knowing it.
+            Err(e) if !worth_retrying(&e) || rule.baseline >= Some(MOST_FAILURES) => {
+                tracing::warn!(rule = %rule.id, version = from, "automations: the condition a rule had cannot be read, and every row its new one holds of is recorded: {e}");
+                (BTreeSet::new(), None)
             }
-            read => read?,
+            read => (read?, Some(from)),
         };
         let entered = holds.difference(&before).cloned().collect();
-        Ok(Found { holds, entered })
+        Ok(Found {
+            holds,
+            entered,
+            since,
+        })
     }
 
     /// The rows the condition of `definition` holds of at `now`, as a sweep
@@ -392,26 +427,29 @@ impl Engine {
         .await?;
         if said.as_ref() != Some(&reason) {
             let rule = self.rule_in(&mut tx, rule).await?;
+            let since = rule.holding_of.filter(|from| *from != NONE);
             let how = (0, RunOutcome::Failed { reason });
-            self.say(&mut tx, &rule, run, (now, now), how).await?;
+            self.say(&mut tx, &rule, run, since, (now, now), how)
+                .await?;
         }
         tx.commit().await?;
         Ok(true)
     }
 
     /// Logs `run`, which recorded the baseline of `rule` as it read it, or
-    /// could not, and lists it: when it began and ended, how many rows the
-    /// condition held of and how it ended.
+    /// could not, and lists it: the version it compared the condition with,
+    /// when it began and ended, how many rows the condition held of and how
+    /// it ended.
     async fn say(
         &self,
         conn: &mut PgConnection,
         rule: &Rule,
         run: RunId,
+        since: Option<i32>,
         (began, ended): (SystemTime, SystemTime),
         (evaluated, outcome): (u64, RunOutcome),
     ) -> Result<(), sqlx::Error> {
         let place = place_of(run, rule, None);
-        let since = rule.holding_of.filter(|from| *from != NONE);
         let by = Cause::Baseline { since };
         log::write(&mut *conn, began, place, &Entry::Triggered { by }).await?;
         let finished = Entry::Finished {
@@ -428,6 +466,16 @@ impl Engine {
 /// How many `rows` there are.
 fn count(rows: &BTreeSet<String>) -> u64 {
     u64::try_from(rows.len()).unwrap_or(u64::MAX)
+}
+
+/// What a baseline read apart came to: whether it was applied, which one cut
+/// short on purpose was not.
+fn ended(applied: Result<Result<bool, Error>, tokio::task::JoinError>) -> Result<bool, Error> {
+    match applied {
+        Ok(applied) => applied,
+        Err(e) if e.is_cancelled() => Ok(false),
+        Err(e) => Err(cut_short(&e)),
+    }
 }
 
 /// A baseline whose task ended before it could say how.
@@ -496,12 +544,22 @@ pub(crate) fn condition_of(definition: &Definition) -> Definition {
         .position(|(fact, kept)| !kept && named.contains(&fact.name))
     {
         kept[i] = true;
-        let formula = serde_json::to_string(&definition.facts[i].formula);
-        named.extend(words(&formula.unwrap_or_default()));
+        let formula = serde_json::to_value(&definition.facts[i].formula);
+        names(&formula.unwrap_or_default(), &mut named);
     }
     let facts = definition.facts.iter().zip(kept);
     only.facts = facts.filter(|(_, k)| *k).map(|(f, _)| f.clone()).collect();
     only
+}
+
+/// Adds to `named` the names every text of `json` may hold.
+fn names(json: &serde_json::Value, named: &mut BTreeSet<String>) {
+    match json {
+        serde_json::Value::String(text) => named.extend(words(text)),
+        serde_json::Value::Array(items) => items.iter().for_each(|i| names(i, named)),
+        serde_json::Value::Object(fields) => fields.values().for_each(|f| names(f, named)),
+        _ => {}
+    }
 }
 
 /// The names `text` may hold: every run of letters, digits and `_` of it,
@@ -569,6 +627,11 @@ mod tests {
             .map(|f| f.name)
             .collect();
         assert_eq!(kept, ["open", "late"]);
+
+        let lines = rule()
+            .fact(fact("late", "active &&\n\topen > 1"))
+            .condition("late > 0");
+        assert_eq!(condition_of(&lines).facts.len(), 2, "on a line of its own");
     }
 
     #[test]

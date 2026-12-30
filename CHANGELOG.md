@@ -38,7 +38,9 @@ the condition did the same.
   only before it fired.
 - **An edit of an active sweep's condition** records, the same way, the rows
   the new condition holds of and the one before did not. Those the one
-  before held of, waiting for the next sweep, still fire. What a condition
+  before held of, waiting for the next sweep, still fire, unless the one
+  before can no longer be read (a field it names dropped, a read that failed
+  three times over): every row is recorded then. What a condition
   reads is its text, the time zone and the rule's own facts it names: an
   edit of a text, a recipient, the schedule or a limit records nothing. An
   edit of the subject, or one that makes a sweep of a rule that was none,
@@ -61,7 +63,8 @@ the condition did the same.
   `baseline_error`, `baseline_tries`) with an index of the rules that wait; and the table
   `magic_automations.unread` is **`magic_automations.listed`**, as it now
   holds the runs that recorded a baseline too.
-- With `utoipa`, `AutomationRunCauseBaseline` and
+- With `utoipa`, `Existing` as `AutomationExisting`, for the body of an
+  application's own activation, and `AutomationRunCauseBaseline` and
   `AutomationRunOutcomeRecorded`, alternatives of `AutomationRunCause` and
   `AutomationRunOutcome`.
 - **Vue**: `RunLog` and `useRunLog` say both, in English and Spanish

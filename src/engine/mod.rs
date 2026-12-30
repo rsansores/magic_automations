@@ -193,10 +193,11 @@ pub struct Rule {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub(crate) holding_of: Option<i32>,
-    /// Whether its baseline is to be recorded.
+    /// How often its baseline could not be recorded so far, when it is to
+    /// be.
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
-    pub(crate) baseline: bool,
+    pub(crate) baseline: Option<i32>,
 }
 
 impl Rule {
@@ -209,7 +210,7 @@ impl Rule {
     /// activated or its condition edited, are not recorded yet: no sweep of
     /// it runs until they are ([`Engine::take_baseline`]).
     pub fn awaits_baseline(&self) -> bool {
-        self.baseline
+        self.baseline.is_some()
     }
 }
 
@@ -849,10 +850,7 @@ impl Engine {
             let until = until.clone();
             async move {
                 if let Err(e) = engine.take_baselines_until(&until).await {
-                    tracing::warn!(
-                        "automations: a rule's baseline could not be recorded, and is tried \
-                         again: {e}"
-                    );
+                    tracing::warn!("automations: a pass over the baselines due failed: {e}");
                 }
                 false
             }
@@ -928,7 +926,8 @@ pub struct Running {
 
 impl Running {
     /// Stops once the row a sweep decides and the batch of jobs under way
-    /// are done: what a sweep had not decided enters at the next tick.
+    /// are done: what a sweep had not decided enters at the next tick, and a
+    /// baseline not read yet is recorded by the next engine that runs.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         for task in self.tasks {

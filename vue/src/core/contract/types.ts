@@ -658,6 +658,25 @@ archived_by: string | null, };
 export type RuleStatus = "live" | "archived";
 
 /**
+ * What activating a sweep that fires on entering does with the rows its
+ * condition holds of already (`Engine::activate`). It says nothing to a
+ * rule of another trigger, nor to a sweep that fires at every run.
+ *
+ * ```no_run
+ * # use magic_automations::engine::{Engine, Error, Existing, RuleId};
+ * # async fn activate(engine: &Engine, rule: RuleId, tell_of_them: bool) -> Result<(), Error> {
+ * // "12 customers owe already. Tell me of them too?"
+ * let already = engine.count_holding(rule).await?;
+ * # let _ = already;
+ * let existing = if tell_of_them { Existing::Include } else { Existing::Skip };
+ * engine.activate(rule, existing).await?;
+ * # Ok(())
+ * # }
+ * ```
+ */
+export type Existing = "skip" | "include";
+
+/**
  * One version of a rule, as it was saved, with the shared facts renamed
  * in it since (`Version::renamed`). Serialized for a front end, its
  * moment in RFC 3339.

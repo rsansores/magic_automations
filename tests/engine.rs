@@ -7698,8 +7698,9 @@ impl engine::Session for Gate {
     }
 }
 
-/// An engine of the shop whose reads wait for `gate`.
-async fn gated(shop: &Shop, gate: &Gate) -> Engine {
+/// An engine of the shop whose reads wait for `gate`, and that looks at what
+/// is due every `poll` milliseconds.
+async fn gated(shop: &Shop, gate: &Gate, poll: u64) -> Engine {
     let clock = shop.clock.clone();
     Engine::builder(
         shop.pool.clone(),
@@ -7707,7 +7708,7 @@ async fn gated(shop: &Shop, gate: &Gate) -> Engine {
     )
     .session(gate.clone())
     .clock(move || clock.now())
-    .poll(Duration::from_millis(20))
+    .poll(Duration::from_millis(poll))
     .build()
 }
 
@@ -8360,7 +8361,7 @@ async fn a_condition_whose_last_one_no_longer_reads_records_every_row(pool: PgPo
         .execute(&shop.pool)
         .await
         .unwrap();
-    assert_eq!(baseline(&shop).await, (Some(1), 1, rows(1)));
+    assert_eq!(baseline(&shop).await, (None, 1, rows(1)));
     assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
 }
 
@@ -8408,7 +8409,7 @@ async fn a_slow_baseline_delays_no_other_and_few_run_at_once(pool: PgPool) {
     let shop = shop(pool).await;
     shop.owes("Ann", 5).await;
     let gate = Gate::of("Slow");
-    let engine = gated(&shop, &gate).await;
+    let engine = gated(&shop, &gate, 20).await;
     let slow = activated(&shop, "Slow", overdue()).await;
     let running = engine.start().await.unwrap();
     gate.began(1).await;
@@ -8421,7 +8422,7 @@ async fn a_slow_baseline_delays_no_other_and_few_run_at_once(pool: PgPool) {
     running.stop().await;
 
     let gate = Gate::of("");
-    let engine = gated(&shop, &gate).await;
+    let engine = gated(&shop, &gate, 20).await;
     let mut many = Vec::new();
     for i in 0..9 {
         many.push(activated(&shop, &format!("Rule {i}"), overdue()).await.id);
@@ -8442,7 +8443,7 @@ async fn a_baseline_keeps_its_lease_while_it_is_read(pool: PgPool) {
     shop.owes("Ann", 5).await;
     let rule = activated(&shop, "Overdue", overdue()).await;
     let gate = Gate::of("Overdue");
-    let engine = gated(&shop, &gate).await;
+    let engine = gated(&shop, &gate, 20).await;
     let reading = tokio::spawn(async move { engine.take_baseline(rule.id).await });
     gate.began(1).await;
     let left = "UPDATE magic_automations.rules \
@@ -8492,13 +8493,128 @@ async fn a_sweep_read_before_an_edit_undoes_nothing_of_its_baseline(pool: PgPool
     assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
 }
 
+/// A session whose every second read times out: of an edit's baseline, that
+/// of the condition before.
+struct EverySecond(AtomicUsize);
+
+#[async_trait]
+impl engine::Session for EverySecond {
+    async fn begin(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        _: &engine::Rule,
+    ) -> Result<(), sqlx::Error> {
+        if self.0.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
+            for statement in ["SET LOCAL statement_timeout = 1", "SELECT pg_sleep(1)"] {
+                sqlx::query(statement).execute(&mut *conn).await?;
+            }
+        }
+        sqlx::query("SET LOCAL ROLE automations_reader")
+            .execute(conn)
+            .await
+            .map(drop)
+    }
+}
+
+/// An edit of a condition that could not be read in time is not stopped by
+/// it: after a few tries its rows are taken for unknown, and every row the
+/// new one holds of is recorded.
+#[sqlx::test]
+async fn a_condition_too_slow_to_read_again_does_not_stop_the_one_after_it(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let rule = active(&shop, "Overdue", over(10)).await;
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    let clock = shop.clock.clone();
+    let engine = Engine::builder(
+        shop.pool.clone(),
+        Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap()),
+    )
+    .session(EverySecond(AtomicUsize::new(0)))
+    .clock(move || clock.now())
+    .build();
+    for wait in [30, 60, 120] {
+        assert!(engine.take_baselines().await.is_err());
+        assert!(engine.take_baselines().await.unwrap().is_empty());
+        shop.clock.advance(Duration::from_secs(wait));
+    }
+    let runs = engine.take_baselines().await.unwrap();
+    assert_eq!(recorded(&shop, runs[0]).await, (None, 1, rows(1)));
+    assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
+}
+
+/// An edit that undoes the one whose baseline is being read is swept at once.
+#[sqlx::test]
+async fn an_edit_undone_as_its_baseline_is_read_is_swept_at_once(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    shop.owes("Bob", 15).await;
+    let rule = active(&shop, "Overdue", over(10)).await;
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    let gate = Gate::of("Overdue");
+    let engine = gated(&shop, &gate, 20).await;
+    let reading = tokio::spawn(async move { engine.take_baseline(rule.id).await });
+    gate.began(1).await;
+    shop.engine.edit(rule.id, over(10), None).await.unwrap();
+    assert_eq!(sweep(&shop, rule.id).await, [2]);
+    gate.open();
+    assert_eq!(reading.await.unwrap().unwrap(), None);
+    assert_eq!(held_of(&shop.pool, rule.id).await, ["[2]"]);
+}
+
+/// A baseline another process failed since this one listed it waits as long
+/// as any that failed.
+#[sqlx::test]
+async fn a_baseline_failed_elsewhere_waits_its_turn(pool: PgPool) {
+    let shop = shop(pool).await;
+    for i in 0..4 {
+        activated(&shop, &format!("Rule {i}"), overdue()).await;
+    }
+    let last = activated(&shop, "Last", overdue()).await;
+    let gate = Gate::of("");
+    let engine = gated(&shop, &gate, 60_000).await;
+    let recording = tokio::spawn(async move { engine.take_baselines().await });
+    gate.began(4).await;
+    let sql = |statement: &'static str| sqlx::raw_sql(statement).execute(&shop.pool);
+    sql("REVOKE SELECT ON customers FROM automations_reader")
+        .await
+        .unwrap();
+    assert!(shop.engine.take_baseline(last.id).await.is_err());
+    sql("GRANT SELECT ON customers TO automations_reader")
+        .await
+        .unwrap();
+    gate.open();
+    assert_eq!(recording.await.unwrap().unwrap().len(), 4);
+    assert!(shop.engine.rule(last.id).await.unwrap().awaits_baseline());
+    shop.clock.advance(Duration::from_secs(30));
+    assert_eq!(baseline(&shop).await, (None, 0, rows(0)));
+}
+
+/// An engine that stops does not wait for the rows a baseline reads, and
+/// leaves it to the next.
+#[sqlx::test]
+async fn an_engine_that_stops_leaves_its_baselines_to_the_next(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    let gate = Gate::of("Overdue");
+    let running = gated(&shop, &gate, 20).await.start().await.unwrap();
+    gate.began(1).await;
+    tokio::time::timeout(Duration::from_secs(5), running.stop())
+        .await
+        .expect("it stops");
+    assert_eq!(baseline(&shop).await, (None, 1, rows(1)));
+    let runs = shop.engine.rule_runs(rule.id, None, 10).await.unwrap();
+    assert_eq!(runs.len(), 1, "no failure of it");
+}
+
 /// A read that fails for a rule archived meanwhile is no failure of it.
 #[sqlx::test]
 async fn a_baseline_that_fails_as_its_rule_is_archived_is_none(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = activated(&shop, "Overdue", overdue()).await;
     let gate = Gate::of("Overdue");
-    let engine = gated(&shop, &gate).await;
+    let engine = gated(&shop, &gate, 20).await;
     let reading = tokio::spawn(async move { engine.take_baseline(rule.id).await });
     gate.began(1).await;
     archive(&shop, rule.id).await.unwrap();
