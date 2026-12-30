@@ -28,9 +28,10 @@ the condition did the same.
   Until it is recorded no sweep of the rule runs: a tick that comes due waits,
   and `Engine::sweep` is refused with **`Error::BaselinePending`**. One that
   fails is logged and tried again after `Builder::retries`' waits, doubling
-  up to the longest; one its process did not finish is taken by another
-  when its lease runs out, and an edit, a deactivation or an archive
-  meanwhile discards what was read; none of them fires. The engine reads
+  up to the longest, one that takes over 30 minutes to read included; one
+  its process did not finish is taken by another when its lease runs out,
+  and an edit, a deactivation or an archive meanwhile cuts it short; none of
+  them fires. The engine reads
   four at once at most, and only of owners `Owners` does not hold back;
   `take_baseline`, as a sweep asked for, does not ask it.
 - **A sweep that read its rule before an edit** ends as
@@ -46,6 +47,9 @@ the condition did the same.
   edit of a text, a recipient, the schedule or a limit records nothing. An
   edit of the subject, or one that makes a sweep of a rule that was none,
   records every row.
+- **A sweep that fires at every run** holds every row its condition holds of,
+  where it held only those it fired for: edited to fire on entering, it no
+  longer fires for those a limit had kept it from.
 - **`Engine::count_holding(rule)`**: how many rows a rule's condition holds
   of now, read as a sweep reads them, whatever its trigger, active or not —
   what an application says beside the choice of `Existing`.
@@ -81,8 +85,8 @@ What it does not do:
   with the rest and does not fire. What enters after it, before the first
   tick, fires.
 - Only the rule's own edits are compared. When a shared fact or an owner's
-  fact a condition names changes so that it holds of more rows, those rows
-  fire at the next sweep, as before.
+  fact a condition names changes so that it holds of more rows, be it in the
+  save that edits the rule, those rows fire at the next sweep, as before.
 
 Upgrading:
 

@@ -149,11 +149,19 @@ pub(crate) fn keys_of(
 /// What a read is made with besides its rule: the owner's shared facts and
 /// the facts it declares, and the rows as they were at the moment read when
 /// `past` is given — what [`History::table_at`](super::History::table_at)
-/// reads, by subject.
+/// reads, by subject. A read that `run` may cut short bears its name in the
+/// database ([`read_name`]).
 pub(crate) struct Around<'a> {
     pub(crate) shared: &'a [SharedFact],
     pub(crate) owned: &'a [OwnerFact],
     pub(crate) past: Option<&'a std::collections::BTreeMap<String, String>>,
+    pub(crate) run: Option<RunId>,
+}
+
+/// The `application_name` of the transaction `run` reads in, which another
+/// connection finds it by.
+pub(crate) fn read_name(run: RunId) -> String {
+    format!("magic_automations run {run}")
 }
 
 /// Builds the [`Query`](crate::Query) a rule evaluates over `facts`: its
@@ -206,6 +214,7 @@ impl Engine {
             shared: &shared,
             owned: &owned,
             past: None,
+            run: None,
         };
         self.read_as_of(rule, definition, condition, scope, at, &around)
             .await
@@ -240,6 +249,13 @@ impl Engine {
             .in_time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
         let mut tx = self.pool().begin().await?;
+        if let Some(run) = around.run {
+            // No `SELECT`: a session may set the transaction's isolation,
+            // which it can only before the first.
+            let named = format!("SET LOCAL application_name = '{}'", read_name(run));
+            let named = sqlx::query(&named).persistent(false);
+            named.execute(&mut *tx).await?;
+        }
         self.0.session.begin(&mut tx, rule).await?;
         // After the session, which may change `current_user`, and on the
         // read's own connection: RLS applies to the role the read runs as.
@@ -1210,9 +1226,9 @@ pub(crate) fn worth_retrying(error: &Error) -> bool {
 
 /// What a sweep fires for: the rows that entered the state since the last
 /// sweep, or, for one that fires at every run, every row in it. Those that
-/// left it are no longer held either way, so that an edit back to firing
-/// on entering finds which rows are in the state: those `rule`'s version
-/// holds of, from then on.
+/// left it are no longer held either way. One that fires at every run holds
+/// every row in it from here on, whichever of them its limits let fire, so
+/// that an edit to firing on entering finds which rows are in the state.
 async fn transitions(
     conn: &mut PgConnection,
     rule: &Rule,
@@ -1237,6 +1253,7 @@ async fn transitions(
         .await?;
     }
     if !rule.definition.trigger.fires_on_entering() {
+        hold_all(&mut *conn, rule.id, now.difference(&before)).await?;
         if rule.holding_of.is_some() {
             sqlx::query(
                 "UPDATE magic_automations.rules SET holding_of = NULL \
@@ -1321,6 +1338,23 @@ fn facts_of(row: &Row) -> std::collections::BTreeMap<String, serde_json::Value> 
         .iter()
         .map(|(k, v)| (k.clone(), log::json(v)))
         .collect()
+}
+
+/// Records that a sweep rule's condition holds of each of `subjects`.
+pub(crate) async fn hold_all(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    subjects: impl Iterator<Item = &String>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO magic_automations.holding (rule_id, subject) \
+         SELECT $1, s.subject FROM unnest($2::text[]) AS s (subject) ON CONFLICT DO NOTHING",
+    )
+    .bind(rule.0)
+    .bind(subjects.collect::<Vec<_>>())
+    .execute(conn)
+    .await
+    .map(drop)
 }
 
 /// Records that a sweep rule's condition holds of a row.

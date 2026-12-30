@@ -1085,9 +1085,10 @@ delays the others only when all four are. While a rule waits
 (`Rule::awaits_baseline`), no sweep of it runs: a tick that comes due runs
 once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
-each time after twice the wait, up to `Builder::retries`' longest; one that
-is long to read renews its lease, and one its process did not finish is
-taken by another once the lease runs out. None ever fires. An edit, a
+each time after twice the wait, up to `Builder::retries`' longest, and so is
+one whose rows take over 30 minutes to read; one that is long to read
+renews its lease, and one its process did not finish is taken by another
+once the lease runs out, in two minutes at most. None ever fires. An edit, a
 deactivation or an archive meanwhile cuts the read short, and an engine that
 stops leaves it to the next. An application that calls `Engine::sweep_due`
 itself, without `Engine::start`, calls `Engine::take_baselines` before it.
@@ -1103,10 +1104,13 @@ and asks the AI nothing.
 
 A rule active before the schema's version 8 keeps what it held: the upgrade
 records nothing of it. An event rule, a rule run only when asked and a sweep
-with `fires: EveryRun` have no baseline. And only the rule's own edits are
-compared: when a shared fact its condition names changes, or an owner's
-fact, the rows the condition holds of from then on enter the state, and fire
-at the next sweep.
+with `fires: EveryRun` have no baseline; each sweep of the last settles which
+rows are in the state, those a limit kept it from firing for among them, so
+that an edit to firing on entering fires for none of them. And only the
+rule's own edits are compared: when a shared fact its condition names
+changes, in the save that edits the rule or in another, or an owner's fact,
+the rows the condition holds of from then on enter the state, and fire at
+the next sweep.
 
 ### Evaluation
 

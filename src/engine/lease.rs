@@ -13,6 +13,12 @@ use std::time::Duration;
 /// whose process stopped frees its rule after it.
 pub(crate) const LEASE: Duration = Duration::from_secs(10 * 60);
 
+/// How long a run that records a baseline holds its rule once it took it, or
+/// renewed it, which it does all the while it reads: no sweep of the rule
+/// runs until the baseline is recorded, so one whose process stopped is not
+/// waited for as long.
+const BASELINE: Duration = Duration::from_secs(2 * 60);
+
 /// Takes `rule` for the sweep `run`, unless another sweep holds it, it is
 /// inactive or archived, or its baseline is not recorded yet: whether it
 /// took it.
@@ -86,7 +92,7 @@ pub(crate) async fn take_baseline(
     )
     .bind(rule.0)
     .bind(run.0)
-    .bind(LEASE.as_secs_f64())
+    .bind(BASELINE.as_secs_f64())
     .bind(due)
     .execute(conn)
     .await?
@@ -94,12 +100,23 @@ pub(crate) async fn take_baseline(
     Ok(taken > 0)
 }
 
-/// Renews `run`'s lease of `rule`, if it still holds it and the rule is
-/// active: whether it did.
-pub(crate) async fn extend(
+/// Renews the lease of `rule` that `run` holds to record its baseline, if it
+/// still holds it and the rule is active: whether it did.
+pub(crate) async fn renew_baseline(
     conn: &mut PgConnection,
     rule: RuleId,
     run: RunId,
+) -> Result<bool, sqlx::Error> {
+    extend(conn, rule, run, BASELINE).await
+}
+
+/// Renews `run`'s lease of `rule` for `lease` from now, if it still holds it
+/// and the rule is active: whether it did.
+async fn extend(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    run: RunId,
+    lease: Duration,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "UPDATE magic_automations.rules \
@@ -108,7 +125,7 @@ pub(crate) async fn extend(
     )
     .bind(rule.0)
     .bind(run.0)
-    .bind(LEASE.as_secs_f64())
+    .bind(lease.as_secs_f64())
     .execute(conn)
     .await
     .map(|renewed| renewed.rows_affected() > 0)
@@ -121,7 +138,7 @@ pub(crate) async fn renew(
     (rule, version): (RuleId, i32),
     run: RunId,
 ) -> Result<Option<RunOutcome>, sqlx::Error> {
-    if extend(&mut *conn, rule, run).await? {
+    if extend(&mut *conn, rule, run, LEASE).await? {
         // Whether it is as it was read is told before anything is written.
         return Ok(None);
     }

@@ -7,7 +7,7 @@
 //! whatever happens.
 
 use super::log::{self, key_text};
-use super::run::{list, next_run, place_of, worth_retrying, Stop};
+use super::run::{hold_all, list, next_run, place_of, read_name, worth_retrying, Around, Stop};
 use super::{
     lease, Cause, Definition, Engine, Entry, Error, Failure, Rule, RuleId, RunId, RunOutcome,
     Trigger,
@@ -20,6 +20,7 @@ use sqlx::PgConnection;
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::timeout;
 
 /// What activating a sweep that fires on entering does with the rows its
 /// condition holds of already ([`Engine::activate`]). It says nothing to a
@@ -67,6 +68,11 @@ const MOST_UNREAD: i32 = 3;
 /// How often a baseline being read renews its lease, and looks whether the
 /// rule is still its own.
 const LOOK: Duration = Duration::from_secs(10);
+
+/// How many minutes a baseline's read may take before it is cut short, as
+/// one that failed: longer, its connection is taken for lost, or its
+/// condition for one no sweep could read either.
+const LONGEST: u64 = 30;
 
 /// What sets a rule's baseline as one that never failed.
 pub(crate) const UNTRIED: &str = "baseline_error = NULL, baseline_tries = 0, baseline_unread = 0";
@@ -205,8 +211,8 @@ impl Engine {
     /// or the facts of the owner's, cannot be read.
     pub async fn count_holding(&self, rule: RuleId) -> Result<u64, Error> {
         let rule = self.rule(rule).await?;
-        let rows = self.rows_held(&rule, &rule.definition, self.now()).await?;
-        Ok(count(&rows))
+        let rows = self.rows_held(&rule, &rule.definition, self.now(), None);
+        Ok(count(&rows.await?))
     }
 
     /// Records the baseline of `rule`, if it waits for it: a task of its own
@@ -252,7 +258,9 @@ impl Engine {
             };
             if useless {
                 reading.abort();
-                break ended((&mut reading).await);
+                let read = ended((&mut reading).await);
+                self.cancel_read(run).await;
+                break read;
             }
         };
         let applied = match read {
@@ -284,7 +292,7 @@ impl Engine {
     async fn keep(&self, rule: RuleId, run: RunId) -> bool {
         let renewed = async {
             let mut conn = self.pool().acquire().await?;
-            lease::extend(&mut conn, rule, run).await
+            lease::renew_baseline(&mut conn, rule, run).await
         };
         renewed.await.unwrap_or_else(|e| {
             tracing::warn!(%rule, %run, "automations: the lease of a baseline could not be renewed: {e}");
@@ -353,14 +361,7 @@ impl Engine {
         .bind(found.holds.iter().collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO magic_automations.holding (rule_id, subject) \
-             SELECT $1, s.subject FROM unnest($2::text[]) AS s (subject) ON CONFLICT DO NOTHING",
-        )
-        .bind(rule.id.0)
-        .bind(found.entered.iter().collect::<Vec<_>>())
-        .execute(&mut *tx)
-        .await?;
+        hold_all(&mut tx, rule.id, found.entered.iter()).await?;
         let rows = count(&found.entered);
         let unread = found.unread;
         let how = (count(&found.holds), RunOutcome::Recorded { rows, unread });
@@ -374,7 +375,8 @@ impl Engine {
     async fn found(&self, rule: &Rule, run: RunId, now: SystemTime) -> Result<Found, Error> {
         // The condition as it is now first: a row that enters both between
         // the two reads is read by the second alone, and fires.
-        let holds = self.rows_held(rule, &rule.definition, now).await?;
+        let holds = self.held_in_time(rule, &rule.definition, run, now);
+        let holds = holds.await?;
         let Some(from) = compared_with(rule) else {
             return Ok(Found {
                 entered: holds.clone(),
@@ -383,7 +385,8 @@ impl Engine {
             });
         };
         let previous = version(&mut *self.pool().acquire().await?, rule.id, from).await?;
-        let unread = match self.rows_held(rule, &previous, now).await {
+        let before = self.held_in_time(rule, &previous, run, now).await;
+        let unread = match before {
             Ok(before) => {
                 return Ok(Found {
                     entered: holds.difference(&before).cloned().collect(),
@@ -393,7 +396,7 @@ impl Engine {
             }
             Err(e) => e,
         };
-        if worth_retrying(&unread) && self.unread_before(rule.id, run).await? <= MOST_UNREAD {
+        if worth_retrying(&unread) && self.unread_before(rule.id, run).await? < MOST_UNREAD {
             return Err(unread);
         }
         // What it read is gone, or it is too slow to be read: which rows it
@@ -420,17 +423,59 @@ impl Engine {
         Ok(failures.unwrap_or(0))
     }
 
+    /// [`Engine::rows_held`], for a baseline: cut short once it took
+    /// [`LONGEST`].
+    async fn held_in_time(
+        &self,
+        rule: &Rule,
+        definition: &Definition,
+        run: RunId,
+        now: SystemTime,
+    ) -> Result<BTreeSet<String>, Error> {
+        let holds = self.rows_held(rule, definition, now, Some(run));
+        if let Ok(holds) = timeout(Duration::from_secs(LONGEST * 60), holds).await {
+            return holds;
+        }
+        self.cancel_read(run).await;
+        let reason = format!("reading the rows the condition holds of took over {LONGEST} minutes");
+        Err(Error::Failure(Failure::transient(reason)))
+    }
+
+    /// Cancels the statement `run` still reads by, once nobody waits for it:
+    /// the database would go on with it, and the pool's connection with it.
+    async fn cancel_read(&self, run: RunId) {
+        let cancelled = sqlx::query(
+            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND application_name = $1",
+        )
+        .bind(read_name(run))
+        .execute(self.pool())
+        .await;
+        if let Err(e) = cancelled {
+            tracing::warn!(%run, "automations: a baseline was cut short, and the database may still read it: {e}");
+        }
+    }
+
     /// The rows the condition of `definition` holds of at `now`, as a sweep
-    /// of `rule` reads them.
+    /// of `rule` reads them: for `run`, when it may cut the read short.
     async fn rows_held(
         &self,
         rule: &Rule,
         definition: &Definition,
         now: SystemTime,
+        run: Option<RunId>,
     ) -> Result<BTreeSet<String>, Error> {
         let only = condition_of(definition);
         let condition = only.condition.as_deref();
-        let (rows, _) = self.read(rule, &only, condition, &Scope::All, now).await?;
+        let around = Around {
+            shared: &self.shared_now(&rule.owner).await?,
+            owned: &self.owned_now(&rule.owner).await?,
+            past: None,
+            run,
+        };
+        let (rows, _) = self
+            .read_as_of(rule, &only, condition, &Scope::All, now, &around)
+            .await?;
         let holds = rows.iter().filter(|r| r.holds());
         Ok(holds.map(|r| key_text(r.key())).collect())
     }
@@ -547,12 +592,23 @@ pub(crate) async fn after_edit(
     // An edit after another whose baseline was not recorded is compared with
     // the version what is held is of.
     let from = previous.holding_of.unwrap_or(previous.version);
-    let held = match from {
-        NONE => return Ok(Some(NONE)),
-        from if from == previous.version => condition_of(was),
-        from => condition_of(&version(conn, previous.id, from).await?),
+    let same = match from {
+        NONE => false,
+        from if from == previous.version => same_condition(was, next),
+        from => same_condition(&version(conn, previous.id, from).await?, next),
     };
-    Ok((held != condition_of(next)).then_some(from))
+    Ok((!same).then_some(from))
+}
+
+/// Whether the conditions of `a` and `b` hold of the same rows, whatever the
+/// order their facts are listed in.
+fn same_condition(a: &Definition, b: &Definition) -> bool {
+    let [a, b] = [a, b].map(|definition| {
+        let mut only = condition_of(definition);
+        only.facts.sort_by(|a, b| a.name.cmp(&b.name));
+        only
+    });
+    a == b
 }
 
 /// What `rule`'s version `version` says.
@@ -634,6 +690,15 @@ mod tests {
         .fact(fact("paid", "status == 'paid'"))
         .fact(fact("open", "status == 'open'"))
         .condition("paid > 3")
+    }
+
+    #[test]
+    fn facts_in_another_order_are_the_same_condition() {
+        let both = rule().condition("paid > 3 && open > 0");
+        let mut other = both.clone();
+        other.facts.reverse();
+        assert!(same_condition(&both, &other));
+        assert!(!same_condition(&both, &rule()));
     }
 
     #[test]

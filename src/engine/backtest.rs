@@ -234,6 +234,7 @@ impl Engine {
             shared: &shared,
             owned: &owned,
             past: past.as_ref(),
+            run: None,
         };
         let definition = &rule.definition;
         let guards = &definition.guards;

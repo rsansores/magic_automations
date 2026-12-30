@@ -8536,7 +8536,7 @@ async fn a_condition_too_slow_to_read_again_does_not_stop_the_one_after_it(pool:
     .session(Failing(AtomicUsize::new(0), &[]))
     .clock(move || clock.now())
     .build();
-    for wait in [30, 60, 120] {
+    for wait in [30, 60] {
         assert!(engine.take_baselines().await.is_err());
         assert!(engine.take_baselines().await.unwrap().is_empty());
         shop.clock.advance(Duration::from_secs(wait));
@@ -8610,6 +8610,86 @@ async fn a_baseline_of_no_more_use_is_cut_short(pool: PgPool) {
     tokio::time::resume();
     let ended = tokio::time::timeout(Duration::from_secs(5), reading).await;
     assert_eq!(ended.expect("cut short").unwrap().unwrap(), None);
+}
+
+/// A session whose reads never end by themselves, in a statement of theirs.
+struct Endless;
+
+#[async_trait]
+impl engine::Session for Endless {
+    async fn begin(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        _: &engine::Rule,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT pg_sleep(600)")
+            .execute(conn)
+            .await
+            .map(drop)
+    }
+}
+
+/// Waits until `count` statements of [`Endless`] run in the database.
+async fn endless(pool: &PgPool, count: i64) {
+    let running = "SELECT count(*) FROM pg_stat_activity \
+                   WHERE datname = current_database() AND state = 'active' \
+                     AND query = 'SELECT pg_sleep(600)'";
+    for _ in 0..250 {
+        let now: i64 = sqlx::query_scalar(running).fetch_one(pool).await.unwrap();
+        if now == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("not {count} of them");
+}
+
+/// A baseline cut short leaves no statement running in the database, whose
+/// connection the application's pool would wait for; and one that takes too
+/// long to read fails as any other, and is tried again.
+#[sqlx::test]
+async fn a_baseline_cut_short_leaves_no_statement_running(pool: PgPool) {
+    let shop = shop(pool).await;
+    let clock = shop.clock.clone();
+    let engine = Engine::builder(
+        shop.pool.clone(),
+        Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap()),
+    )
+    .session(Endless)
+    .clock(move || clock.now())
+    .build();
+    let pass = |seconds| async move {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    let ended = |reading| async {
+        let ended = tokio::time::timeout(Duration::from_secs(5), reading).await;
+        let ended: Result<_, tokio::task::JoinError> = ended.expect("cut short");
+        ended.unwrap()
+    };
+
+    let rule = activated(&shop, "Overdue", overdue()).await.id;
+    let reading = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.take_baseline(rule).await }
+    });
+    endless(&shop.pool, 1).await;
+    shop.engine.deactivate(rule).await.unwrap();
+    pass(11).await;
+    assert_eq!(ended(reading).await.unwrap(), None);
+    endless(&shop.pool, 0).await;
+
+    shop.engine.activate(rule, Existing::Skip).await.unwrap();
+    let reading = tokio::spawn(async move { engine.take_baseline(rule).await });
+    endless(&shop.pool, 1).await;
+    pass(31 * 60).await;
+    let why = ended(reading).await.unwrap_err().to_string();
+    assert!(why.contains("30 minutes"), "{why}");
+    endless(&shop.pool, 0).await;
+    assert!(shop.engine.take_baselines().await.unwrap().is_empty());
+    shop.clock.advance(Duration::from_secs(30));
+    assert_eq!(baseline(&shop).await, (None, 0, rows(0)));
 }
 
 /// An edit that undoes the one whose baseline is being read is swept at once.
@@ -8860,6 +8940,25 @@ async fn a_backtest_begins_with_what_its_condition_held_of_already(pool: PgPool)
     .build();
     let test = bare.backtest(rule.id, from, to).await.unwrap();
     assert_eq!((test.as_of, days(&test)), (false, vec![1]));
+}
+
+/// A sweep that fires at every run knows every row in the state, those its
+/// limits kept it from firing for too: edited to fire on entering, it fires
+/// for none of them.
+#[sqlx::test]
+async fn a_sweep_of_every_run_cut_by_its_limits_knows_what_is_in_the_state(pool: PgPool) {
+    let shop = shop(pool).await;
+    for name in ["Ann", "Bob"] {
+        shop.owes(name, 5).await;
+    }
+    let every = Trigger::sweep_every_run("daily 09:00".parse().unwrap());
+    let one = Guards::default().max_per_run(1);
+    let rule = activated(&shop, "Overdue", on(overdue(), every).guards(one)).await;
+    assert_eq!(sweep(&shop, rule.id).await, [1]);
+    shop.owes("Cid", 5).await;
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    assert!(shop.engine.take_baselines().await.unwrap().is_empty());
+    assert_eq!(sweep(&shop, rule.id).await, [3], "he alone entered it");
 }
 
 /// A rule active before the schema's version 8 goes on as it was: nothing
