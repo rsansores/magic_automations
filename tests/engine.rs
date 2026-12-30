@@ -24,6 +24,7 @@ use magic_channels::{
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -7641,6 +7642,86 @@ async fn did(pool: &PgPool, rule: engine::RuleId) -> i64 {
     .unwrap()
 }
 
+/// Reads that wait, once they began, until it opens: those of the rule of
+/// its name, or of every rule when it has none.
+#[derive(Clone)]
+struct Gate {
+    only: &'static str,
+    began: Arc<AtomicUsize>,
+    opened: Arc<tokio::sync::Semaphore>,
+}
+
+impl Gate {
+    fn of(only: &'static str) -> Gate {
+        Gate {
+            only,
+            began: Arc::default(),
+            opened: Arc::new(tokio::sync::Semaphore::new(0)),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.began.load(Ordering::SeqCst)
+    }
+
+    /// Waits until `reads` began.
+    async fn began(&self, reads: usize) {
+        for _ in 0..250 {
+            if self.count() >= reads {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{} of {reads} reads began", self.count());
+    }
+
+    fn open(&self) {
+        self.opened.add_permits(1_000);
+    }
+}
+
+#[async_trait]
+impl engine::Session for Gate {
+    async fn begin(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        rule: &engine::Rule,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("SET LOCAL ROLE automations_reader")
+            .execute(conn)
+            .await?;
+        if self.only.is_empty() || self.only == rule.name {
+            self.began.fetch_add(1, Ordering::SeqCst);
+            self.opened.acquire().await.unwrap().forget();
+        }
+        Ok(())
+    }
+}
+
+/// An engine of the shop whose reads wait for `gate`.
+async fn gated(shop: &Shop, gate: &Gate) -> Engine {
+    let clock = shop.clock.clone();
+    Engine::builder(
+        shop.pool.clone(),
+        Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap()),
+    )
+    .session(gate.clone())
+    .clock(move || clock.now())
+    .poll(Duration::from_millis(20))
+    .build()
+}
+
+/// Waits until the baseline of `rule` is recorded.
+async fn settled(shop: &Shop, rule: engine::RuleId) {
+    for _ in 0..250 {
+        if !shop.engine.rule(rule).await.unwrap().awaits_baseline() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("its baseline was not recorded");
+}
+
 /// An engine of the shop whose reads wait for `release`, once they began.
 async fn slow(shop: &Shop, release: &Arc<tokio::sync::Notify>) -> Engine {
     let clock = shop.clock.clone();
@@ -8077,6 +8158,15 @@ async fn a_baseline_that_fails_is_tried_again_and_never_fires(pool: PgPool) {
         shop.engine.rule_runs(rule.id, None, 10).await.unwrap(),
         runs
     );
+    // The next waits twice as long, up to the longest wait of a retry.
+    let next: DateTime<Utc> =
+        sqlx::query_scalar("SELECT baseline_at FROM magic_automations.rules WHERE id = $1")
+            .bind(rule.id.0)
+            .fetch_one(&shop.pool)
+            .await
+            .unwrap();
+    let ahead = next - DateTime::<Utc>::from(shop.clock.now());
+    assert_eq!(ahead.num_seconds(), 60);
     shop.clock.advance(Duration::from_secs(24 * 60 * 60));
     assert!(shop.engine.sweep_due().await.unwrap().is_empty());
     assert!(matches!(
@@ -8101,7 +8191,7 @@ async fn a_baseline_that_fails_is_tried_again_and_never_fires(pool: PgPool) {
     sql("ALTER TABLE customers RENAME days TO overdue_days")
         .await
         .unwrap();
-    shop.clock.advance(Duration::from_secs(30));
+    shop.clock.advance(Duration::from_secs(60));
     assert_eq!(baseline(&shop).await, (None, 1, rows(1)));
     assert_eq!(did(&shop.pool, rule.id).await, 0);
     assert_eq!(shop.engine.sweep_due().await.unwrap().len(), 1);
@@ -8283,7 +8373,6 @@ async fn a_held_owners_baseline_waits_and_a_halted_rules_does_not(pool: PgPool) 
     let rule = activated(&shop, "Overdue", overdue()).await;
     shop.held.hold("acme", true);
     assert!(shop.engine.take_baselines().await.unwrap().is_empty());
-    assert_eq!(shop.engine.take_baseline(rule.id).await.unwrap(), None);
     shop.held.hold("acme", false);
     shop.held.fail("acme", true);
     assert!(shop.engine.take_baselines().await.is_err());
@@ -8302,6 +8391,125 @@ async fn a_held_owners_baseline_waits_and_a_halted_rules_does_not(pool: PgPool) 
     shop.engine.resume(rule.id).await.unwrap();
     shop.owes("Bob", 1).await;
     assert_eq!(sweep(&shop, rule.id).await, [2]);
+
+    // Asked for, as a sweep is, it is recorded whatever the owner's rules do.
+    shop.engine.deactivate(rule.id).await.unwrap();
+    shop.engine.activate(rule.id, Existing::Skip).await.unwrap();
+    shop.held.hold("acme", true);
+    let run = shop.engine.take_baseline(rule.id).await.unwrap().unwrap();
+    assert_eq!(recorded(&shop, run).await, (None, 2, rows(2)));
+    assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
+}
+
+/// Baselines are read a few at a time, however many are due; and one that
+/// takes its time does not delay that of a rule activated after it.
+#[sqlx::test]
+async fn a_slow_baseline_delays_no_other_and_few_run_at_once(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let gate = Gate::of("Slow");
+    let engine = gated(&shop, &gate).await;
+    let slow = activated(&shop, "Slow", overdue()).await;
+    let running = engine.start().await.unwrap();
+    gate.began(1).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    settled(&shop, rule.id).await;
+    let waits = |rule: engine::Rule| rule.awaits_baseline();
+    assert!(waits(shop.engine.rule(slow.id).await.unwrap()));
+    gate.open();
+    settled(&shop, slow.id).await;
+    running.stop().await;
+
+    let gate = Gate::of("");
+    let engine = gated(&shop, &gate).await;
+    let mut many = Vec::new();
+    for i in 0..9 {
+        many.push(activated(&shop, &format!("Rule {i}"), overdue()).await.id);
+    }
+    let recording = tokio::spawn(async move { engine.take_baselines().await });
+    gate.began(4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(gate.count(), 4, "four at once");
+    gate.open();
+    assert_eq!(recording.await.unwrap().unwrap().len(), 9);
+}
+
+/// A baseline that takes longer to read than its lease keeps it: no other
+/// process takes the rule from it.
+#[sqlx::test]
+async fn a_baseline_keeps_its_lease_while_it_is_read(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    let gate = Gate::of("Overdue");
+    let engine = gated(&shop, &gate).await;
+    let reading = tokio::spawn(async move { engine.take_baseline(rule.id).await });
+    gate.began(1).await;
+    let left = "UPDATE magic_automations.rules \
+                SET sweep_until = clock_timestamp() + interval '1 second'";
+    sqlx::query(left).execute(&shop.pool).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(shop.engine.take_baselines().await.unwrap().is_empty());
+    gate.open();
+    let run = reading.await.unwrap().unwrap().expect("it kept the rule");
+    assert_eq!(recorded(&shop, run).await, (None, 1, rows(1)));
+}
+
+/// A sweep of the version before, which took the rule only once the edit's
+/// baseline was recorded, undoes nothing of it.
+#[sqlx::test]
+async fn a_sweep_read_before_an_edit_undoes_nothing_of_its_baseline(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let rule = active(&shop, "Overdue", over(10)).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let slow = slow(&shop, &release).await;
+    let sweeping = tokio::spawn(async move { slow.sweep(rule.id).await });
+    swept(&shop.pool, rule.id).await;
+    let held = "SELECT sweep_run FROM magic_automations.rules WHERE id = $1";
+    let run: i64 = sqlx::query_scalar(held)
+        .bind(rule.id.0)
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap();
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    assert_eq!(baseline(&shop).await, (Some(1), 1, rows(1)));
+    let taken = "UPDATE magic_automations.rules \
+                 SET sweep_run = $1, sweep_until = now() + interval '1 hour'";
+    sqlx::query(taken)
+        .bind(run)
+        .execute(&shop.pool)
+        .await
+        .unwrap();
+    release.notify_one();
+    let run = sweeping.await.unwrap().unwrap();
+    let (_, fired, how) = outcome(&shop.engine.log(run).await.unwrap());
+    assert_eq!((fired, how), (0, RunOutcome::Superseded));
+    assert_eq!(held_of(&shop.pool, rule.id).await, ["[1]"]);
+    assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
+}
+
+/// A read that fails for a rule archived meanwhile is no failure of it.
+#[sqlx::test]
+async fn a_baseline_that_fails_as_its_rule_is_archived_is_none(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    let gate = Gate::of("Overdue");
+    let engine = gated(&shop, &gate).await;
+    let reading = tokio::spawn(async move { engine.take_baseline(rule.id).await });
+    gate.began(1).await;
+    archive(&shop, rule.id).await.unwrap();
+    sqlx::query("REVOKE SELECT ON customers FROM automations_reader")
+        .execute(&shop.pool)
+        .await
+        .unwrap();
+    gate.open();
+    assert_eq!(reading.await.unwrap().unwrap(), None);
+    let runs = shop.engine.rule_runs(rule.id, None, 10).await.unwrap();
+    assert!(runs.is_empty());
 }
 
 /// A running engine records a baseline by itself, whatever its schedule and

@@ -266,13 +266,14 @@ pub enum Cause {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
-    /// The rule activated, or its condition edited: the rows the condition
-    /// held of already were recorded before the rule is swept, and nothing
-    /// fired ([`Engine::take_baseline`]).
+    /// The rule activated, or edited: the rows its condition held of already
+    /// were recorded before the rule is swept, and nothing fired
+    /// ([`Engine::take_baseline`]).
     Baseline {
-        /// The version whose condition the edited one was compared with;
-        /// none for a rule activated, which records every row its condition
-        /// holds of.
+        /// The version whose condition the edited one was compared with.
+        /// None when there was none to compare it with, and every row the
+        /// condition holds of is recorded: the rule was activated, or an
+        /// edit gave it another subject or made a sweep of it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<i32>,
     },
@@ -456,9 +457,8 @@ pub enum RunOutcome {
     /// ([`Cause::Baseline`]): none fired, and each fires once it left the
     /// state and entered it again.
     Recorded {
-        /// How many it recorded: every row the condition held of, for a
-        /// rule activated; for a condition edited, those the one before did
-        /// not hold of.
+        /// How many it recorded: every row the condition held of or, when
+        /// it was compared with the one before, those that one did not.
         rows: u64,
     },
     /// It fired its most per run, and stopped: the rest wait for the next.

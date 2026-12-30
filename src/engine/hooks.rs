@@ -860,9 +860,13 @@ pub trait OwnerFacts: Send + Sync {
 /// the owner runs again, it is swept once, at its latest tick, as a rule is
 /// after ticks missed while nothing ran — no tick of the time it was held
 /// back is swept on its own. An event handed while its owner was held back
-/// is not run later. What an application asks for itself — a rule run or
-/// swept now ([`Engine::run`](super::Engine::run),
-/// [`Engine::sweep`](super::Engine::sweep)) — and the jobs of firings made
+/// is not run later. A rule activated or edited while its owner was held back
+/// has its baseline recorded once the owner runs again
+/// ([`Engine::take_baselines`](super::Engine::take_baselines)). What an
+/// application asks for itself — a rule run or swept now
+/// ([`Engine::run`](super::Engine::run),
+/// [`Engine::sweep`](super::Engine::sweep)), its baseline recorded now
+/// ([`Engine::take_baseline`](super::Engine::take_baseline)) — and the jobs of firings made
 /// before the owner was held back are not asked about: refusing a request
 /// is the application's, and a job is the rest of a firing that was made.
 ///
@@ -875,7 +879,7 @@ pub trait Owners: Send + Sync {
     /// are left due for the next pass.
     ///
     /// Asked for an event only when a rule of the owner listens to it, and
-    /// once a pass for each owner with a sweep due — a pass every
+    /// once a pass for each owner with a sweep or a baseline due — a pass every
     /// [`Builder::poll`](super::Builder::poll) while the engine runs, and
     /// a held-back owner's sweeps stay due — so it answers from memory,
     /// not from a query of its own each time.

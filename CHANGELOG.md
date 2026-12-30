@@ -27,10 +27,15 @@ the condition did the same.
   records one now, and **`Rule::awaits_baseline`** says whether a rule waits.
   Until it is recorded no sweep of the rule runs: a tick that comes due waits,
   and `Engine::sweep` is refused with **`Error::BaselinePending`**. One that
-  fails is logged and tried again after the first wait of
-  `Builder::retries`, one its process did not finish is taken by another
+  fails is logged and tried again after `Builder::retries`' waits, doubling
+  up to the longest; one its process did not finish is taken by another
   when its lease runs out, and an edit, a deactivation or an archive
-  meanwhile discards what was read; none of them fires.
+  meanwhile discards what was read; none of them fires. The engine reads
+  four at once at most, and only of owners `Owners` does not hold back;
+  `take_baseline`, as a sweep asked for, does not ask it.
+- **A sweep that read its rule before an edit** ends as
+  `RunOutcome::Superseded` before it records what it read, where it did
+  only before it fired.
 - **An edit of an active sweep's condition** records, the same way, the rows
   the new condition holds of and the one before did not. Those the one
   before held of, waiting for the next sweep, still fire. What a condition
@@ -52,8 +57,8 @@ the condition did the same.
   those were is not known, and the first moment fires for all the condition
   holds of now, as before (`Backtest::as_of` is false).
 - **Schema version 8** (`engine::SCHEMA_VERSION`, `engine::migration(8)`):
-  three columns of `magic_automations.rules` (`holding_of`, `baseline_at`,
-  `baseline_error`) with an index of the rules that wait; and the table
+  four columns of `magic_automations.rules` (`holding_of`, `baseline_at`,
+  `baseline_error`, `baseline_tries`) with an index of the rules that wait; and the table
   `magic_automations.unread` is **`magic_automations.listed`**, as it now
   holds the runs that recorded a baseline too.
 - With `utoipa`, `AutomationRunCauseBaseline` and

@@ -535,8 +535,8 @@ describe('the views', () => {
 
   it('tell the run that recorded a baseline: what asked for it, how many rows', async () => {
     const words = text(await render(RunLog, { entries: baselineLog }))
-    expect(words).toContain('Activated')
-    expect(words).toContain('Baseline: the condition already held of 3 rows.')
+    expect(words).toContain('Baseline')
+    expect(words).toContain('It recorded 3 rows the condition already held of, and fired nothing.')
     const [asked, ended] = baselineLog
     const edited: LogEntry[] = [
       { ...asked!, entry: { kind: 'triggered', by: { trigger: 'baseline', since: 2 } } },
@@ -552,8 +552,9 @@ describe('the views', () => {
       },
     ]
     const es = text(await render(RunLog, { entries: edited, locale: 'es' }))
-    expect(es).toContain('Condición editada desde la versión 2')
-    expect(es).toContain('Registro inicial: 1 registro ya cumplía la condición.')
+    expect(es).toContain('Registro inicial de la condición editada desde la versión 2')
+    expect(es).toContain('9 registros evaluados')
+    expect(es).toContain('Anotó 1 registro que ya cumplía la condición, sin disparar.')
   })
 
   it('tell a run: what set it off, each row, each job, how it ended', async () => {

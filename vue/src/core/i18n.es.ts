@@ -410,8 +410,8 @@ export const es: MessageTable = {
   'log.cause.sweep': 'Barrido de {tick}',
   'log.cause.manual': 'Pedida por {by}',
   'log.cause.manual.anonymous': 'Pedida',
-  'log.cause.baseline': 'Activación',
-  'log.cause.baseline.since': 'Condición editada desde la versión {since}',
+  'log.cause.baseline': 'Registro inicial',
+  'log.cause.baseline.since': 'Registro inicial de la condición editada desde la versión {since}',
   'log.evaluated': {
     one: '{n} registro evaluado',
     other: '{n} registros evaluados',
@@ -463,8 +463,8 @@ export const es: MessageTable = {
   'log.delivery.read': 'Leído.',
   'log.finished.completed': 'Terminó.',
   'log.finished.recorded': {
-    one: 'Registro inicial: {n} registro ya cumplía la condición.',
-    other: 'Registro inicial: {n} registros ya cumplían la condición.',
+    one: 'Anotó {n} registro que ya cumplía la condición, sin disparar.',
+    other: 'Anotó {n} registros que ya cumplían la condición, sin disparar.',
   },
   'log.finished.limit_reached': 'Disparó su máximo por ejecución; el resto espera a la siguiente.',
   'log.finished.halted': 'Detenida.',

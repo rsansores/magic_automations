@@ -712,7 +712,7 @@ impl Engine {
 
     /// The wait before the retry after attempt `attempts`: the first retry's,
     /// doubling, up to the longest.
-    fn backoff(&self, attempts: i32) -> Duration {
+    pub(super) fn backoff(&self, attempts: i32) -> Duration {
         let settings = &self.0.settings;
         let doublings = u32::try_from(attempts.saturating_sub(1))
             .unwrap_or(0)

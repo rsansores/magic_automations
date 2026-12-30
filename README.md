@@ -1077,14 +1077,18 @@ activation does.
 one process however many run: a second or so after the activation, never at
 the schedule's next tick. What enters the state between the commit of the
 activation and that read is recorded with the rest, and does not fire; what
-enters after it, before the first tick, fires at the first tick. While a
+enters after it, before the first tick, fires at the first tick. Four are
+read at once at most, each on a connection of the pool, and a slow one
+delays the others only when all four are. While a
 rule waits (`Rule::awaits_baseline`), no sweep of it runs: a tick that comes
 due runs once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
-and one its process did not finish is taken by another once its lease runs
-out; neither ever fires. An edit, a deactivation or an archive meanwhile
+each time after twice the wait, up to `Builder::retries`' longest; one that
+is long to read keeps its lease, and one its process did not finish is taken
+by another once the lease runs out. None ever fires. An edit, a deactivation or an archive meanwhile
 discards what was read. `Engine::take_baseline(rule)` records it at once —
-what a test calls after it activates — and `Engine::take_baselines` every
+what a test calls after it activates, and an application before it sweeps a
+rule on request while `Owners` holds its owner back — and `Engine::take_baselines` every
 one that waits.
 
 Its run logs what asked for it (`Cause::Baseline`) and how many rows it

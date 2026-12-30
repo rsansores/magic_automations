@@ -6,15 +6,17 @@
 -- when it is not the current one's; 0 for none, a rule just activated.
 -- `baseline_at`: when the engine next records them, until which no sweep of
 -- the rule runs. `baseline_error`: why the last attempt failed, so that
--- one that fails the same again is not logged again.
+-- one that fails the same again is not logged again. `baseline_tries`: how
+-- many failed in a row, each waited longer after.
 --
--- A rule active before this version has none of the three: what `holding`
+-- A rule active before this version waits for none: what `holding`
 -- keeps of it stands, and it sweeps as it did.
 
 ALTER TABLE magic_automations.rules
     ADD COLUMN holding_of     int CHECK (holding_of >= 0),
     ADD COLUMN baseline_at    timestamptz,
     ADD COLUMN baseline_error text,
+    ADD COLUMN baseline_tries int NOT NULL DEFAULT 0,
     ADD CONSTRAINT rules_baseline
         CHECK (baseline_at IS NULL OR (active AND holding_of IS NOT NULL));
 CREATE INDEX rules_baseline_due ON magic_automations.rules (baseline_at)

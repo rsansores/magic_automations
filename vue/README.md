@@ -328,7 +328,7 @@ by its cause — `log.outcome.cancelled.new_version`, `.deactivated`,
 `.archived` — and its detail, when it has one, through
 `log.outcome.cancelled.detail` (`{cause} It had failed: {detail}`).
 The run that recorded a sweep's baseline, when its rule was activated or
-its condition edited, is said by `log.cause.baseline` — or
+edited, is said by `log.cause.baseline` — or
 `log.cause.baseline.since`, with the version (`{since}`) the edited
 condition was compared with — and ends with `log.finished.recorded`, a
 plural by how many rows it recorded (`{n}`).

@@ -998,9 +998,10 @@ request: string,
  */
 by?: string | null, } | { "trigger": "baseline", 
 /**
- * The version whose condition the edited one was compared with;
- * none for a rule activated, which records every row its condition
- * holds of.
+ * The version whose condition the edited one was compared with.
+ * None when there was none to compare it with, and every row the
+ * condition holds of is recorded: the rule was activated, or an
+ * edit gave it another subject or made a sweep of it.
  */
 since?: number | null, };
 
@@ -1090,9 +1091,8 @@ export type CancelCause = "new_version" | "deactivated" | "archived";
  */
 export type RunOutcome = { "outcome": "completed" } | { "outcome": "recorded", 
 /**
- * How many it recorded: every row the condition held of, for a
- * rule activated; for a condition edited, those the one before did
- * not hold of.
+ * How many it recorded: every row the condition held of or, when
+ * it was compared with the one before, those that one did not.
  */
 rows: number, } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
 /**

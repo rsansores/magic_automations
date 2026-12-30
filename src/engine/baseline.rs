@@ -17,7 +17,7 @@ use crate::Scope;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::PgConnection;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::SystemTime;
 use tokio::task::JoinSet;
 
@@ -55,6 +55,10 @@ pub enum Existing {
 /// subject.
 pub(crate) const NONE: i32 = 0;
 
+/// How many baselines are read at once, at most: each holds a connection of
+/// the application's pool while it reads.
+const AT_ONCE: usize = 4;
+
 /// The rows a baseline read: every one the condition holds of, and those of
 /// them to record.
 struct Found {
@@ -65,10 +69,12 @@ struct Found {
 impl Engine {
     /// Records the baseline of every rule that waits for it — activated, or
     /// its condition edited, since the last pass — each once in however many
-    /// processes, as [`Engine::take_baseline`] does: what [`Engine::start`]
-    /// does every poll. One that failed is tried again half a minute later
-    /// (the first wait of [`Builder::retries`](super::Builder::retries)). A
-    /// rule whose owner [`Owners`](super::Owners) holds back waits until its
+    /// processes, as [`Engine::take_baseline`] does, a few at a time: what
+    /// [`Engine::start`] does every poll. A rule activated while others are
+    /// read is recorded beside them. One that failed is tried again half a
+    /// minute later, and waits twice as long each time it fails, up to an
+    /// hour ([`Builder::retries`](super::Builder::retries)' waits). A rule
+    /// whose owner [`Owners`](super::Owners) holds back waits until its
     /// rules run; a kill switch keeps no baseline waiting, as it fires
     /// nothing.
     ///
@@ -82,29 +88,29 @@ impl Engine {
     /// The same, until `stop` is asked: those under way are recorded, the
     /// rest wait for the next pass.
     pub(crate) async fn take_baselines_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
-        let due: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, owner FROM magic_automations.rules \
-             WHERE baseline_at <= $1 ORDER BY baseline_at, id",
-        )
-        .bind(clamped(self.now()))
-        .fetch_all(self.pool())
-        .await?;
         let mut failed = None;
-        let owners = self.owners_running(&due, stop, &mut failed).await;
-        let mut rules = due
-            .iter()
-            .filter(|(_, owner)| owners.get(owner.as_str()) == Some(&true))
-            .map(|(id, _)| RuleId(*id));
-        let most = usize::try_from(self.0.settings.batch).unwrap_or(1).max(1);
         let mut runs = Vec::new();
         let mut recording = JoinSet::new();
+        let mut due = self.baselines_due(stop, &mut failed).await?;
         loop {
-            while recording.len() < most && !stop.requested() {
-                let Some(rule) = rules.next() else { break };
+            while recording.len() < AT_ONCE && !stop.requested() {
+                let Some(rule) = due.pop_front() else { break };
                 let engine = self.clone();
                 recording.spawn(async move { engine.record(rule).await });
             }
-            match recording.join_next().await {
+            // What became due while these are read is not left for a pass
+            // after the slowest of them.
+            let recorded = tokio::select! {
+                recorded = recording.join_next() => recorded,
+                () = tokio::time::sleep(self.0.settings.poll) => {
+                    match self.baselines_due(stop, &mut failed).await {
+                        Ok(now) => due = now,
+                        Err(e) => drop(failed.get_or_insert(e)),
+                    }
+                    continue;
+                }
+            };
+            match recorded {
                 None => break,
                 Some(Ok(Ok(run))) => runs.extend(run),
                 Some(Ok(Err(e))) => {
@@ -114,6 +120,29 @@ impl Engine {
             }
         }
         failed.map_or(Ok(runs), Err)
+    }
+
+    /// The rules whose baseline is due and no run records, of the owners
+    /// whose rules run now, the longest due first.
+    async fn baselines_due(
+        &self,
+        stop: &Stop,
+        failed: &mut Option<Error>,
+    ) -> Result<VecDeque<RuleId>, Error> {
+        let due: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, owner FROM magic_automations.rules \
+             WHERE baseline_at <= $1 \
+               AND (sweep_until IS NULL OR sweep_until < clock_timestamp()) \
+             ORDER BY baseline_at, id",
+        )
+        .bind(clamped(self.now()))
+        .fetch_all(self.pool())
+        .await?;
+        let owners = self.owners_running(&due, stop, failed).await;
+        let running = due
+            .iter()
+            .filter(|(_, owner)| owners.get(owner.as_str()) == Some(&true));
+        Ok(running.map(|(id, _)| RuleId(*id)).collect())
     }
 
     /// Records now, off the engine's passes, the rows `rule`'s condition
@@ -128,9 +157,9 @@ impl Engine {
     /// The run it answers is logged ([`Cause::Baseline`],
     /// [`RunOutcome::Recorded`]) and listed among the rule's
     /// ([`Engine::rule_runs`]). None when there was nothing to record, when
-    /// another process records it, when the rule was edited, deactivated or
-    /// archived meanwhile — nothing of what was read is kept then — or while
-    /// [`Owners`](super::Owners) holds its owner back.
+    /// another process records it, or when the rule was edited, deactivated
+    /// or archived meanwhile: nothing of what was read is kept then. As a
+    /// sweep asked for, it is not held back by [`Owners`](super::Owners).
     ///
     /// # Errors
     ///
@@ -138,11 +167,11 @@ impl Engine {
     /// recorded: the rule still waits, no sweep of it runs, and the engine
     /// tries again. Its log says why, once for the same reason.
     pub async fn take_baseline(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
-        let read = self.rule(rule).await?;
-        if !read.awaits_baseline() || !self.runs(&read.owner).await? {
-            return Ok(None);
+        if self.rule(rule).await?.awaits_baseline() {
+            self.record(rule).await
+        } else {
+            Ok(None)
         }
-        self.record(rule).await
     }
 
     /// How many rows `rule`'s condition holds of now, read as a sweep reads
@@ -162,8 +191,7 @@ impl Engine {
         Ok(count(&rows))
     }
 
-    /// Records the baseline of `rule`, whose owner's rules run: a task of
-    /// its own from the lease to its release, so that a caller that stops
+    /// Records the baseline of `rule`, if it waits for it: a task of its own from the lease to its release, so that a caller that stops
     /// waiting does not cut it short.
     async fn record(&self, rule: RuleId) -> Result<Option<RunId>, Error> {
         let engine = self.clone();
@@ -185,21 +213,41 @@ impl Engine {
         // Read apart, so that a read that panics still frees its rule and
         // says how it ended.
         let engine = self.clone();
-        let applied = tokio::spawn(async move { engine.baseline(rule, run, now).await })
-            .await
-            .unwrap_or_else(|e| Err(cut_short(&e)));
+        let mut reading = tokio::spawn(async move { engine.baseline(rule, run, now).await });
+        let applied = loop {
+            tokio::select! {
+                applied = &mut reading => break applied.unwrap_or_else(|e| Err(cut_short(&e))),
+                () = tokio::time::sleep(lease::LEASE / 4) => self.keep(rule, run).await,
+            }
+        };
         match applied {
             Ok(true) => Ok(Some(run)),
             Ok(false) => {
                 lease::release(&mut *self.pool().acquire().await?, rule, run).await?;
                 Ok(None)
             }
-            Err(e) => {
-                if let Err(unsaid) = self.not_recorded(rule, run, &e).await {
+            Err(e) => match self.not_recorded(rule, run, &e).await {
+                Ok(true) => Err(e),
+                // The rule is no longer this run's: it did not fail it.
+                Ok(false) => Ok(None),
+                Err(unsaid) => {
                     tracing::warn!(%rule, %run, "automations: a baseline's failure could not be recorded — its lease runs out by itself: {unsaid}");
+                    Err(e)
                 }
-                Err(e)
-            }
+            },
+        }
+    }
+
+    /// Renews `run`'s lease of `rule`, whose rows are still being read. One
+    /// that cannot be is tried again before the lease runs out; one lost is
+    /// found out when what was read is applied.
+    async fn keep(&self, rule: RuleId, run: RunId) {
+        let renewed = async {
+            let mut conn = self.pool().acquire().await?;
+            lease::extend(&mut conn, rule, run).await
+        };
+        if let Err(e) = renewed.await {
+            tracing::warn!(%rule, %run, "automations: the lease of a baseline could not be renewed: {e}");
         }
     }
 
@@ -213,11 +261,15 @@ impl Engine {
         let found = match self.found(&rule, from, now).await {
             Ok(found) => found,
             Err(e) => {
-                // What a rename or an edit changed under the read is no
-                // failure: the next pass reads the rule as it is.
-                let current = self.rule(rule.id).await?;
-                let same = (current.version, current.renames) == (rule.version, rule.renames);
-                return if same { Err(e) } else { Ok(false) };
+                // What a rename changed under the read is no failure: the
+                // next pass reads the rule as it is. A change of any other
+                // kind takes the lease.
+                let renames = self.rule(rule.id).await?.renames;
+                return if renames == rule.renames {
+                    Err(e)
+                } else {
+                    Ok(false)
+                };
             }
         };
         let mut tx = self.pool().begin().await?;
@@ -227,7 +279,7 @@ impl Engine {
         let still = sqlx::query(
             "UPDATE magic_automations.rules \
              SET holding_of = NULL, baseline_at = NULL, baseline_error = NULL, \
-                 sweep_run = NULL, sweep_until = NULL \
+                 baseline_tries = 0, sweep_run = NULL, sweep_until = NULL \
              WHERE id = $1 AND sweep_run = $2 AND version = $3 AND renames = $4 \
                AND active AND archived_at IS NULL AND baseline_at IS NOT NULL",
         )
@@ -307,33 +359,44 @@ impl Engine {
     }
 
     /// Frees `rule`, whose baseline `run` could not record for `error`, to
-    /// be tried again: it is not swept until it is recorded. Logged unless
-    /// the last attempt failed for the same reason.
-    async fn not_recorded(&self, rule: RuleId, run: RunId, error: &Error) -> Result<(), Error> {
+    /// be tried again: it is not swept until it is recorded. Whether the rule
+    /// was still `run`'s to fail. Logged unless the last attempt failed for
+    /// the same reason.
+    async fn not_recorded(&self, rule: RuleId, run: RunId, error: &Error) -> Result<bool, Error> {
         let reason = error.to_string();
         let now = self.now();
         let mut tx = self.pool().begin().await?;
-        let told: Option<bool> = sqlx::query_scalar(
-            "UPDATE magic_automations.rules r \
-             SET baseline_at = $3, baseline_error = $4, sweep_run = NULL, sweep_until = NULL \
-             FROM (SELECT id, baseline_error FROM magic_automations.rules \
-                    WHERE id = $1 FOR UPDATE) was \
-             WHERE r.id = was.id AND r.sweep_run = $2 AND r.baseline_at IS NOT NULL \
-             RETURNING was.baseline_error IS NOT DISTINCT FROM $4",
+        let last: Option<(i32, Option<String>)> = sqlx::query_as(
+            "SELECT baseline_tries, baseline_error FROM magic_automations.rules \
+             WHERE id = $1 AND sweep_run = $2 AND baseline_at IS NOT NULL FOR UPDATE",
         )
         .bind(rule.0)
         .bind(run.0)
-        .bind(clamped(now + self.0.settings.first_retry))
-        .bind(&reason)
         .fetch_optional(&mut *tx)
         .await?;
-        if told == Some(false) {
+        let Some((tries, said)) = last else {
+            return Ok(false);
+        };
+        let tries = tries.saturating_add(1);
+        sqlx::query(
+            "UPDATE magic_automations.rules \
+             SET baseline_at = $2, baseline_error = $3, baseline_tries = $4, \
+                 sweep_run = NULL, sweep_until = NULL \
+             WHERE id = $1",
+        )
+        .bind(rule.0)
+        .bind(clamped(now + self.backoff(tries)))
+        .bind(&reason)
+        .bind(tries)
+        .execute(&mut *tx)
+        .await?;
+        if said.as_ref() != Some(&reason) {
             let rule = self.rule_in(&mut tx, rule).await?;
             let how = (0, RunOutcome::Failed { reason });
             self.say(&mut tx, &rule, run, (now, now), how).await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Logs `run`, which recorded the baseline of `rule` as it read it, or

@@ -90,6 +90,25 @@ pub(crate) async fn take_baseline(
     Ok(taken > 0)
 }
 
+/// Renews `run`'s lease of `rule`, if it still holds it.
+pub(crate) async fn extend(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    run: RunId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE magic_automations.rules \
+         SET sweep_until = clock_timestamp() + make_interval(secs => $3) \
+         WHERE id = $1 AND sweep_run = $2",
+    )
+    .bind(rule.0)
+    .bind(run.0)
+    .bind(LEASE.as_secs_f64())
+    .execute(conn)
+    .await
+    .map(drop)
+}
+
 /// Renews `run`'s lease of `rule`, read at `version`: why the sweep ends, if
 /// it no longer holds it.
 pub(crate) async fn renew(
@@ -97,36 +116,24 @@ pub(crate) async fn renew(
     (rule, version): (RuleId, i32),
     run: RunId,
 ) -> Result<Option<RunOutcome>, sqlx::Error> {
-    let renewed = sqlx::query(
-        "UPDATE magic_automations.rules \
-         SET sweep_until = clock_timestamp() + make_interval(secs => $3) \
-         WHERE id = $1 AND sweep_run = $2 AND active AND archived_at IS NULL",
-    )
-    .bind(rule.0)
-    .bind(run.0)
-    .bind(LEASE.as_secs_f64())
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    if renewed > 0 {
-        return Ok(None);
-    }
+    extend(&mut *conn, rule, run).await?;
     fence(conn, (rule, version), run).await
 }
 
-/// Why the sweep `run` ends, if it no longer holds `rule`, read at
-/// `version` — the rule was archived, or its condition edited (which take
-/// its lease), or deactivated, or another run took it — locking the rule row
-/// against a takeover, an archive and a deactivation until the transaction
-/// `conn` is in ends.
+/// Why the sweep `run` ends, if it no longer holds `rule` as it read it, at
+/// `version` — the rule was archived, deactivated or edited, or another run
+/// took it — locking the rule row against a takeover, an archive, a
+/// deactivation and an edit until the transaction `conn` is in ends. A sweep
+/// that took the rule after an edit it did not read ends too: what it would
+/// record is of the condition before.
 pub(crate) async fn fence(
     conn: &mut PgConnection,
     (rule, version): (RuleId, i32),
     run: RunId,
 ) -> Result<Option<RunOutcome>, sqlx::Error> {
     let state: Option<(bool, bool, bool, bool)> = sqlx::query_as(
-        "SELECT archived_at IS NOT NULL, sweep_run IS NOT DISTINCT FROM $2, active, \
-                version = $3 \
+        "SELECT archived_at IS NOT NULL, active, version = $3, \
+                sweep_run IS NOT DISTINCT FROM $2 \
          FROM magic_automations.rules WHERE id = $1 FOR SHARE",
     )
     .bind(rule.0)
@@ -136,10 +143,10 @@ pub(crate) async fn fence(
     .await?;
     Ok(match state {
         Some((true, ..)) => Some(RunOutcome::Archived),
-        Some((false, false, _, false)) => Some(RunOutcome::Superseded),
-        Some((false, false, _, true)) => Some(RunOutcome::LeaseLost),
-        Some((false, true, false, _)) | None => Some(RunOutcome::Deactivated),
-        Some((false, true, true, _)) => None,
+        Some((_, false, ..)) | None => Some(RunOutcome::Deactivated),
+        Some((_, _, false, _)) => Some(RunOutcome::Superseded),
+        Some((.., false)) => Some(RunOutcome::LeaseLost),
+        Some(_) => None,
     })
 }
 

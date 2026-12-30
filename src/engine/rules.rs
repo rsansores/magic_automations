@@ -328,6 +328,7 @@ impl Engine {
             "UPDATE magic_automations.rules \
              SET version = $2, next_tick = CASE WHEN active THEN $3 END, \
                  holding_of = $4, baseline_at = $5, baseline_error = NULL, \
+                 baseline_tries = 0, \
                  sweep_run = CASE WHEN $5::timestamptz IS NULL THEN sweep_run END, \
                  sweep_until = CASE WHEN $5::timestamptz IS NULL THEN sweep_until END \
              WHERE id = $1",
@@ -691,7 +692,8 @@ impl Engine {
         sqlx::query(
             "UPDATE magic_automations.rules \
              SET active = true, activated_at = $2, next_tick = $3, holding_of = $4, \
-                 baseline_at = $5, baseline_error = NULL, sweep_run = NULL, sweep_until = NULL \
+                 baseline_at = $5, baseline_error = NULL, baseline_tries = 0, \
+                 sweep_run = NULL, sweep_until = NULL \
              WHERE id = $1",
         )
         .bind(rule.0)
@@ -732,7 +734,7 @@ impl Engine {
         let found = sqlx::query(
             "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
                  next_tick = NULL, holding_of = NULL, baseline_at = NULL, \
-                 baseline_error = NULL \
+                 baseline_error = NULL, baseline_tries = 0 \
              WHERE id = $1",
         )
         .bind(rule.0)
@@ -786,6 +788,7 @@ impl Engine {
             "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
                  next_tick = NULL, sweep_run = NULL, sweep_until = NULL, \
                  holding_of = NULL, baseline_at = NULL, baseline_error = NULL, \
+                 baseline_tries = 0, \
                  archived_at = $2, archived_by = $3 \
              WHERE id = $1",
         )

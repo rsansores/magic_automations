@@ -200,8 +200,8 @@ fn run_cause() -> RefOr<Schema> {
             ("baseline", CAUSE_BASELINE),
         ],
         "What set a run off, as `trigger` says: an event, a scheduled sweep, a request, or the \
-         rule activated or its condition edited, whose run records the rows it held of already \
-         and fires nothing.",
+         rule activated or edited, whose run records the rows its condition held of already and \
+         fires nothing.",
     )
 }
 
@@ -236,14 +236,15 @@ fn cause_baseline() -> RefOr<Schema> {
     variant(
         "trigger",
         "baseline",
-        "The rule activated, or its condition edited: the rows it held of already are recorded, \
-         and nothing fires.",
+        "The rule activated, or edited: the rows its condition held of already are recorded, and \
+         nothing fires.",
     )
     .property(
         "since",
         version_number(
-            "The version whose condition the edited one was compared with. Absent for a rule \
-             activated.",
+            "The version whose condition the edited one was compared with. Absent when there was \
+             none: the rule was activated, or an edit gave it another subject or made a sweep of \
+             it.",
         ),
     )
     .into()
@@ -553,7 +554,14 @@ fn run_outcome_of(i: usize) -> RefOr<Schema> {
     let alternative = variant("outcome", value, description);
     match value {
         "recorded" => alternative
-            .property("rows", whole(0, "How many rows it recorded."))
+            .property(
+                "rows",
+                whole(
+                    0,
+                    "How many rows it recorded: every one the condition held of or, when it was \
+                     compared with the one before, those that one did not.",
+                ),
+            )
             .required("rows")
             .into(),
         "failed" => alternative
