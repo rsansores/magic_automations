@@ -19,24 +19,14 @@ use sqlx::types::Json;
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
+use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
 /// What activating a sweep that fires on entering does with the rows its
 /// condition holds of already ([`Engine::activate`]). It says nothing to a
 /// rule of another trigger, nor to a sweep that fires at every run.
-///
-/// ```no_run
-/// # use magic_automations::engine::{Engine, Error, Existing, RuleId};
-/// # async fn activate(engine: &Engine, rule: RuleId, tell_of_them: bool) -> Result<(), Error> {
-/// // "12 customers owe already. Tell me of them too?"
-/// let already = engine.count_holding(rule).await?;
-/// # let _ = already;
-/// let existing = if tell_of_them { Existing::Include } else { Existing::Skip };
-/// engine.activate(rule, existing).await?;
-/// # Ok(())
-/// # }
-/// ```
+/// [`Engine::count_holding`] says how many they are.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -58,8 +48,9 @@ pub enum Existing {
 pub(crate) const NONE: i32 = 0;
 
 /// How many baselines are read at once, at most: each holds a connection of
-/// the application's pool while it reads.
-const AT_ONCE: usize = 4;
+/// the application's pool while it reads, and they leave it half of a
+/// smaller one.
+const AT_ONCE: u32 = 4;
 
 /// How often the condition before an edit fails to be read before it is
 /// given up on.
@@ -84,6 +75,32 @@ struct Found {
     holds: BTreeSet<String>,
     entered: BTreeSet<String>,
     unread: Option<String>,
+}
+
+/// A read of a run, until it ends: dropped before, nobody waits for it any
+/// more, and the statement it runs is cancelled. The database would go on
+/// with it, and hold the pool's connection for as long.
+struct Reading<'a>(&'a Engine, Option<RunId>);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let (Some(run), Ok(runtime)) = (self.1, Handle::try_current()) else {
+            return;
+        };
+        let pool = self.0.pool().clone();
+        runtime.spawn(async move {
+            let cancelled = sqlx::query(
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND application_name = $1",
+            )
+            .bind(read_name(run))
+            .execute(&pool)
+            .await;
+            if let Err(e) = cancelled {
+                tracing::warn!(%run, "automations: a read was cut short, and the database may still go on with it: {e}");
+            }
+        });
+    }
 }
 
 impl Engine {
@@ -111,9 +128,11 @@ impl Engine {
         let mut failed = None;
         let mut runs = Vec::new();
         let mut recording = JoinSet::new();
+        let half = self.pool().options().get_max_connections() / 2;
+        let at_once = half.clamp(1, AT_ONCE) as usize;
         let mut due = self.baselines_due(stop, &mut failed).await?;
         loop {
-            while recording.len() < AT_ONCE && !stop.requested() {
+            while recording.len() < at_once && !stop.requested() {
                 let Some(rule) = due.pop_front() else { break };
                 let (engine, stop, now) = (self.clone(), stop.clone(), self.now());
                 recording.spawn(async move {
@@ -202,16 +221,30 @@ impl Engine {
     /// them — in the rule's session, with what it sees — whatever its
     /// trigger, active or not: what an application says before the rule is
     /// activated, of the rows [`Existing`] is about. It reads them all, as a
-    /// sweep does, and writes nothing.
+    /// sweep does, and writes nothing. A caller that no longer waits drops
+    /// it, and the database stops reading.
+    ///
+    /// ```no_run
+    /// # use magic_automations::engine::{Engine, Error, Existing, RuleId};
+    /// # async fn activate(engine: &Engine, rule: RuleId, tell_of_them: bool) -> Result<(), Error> {
+    /// // "12 customers owe already. Tell me of them too?"
+    /// let already = engine.count_holding(rule).await?;
+    /// # let _ = already;
+    /// let existing = if tell_of_them { Existing::Include } else { Existing::Skip };
+    /// engine.activate(rule, existing).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
     /// [`Error::UnknownRule`]; [`Error::Invalid`] when the condition no
     /// longer checks; [`Error::Facts`] and [`Error::Failure`] when the rows,
-    /// or the facts of the owner's, cannot be read.
+    /// or the facts of the owner's, cannot be read, or not in 30 minutes.
     pub async fn count_holding(&self, rule: RuleId) -> Result<u64, Error> {
         let rule = self.rule(rule).await?;
-        let rows = self.rows_held(&rule, &rule.definition, self.now(), None);
+        let run = next_run(&mut *self.pool().acquire().await?).await?;
+        let rows = self.rows_held(&rule, &rule.definition, run, self.now());
         Ok(count(&rows.await?))
     }
 
@@ -258,9 +291,7 @@ impl Engine {
             };
             if useless {
                 reading.abort();
-                let read = ended((&mut reading).await);
-                self.cancel_read(run).await;
-                break read;
+                break ended((&mut reading).await);
             }
         };
         let applied = match read {
@@ -375,8 +406,7 @@ impl Engine {
     async fn found(&self, rule: &Rule, run: RunId, now: SystemTime) -> Result<Found, Error> {
         // The condition as it is now first: a row that enters both between
         // the two reads is read by the second alone, and fires.
-        let holds = self.held_in_time(rule, &rule.definition, run, now);
-        let holds = holds.await?;
+        let holds = self.rows_held(rule, &rule.definition, run, now).await?;
         let Some(from) = compared_with(rule) else {
             return Ok(Found {
                 entered: holds.clone(),
@@ -385,8 +415,7 @@ impl Engine {
             });
         };
         let previous = version(&mut *self.pool().acquire().await?, rule.id, from).await?;
-        let before = self.held_in_time(rule, &previous, run, now).await;
-        let unread = match before {
+        let unread = match self.rows_held(rule, &previous, run, now).await {
             Ok(before) => {
                 return Ok(Found {
                     entered: holds.difference(&before).cloned().collect(),
@@ -423,47 +452,15 @@ impl Engine {
         Ok(failures.unwrap_or(0))
     }
 
-    /// [`Engine::rows_held`], for a baseline: cut short once it took
-    /// [`LONGEST`].
-    async fn held_in_time(
+    /// The rows the condition of `definition` holds of at `now`, as a sweep
+    /// of `rule` reads them, by `run`: a failure once it took [`LONGEST`].
+    /// One dropped before its end is cancelled in the database too.
+    async fn rows_held(
         &self,
         rule: &Rule,
         definition: &Definition,
         run: RunId,
         now: SystemTime,
-    ) -> Result<BTreeSet<String>, Error> {
-        let holds = self.rows_held(rule, definition, now, Some(run));
-        if let Ok(holds) = timeout(Duration::from_secs(LONGEST * 60), holds).await {
-            return holds;
-        }
-        self.cancel_read(run).await;
-        let reason = format!("reading the rows the condition holds of took over {LONGEST} minutes");
-        Err(Error::Failure(Failure::transient(reason)))
-    }
-
-    /// Cancels the statement `run` still reads by, once nobody waits for it:
-    /// the database would go on with it, and the pool's connection with it.
-    async fn cancel_read(&self, run: RunId) {
-        let cancelled = sqlx::query(
-            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
-             WHERE datname = current_database() AND application_name = $1",
-        )
-        .bind(read_name(run))
-        .execute(self.pool())
-        .await;
-        if let Err(e) = cancelled {
-            tracing::warn!(%run, "automations: a baseline was cut short, and the database may still read it: {e}");
-        }
-    }
-
-    /// The rows the condition of `definition` holds of at `now`, as a sweep
-    /// of `rule` reads them: for `run`, when it may cut the read short.
-    async fn rows_held(
-        &self,
-        rule: &Rule,
-        definition: &Definition,
-        now: SystemTime,
-        run: Option<RunId>,
     ) -> Result<BTreeSet<String>, Error> {
         let only = condition_of(definition);
         let condition = only.condition.as_deref();
@@ -471,11 +468,16 @@ impl Engine {
             shared: &self.shared_now(&rule.owner).await?,
             owned: &self.owned_now(&rule.owner).await?,
             past: None,
-            run,
+            run: Some(run),
         };
-        let (rows, _) = self
-            .read_as_of(rule, &only, condition, &Scope::All, now, &around)
-            .await?;
+        let mut reading = Reading(self, Some(run));
+        let read = self.read_as_of(rule, &only, condition, &Scope::All, now, &around);
+        let Ok(read) = timeout(Duration::from_secs(LONGEST * 60), read).await else {
+            let reason = format!("its condition's rows took over {LONGEST} minutes to read");
+            return Err(Error::Failure(Failure::transient(reason)));
+        };
+        reading.1 = None;
+        let (rows, _) = read?;
         let holds = rows.iter().filter(|r| r.holds());
         Ok(holds.map(|r| key_text(r.key())).collect())
     }
@@ -483,13 +485,17 @@ impl Engine {
     /// Frees `rule`, whose baseline `run` could not record for `error`, to
     /// be tried again: it is not swept until it is recorded. Whether the rule
     /// was still `run`'s to fail. Logged unless the last attempt failed for
-    /// the same reason.
+    /// the same reason, and is still listed.
     async fn not_recorded(&self, rule: RuleId, run: RunId, error: &Error) -> Result<bool, Error> {
         let reason = error.to_string();
         let now = self.now();
         let mut tx = self.pool().begin().await?;
         let last: Option<(i32, Option<String>)> = sqlx::query_as(
-            "SELECT baseline_tries, baseline_error FROM magic_automations.rules \
+            "SELECT baseline_tries, \
+                    CASE WHEN EXISTS (SELECT 1 FROM magic_automations.listed l \
+                                      WHERE l.rule_id = r.id AND l.version = r.version) \
+                         THEN baseline_error END \
+             FROM magic_automations.rules r \
              WHERE id = $1 AND sweep_run = $2 AND baseline_at IS NOT NULL FOR UPDATE",
         )
         .bind(rule.0)

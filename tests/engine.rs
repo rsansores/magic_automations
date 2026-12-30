@@ -8403,10 +8403,10 @@ async fn a_held_owners_baseline_waits_and_a_halted_rules_does_not(pool: PgPool) 
     assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
 }
 
-/// Baselines are read a few at a time, however many are due; and one that
-/// takes its time does not delay that of a rule activated after it.
+/// A baseline that takes its time does not delay that of a rule activated
+/// after it.
 #[sqlx::test]
-async fn a_slow_baseline_delays_no_other_and_few_run_at_once(pool: PgPool) {
+async fn a_slow_baseline_delays_no_other(pool: PgPool) {
     let shop = shop(pool).await;
     shop.owes("Ann", 5).await;
     let gate = Gate::of("Slow");
@@ -8421,19 +8421,31 @@ async fn a_slow_baseline_delays_no_other_and_few_run_at_once(pool: PgPool) {
     gate.open();
     settled(&shop, slow.id).await;
     running.stop().await;
+}
 
-    let gate = Gate::of("");
-    let engine = gated(&shop, &gate, 20).await;
-    let mut many = Vec::new();
-    for i in 0..9 {
-        many.push(activated(&shop, &format!("Rule {i}"), overdue()).await.id);
+/// Four baselines are read at once at most, and they leave the application
+/// half its pool, however small it is.
+#[sqlx::test]
+async fn few_baselines_are_read_at_once(pool: PgPool) {
+    let mut shop = shop(pool).await;
+    let of = shop.pool.connect_options().as_ref().clone();
+    for (connections, at_once) in [(20, 4), (4, 2)] {
+        for i in 0..5 {
+            let name = format!("Rule {i} of {connections}");
+            activated(&shop, &name, overdue()).await;
+        }
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(connections);
+        shop.pool = pool.connect_with(of.clone()).await.unwrap();
+        let gate = Gate::of("");
+        let engine = gated(&shop, &gate, 20).await;
+        let recording = tokio::spawn(async move { engine.take_baselines().await });
+        gate.began(at_once).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(gate.count(), at_once, "of {connections} connections");
+        gate.open();
+        assert_eq!(recording.await.unwrap().unwrap().len(), 5);
+        shop.pool.close().await;
     }
-    let recording = tokio::spawn(async move { engine.take_baselines().await });
-    gate.began(4).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(gate.count(), 4, "four at once");
-    gate.open();
-    assert_eq!(recording.await.unwrap().unwrap().len(), 9);
 }
 
 /// A baseline that takes longer to read than its lease keeps it: no other
@@ -8658,6 +8670,16 @@ async fn a_baseline_cut_short_leaves_no_statement_running(pool: PgPool) {
     .session(Endless)
     .clock(move || clock.now())
     .build();
+    let drafted = shop.engine.create("acme", "Draft", overdue(), None).await;
+    let drafted = drafted.unwrap().id;
+    let counting = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.count_holding(drafted).await }
+    });
+    endless(&shop.pool, 1).await;
+    counting.abort();
+    endless(&shop.pool, 0).await;
+
     let pass = |seconds| async move {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(seconds)).await;
@@ -8685,7 +8707,7 @@ async fn a_baseline_cut_short_leaves_no_statement_running(pool: PgPool) {
     endless(&shop.pool, 1).await;
     pass(31 * 60).await;
     let why = ended(reading).await.unwrap_err().to_string();
-    assert!(why.contains("30 minutes"), "{why}");
+    assert!(why.contains("over 30 minutes"), "{why}");
     endless(&shop.pool, 0).await;
     assert!(shop.engine.take_baselines().await.unwrap().is_empty());
     shop.clock.advance(Duration::from_secs(30));
@@ -8716,14 +8738,14 @@ async fn an_edit_undone_as_its_baseline_is_read_is_swept_at_once(pool: PgPool) {
 #[sqlx::test]
 async fn a_baseline_failed_elsewhere_waits_its_turn(pool: PgPool) {
     let shop = shop(pool).await;
-    for i in 0..4 {
+    for i in 0..2 {
         activated(&shop, &format!("Rule {i}"), overdue()).await;
     }
     let last = activated(&shop, "Last", overdue()).await;
     let gate = Gate::of("");
     let engine = gated(&shop, &gate, 60_000).await;
     let recording = tokio::spawn(async move { engine.take_baselines().await });
-    gate.began(4).await;
+    gate.began(2).await;
     let sql = |statement: &'static str| sqlx::raw_sql(statement).execute(&shop.pool);
     sql("REVOKE SELECT ON customers FROM automations_reader")
         .await
@@ -8733,7 +8755,7 @@ async fn a_baseline_failed_elsewhere_waits_its_turn(pool: PgPool) {
         .await
         .unwrap();
     gate.open();
-    assert_eq!(recording.await.unwrap().unwrap().len(), 4);
+    assert_eq!(recording.await.unwrap().unwrap().len(), 2);
     assert!(shop.engine.rule(last.id).await.unwrap().awaits_baseline());
     shop.clock.advance(Duration::from_secs(30));
     assert_eq!(baseline(&shop).await, (None, 0, rows(0)));
@@ -8858,6 +8880,27 @@ async fn a_baseline_is_listed_among_its_rules_runs(pool: PgPool) {
         .await
         .unwrap()
         .is_empty());
+}
+
+/// Why a rule waits for its baseline stays listed for as long as it does,
+/// whatever is pruned.
+#[sqlx::test]
+async fn why_a_baseline_waits_is_listed_again_once_pruned(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    sqlx::query("REVOKE SELECT ON customers FROM automations_reader")
+        .execute(&shop.pool)
+        .await
+        .unwrap();
+    let listed = || async {
+        assert!(shop.engine.take_baseline(rule.id).await.is_err());
+        let runs = shop.engine.rule_runs(rule.id, None, 10).await;
+        runs.unwrap().len()
+    };
+    assert_eq!((listed().await, listed().await), (1, 1), "once");
+    let later = shop.clock.now() + Duration::from_secs(1);
+    shop.engine.prune(later).await.unwrap();
+    assert_eq!((listed().await, listed().await), (1, 1), "said again");
 }
 
 /// How many rows a condition holds of now, before its rule is activated: as

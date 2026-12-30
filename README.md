@@ -1080,8 +1080,8 @@ one process however many run: a second or so after the activation, never at
 the schedule's next tick. What enters the state between the commit of the
 activation and that read is recorded with the rest, and does not fire; what
 enters after it, before the first tick, fires at the first tick. Four are
-read at once at most, each on a connection of the pool, and a slow one
-delays the others only when all four are. While a rule waits
+read at once at most, on half the pool's connections at most, and a slow one
+delays the others only when all of them are. While a rule waits
 (`Rule::awaits_baseline`), no sweep of it runs: a tick that comes due runs
 once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
@@ -1105,12 +1105,12 @@ and asks the AI nothing.
 A rule active before the schema's version 8 keeps what it held: the upgrade
 records nothing of it. An event rule, a rule run only when asked and a sweep
 with `fires: EveryRun` have no baseline; each sweep of the last settles which
-rows are in the state, those a limit kept it from firing for among them, so
-that an edit to firing on entering fires for none of them. And only the
-rule's own edits are compared: when a shared fact its condition names
-changes, in the save that edits the rule or in another, or an owner's fact,
-the rows the condition holds of from then on enter the state, and fire at
-the next sweep.
+rows are in the state, those it did not fire for among them — a limit
+reached, an engine stopped —, so that an edit to firing on entering fires
+for none of them. And only the rule's own edits are compared: when a shared
+fact its condition names changes, in the save that edits the rule or in
+another, or an owner's fact, the rows the condition holds of from then on
+enter the state, and fire at the next sweep.
 
 ### Evaluation
 

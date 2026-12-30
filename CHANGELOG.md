@@ -31,8 +31,8 @@ the condition did the same.
   up to the longest, one that takes over 30 minutes to read included; one
   its process did not finish is taken by another when its lease runs out,
   and an edit, a deactivation or an archive meanwhile cuts it short; none of
-  them fires. The engine reads
-  four at once at most, and only of owners `Owners` does not hold back;
+  them fires. The engine reads four at once at most, on half the pool's
+  connections at most, and only of owners `Owners` does not hold back;
   `take_baseline`, as a sweep asked for, does not ask it.
 - **A sweep that read its rule before an edit** ends as
   `RunOutcome::Superseded` before it records what it read, where it did
@@ -48,8 +48,9 @@ the condition did the same.
   edit of the subject, or one that makes a sweep of a rule that was none,
   records every row.
 - **A sweep that fires at every run** holds every row its condition holds of,
-  where it held only those it fired for: edited to fire on entering, it no
-  longer fires for those a limit had kept it from.
+  where it held only those it had decided: edited to fire on entering, it no
+  longer fires for those a limit, a question that failed or a stop had kept
+  it from.
 - **`Engine::count_holding(rule)`**: how many rows a rule's condition holds
   of now, read as a sweep reads them, whatever its trigger, active or not —
   what an application says beside the choice of `Existing`.

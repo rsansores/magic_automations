@@ -661,18 +661,7 @@ export type RuleStatus = "live" | "archived";
  * What activating a sweep that fires on entering does with the rows its
  * condition holds of already (`Engine::activate`). It says nothing to a
  * rule of another trigger, nor to a sweep that fires at every run.
- *
- * ```no_run
- * # use magic_automations::engine::{Engine, Error, Existing, RuleId};
- * # async fn activate(engine: &Engine, rule: RuleId, tell_of_them: bool) -> Result<(), Error> {
- * // "12 customers owe already. Tell me of them too?"
- * let already = engine.count_holding(rule).await?;
- * # let _ = already;
- * let existing = if tell_of_them { Existing::Include } else { Existing::Skip };
- * engine.activate(rule, existing).await?;
- * # Ok(())
- * # }
- * ```
+ * `Engine::count_holding` says how many they are.
  */
 export type Existing = "skip" | "include";
 
