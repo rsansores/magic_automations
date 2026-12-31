@@ -8094,6 +8094,12 @@ async fn a_sweep_edited_to_fire_on_entering_knows_what_is_in_the_state(pool: PgP
         )
     };
     shop.owes("Ann", 5).await;
+    let included = active(&shop, "Included", every()).await;
+    shop.engine
+        .edit(included.id, overdue(), None)
+        .await
+        .unwrap();
+    assert_eq!(baseline(&shop).await, (None, 1, rows(1)), "never swept");
     let rule = activated(&shop, "Overdue", every()).await;
     shop.engine.edit(rule.id, overdue(), None).await.unwrap();
     assert_eq!(baseline(&shop).await, (None, 1, rows(1)), "never swept");

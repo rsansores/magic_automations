@@ -692,17 +692,18 @@ impl Engine {
             return Ok(());
         }
         let trigger = &current.definition.trigger;
+        let entering = trigger.fires_on_entering();
         let (holding_of, baseline) = match existing {
-            Existing::Skip if trigger.sweeps() => (
-                Some(baseline::NONE),
-                trigger.fires_on_entering().then(|| clamped(now)),
-            ),
-            Existing::Include if trigger.sweeps() => {
+            Existing::Include if entering => {
                 sqlx::query("DELETE FROM magic_automations.holding WHERE rule_id = $1")
                     .bind(rule.0)
                     .execute(&mut *conn)
                     .await?;
                 (None, None)
+            }
+            _ if trigger.sweeps() => {
+                let due = entering.then(|| clamped(now));
+                (Some(baseline::NONE), due)
             }
             _ => (None, None),
         };

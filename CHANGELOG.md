@@ -95,10 +95,10 @@ Upgrading:
 - **The schema.** A build of 0.27 refuses a database at version 7, and a
   build of 0.26 one at version 8. `engine::install` runs the step by
   itself; an application that runs the engine's steps in migrations of its
-  own adds one running `engine::migration(8)`. It reads no table but the
-  rules and builds nothing over the log, but it locks `rules` and the table
-  it renames: stop the processes of the earlier build first, as one that
-  still ran would write to `unread` and sweep without waiting for a
+  own adds one running `engine::migration(8)`. It reads the rules and their
+  versions alone and builds nothing over the log, but it locks `rules` and
+  the table it renames: stop the processes of the earlier build first, as
+  one that still ran would write to `unread` and sweep without waiting for a
   baseline. The rules active as it runs do not change: nothing is recorded
   of them, and what they had not fired for yet fires at their next sweep.
 - **Rust.** Every call of `Engine::activate` and `Engine::activate_in` says
