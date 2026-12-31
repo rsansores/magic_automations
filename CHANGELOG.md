@@ -40,8 +40,8 @@ the condition did the same.
 - **An edit of an active sweep's condition** records, the same way, the rows
   the new condition holds of and the one before did not. Those the one
   before held of, waiting for the next sweep, still fire, unless the one
-  before can no longer be read (a field it names dropped, a read that failed
-  three times over): every row is recorded then, and the log says why
+  before can no longer be read (a field it names dropped, a read too slow or
+  refused three times over): every row is recorded then, and the log says why
   (`RunOutcome::Recorded`'s `unread`). What a condition
   reads is its text, the time zone and the rule's own facts it names: an
   edit of a text, a recipient, the schedule or a limit records nothing. An
@@ -106,8 +106,9 @@ Upgrading:
   a rule on expects. A `match` over `Cause`, `RunOutcome` or `Error` (all
   `#[non_exhaustive]`) already has a wildcard.
 - **An application that calls `Engine::sweep_due` itself**, without
-  `Engine::start`, calls `Engine::take_baselines` before it: a rule
-  activated or edited is not swept until one of them does.
+  `Engine::start`, calls `Engine::take_baselines` too, in a task of its own,
+  as one may take long: a rule activated or edited is not swept until its
+  baseline is recorded.
 - **Tests.** A sweep asked for right after an activation is refused with
   `Error::BaselinePending`: call `Engine::take_baseline(rule)` in between,
   and `testkit::hold` or `testkit::release` after it.

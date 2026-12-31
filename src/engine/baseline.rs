@@ -16,7 +16,7 @@ use crate::value::clamped;
 use crate::Scope;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
 use tokio::runtime::Handle;
@@ -60,10 +60,13 @@ const MOST_UNREAD: i32 = 3;
 /// rule is still its own.
 const LOOK: Duration = Duration::from_secs(10);
 
-/// How many minutes a baseline's read may take before it is cut short, as
-/// one that failed: longer, its connection is taken for lost, or its
-/// condition for one no sweep could read either.
-const LONGEST: u64 = 30;
+/// How long the rows of a condition may take to read before the read is cut
+/// short, as one that failed: longer, its connection is taken for lost, or
+/// its condition for one no sweep could read either.
+const LONGEST: Duration = Duration::from_secs(30 * 60);
+
+/// Why a read that took [`LONGEST`] failed.
+const TOO_LONG: &str = "the rows its condition holds of took over 30 minutes to read";
 
 /// What sets a rule's baseline as one that never failed.
 pub(crate) const UNTRIED: &str = "baseline_error = NULL, baseline_tries = 0, baseline_unread = 0";
@@ -87,16 +90,21 @@ impl Drop for Reading<'_> {
         let (Some(run), Ok(runtime)) = (self.1, Handle::try_current()) else {
             return;
         };
-        let pool = self.0.pool().clone();
+        let database = self.0.pool().connect_options();
         runtime.spawn(async move {
-            let cancelled = sqlx::query(
-                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND application_name = $1",
-            )
-            .bind(read_name(run))
-            .execute(&pool)
-            .await;
-            if let Err(e) = cancelled {
+            let cancelled = async {
+                // Not one of the pool's, which such reads may hold them all.
+                let mut conn = PgConnection::connect_with(&database).await?;
+                sqlx::query(
+                    "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND application_name = $1",
+                )
+                .bind(read_name(run))
+                .execute(&mut conn)
+                .await?;
+                conn.close().await
+            };
+            if let Err(e) = cancelled.await {
                 tracing::warn!(%run, "automations: a read was cut short, and the database may still go on with it: {e}");
             }
         });
@@ -107,9 +115,10 @@ impl Engine {
     /// Records the baseline of every rule that waits for it — activated, or
     /// its condition edited, since the last pass — each once in however many
     /// processes, as [`Engine::take_baseline`] does, a few at a time: what
-    /// [`Engine::start`] does every poll. A rule activated while others are
-    /// read is recorded beside them. One that failed is tried again half a
-    /// minute later, and waits twice as long each time it fails, up to an
+    /// [`Engine::start`] does every poll, beside its sweeps. An application
+    /// that calls it itself does so in a task of its own too: it ends once
+    /// every rule that waited as it began was tried, however long one takes
+    /// to read. One that failed is tried again half a minute later, and waits twice as long each time it fails, up to an
     /// hour ([`Builder::retries`](super::Builder::retries)' waits). A rule
     /// whose owner [`Owners`](super::Owners) holds back waits until its
     /// rules run; a kill switch keeps no baseline waiting, as it fires
@@ -117,14 +126,22 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// The first error of a baseline, once every one due was tried.
+    /// The first error of a baseline, once every one due was tried: those
+    /// that did not fail are recorded.
     pub async fn take_baselines(&self) -> Result<Vec<RunId>, Error> {
-        self.take_baselines_until(&Stop::default()).await
+        self.baselines(&Stop::default(), false).await
     }
 
     /// The same, until `stop` is asked: those not recorded by then, those
-    /// being read among them, wait for the next pass.
+    /// being read among them, wait for the next pass. A rule activated while
+    /// others are read is recorded beside them.
     pub(crate) async fn take_baselines_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
+        self.baselines(stop, true).await
+    }
+
+    /// Records the baselines due, those that come due meanwhile too when
+    /// `looks` says so.
+    async fn baselines(&self, stop: &Stop, looks: bool) -> Result<Vec<RunId>, Error> {
         let mut failed = None;
         let mut runs = Vec::new();
         let mut recording = JoinSet::new();
@@ -144,7 +161,7 @@ impl Engine {
             // after the slowest of them.
             let recorded = tokio::select! {
                 recorded = recording.join_next() => recorded,
-                () = tokio::time::sleep(self.0.settings.poll) => {
+                () = tokio::time::sleep(self.0.settings.poll), if looks => {
                     match self.baselines_due(stop, &mut failed).await {
                         Ok(now) => due = now,
                         Err(e) => drop(failed.get_or_insert(e)),
@@ -201,8 +218,9 @@ impl Engine {
     /// [`RunOutcome::Recorded`]) and listed among the rule's
     /// ([`Engine::rule_runs`]). None when there was nothing to record, when
     /// another process records it, or when the rule was edited, deactivated
-    /// or archived meanwhile: nothing of what was read is kept then. As a
-    /// sweep asked for, it is not held back by [`Owners`](super::Owners).
+    /// or archived meanwhile, or a shared fact it names renamed: nothing of
+    /// what was read is kept then, and [`Rule::awaits_baseline`] says
+    /// whether it still waits. As a sweep asked for, it is not held back by [`Owners`](super::Owners).
     ///
     /// # Errors
     ///
@@ -302,7 +320,7 @@ impl Engine {
         match applied {
             Ok(true) => return Ok(Some(run)),
             Ok(false) => {}
-            Err(e) => match self.not_recorded(rule, run, &e).await {
+            Err(e) => match self.not_recorded(rule, run, now, &e).await {
                 Ok(true) => return Err(e),
                 // The rule is no longer this run's to fail.
                 Ok(false) => {}
@@ -425,7 +443,10 @@ impl Engine {
             }
             Err(e) => e,
         };
-        if worth_retrying(&unread) && self.unread_before(rule.id, run).await? < MOST_UNREAD {
+        let again = worth_retrying(&unread)
+            && (!of_its_condition(&unread)
+                || self.unread_before(rule.id, run).await? < MOST_UNREAD);
+        if again {
             return Err(unread);
         }
         // What it read is gone, or it is too slow to be read: which rows it
@@ -472,9 +493,8 @@ impl Engine {
         };
         let mut reading = Reading(self, Some(run));
         let read = self.read_as_of(rule, &only, condition, &Scope::All, now, &around);
-        let Ok(read) = timeout(Duration::from_secs(LONGEST * 60), read).await else {
-            let reason = format!("its condition's rows took over {LONGEST} minutes to read");
-            return Err(Error::Failure(Failure::transient(reason)));
+        let Ok(read) = timeout(LONGEST, read).await else {
+            return Err(Error::Failure(Failure::transient(TOO_LONG)));
         };
         reading.1 = None;
         let (rows, _) = read?;
@@ -486,7 +506,13 @@ impl Engine {
     /// be tried again: it is not swept until it is recorded. Whether the rule
     /// was still `run`'s to fail. Logged unless the last attempt failed for
     /// the same reason, and is still listed.
-    async fn not_recorded(&self, rule: RuleId, run: RunId, error: &Error) -> Result<bool, Error> {
+    async fn not_recorded(
+        &self,
+        rule: RuleId,
+        run: RunId,
+        began: SystemTime,
+        error: &Error,
+    ) -> Result<bool, Error> {
         let reason = error.to_string();
         let now = self.now();
         let mut tx = self.pool().begin().await?;
@@ -521,7 +547,7 @@ impl Engine {
         if said.as_ref() != Some(&reason) {
             let rule = self.rule_in(&mut tx, rule).await?;
             let how = (0, RunOutcome::Failed { reason });
-            self.say(&mut tx, &rule, run, (now, now), how).await?;
+            self.say(&mut tx, &rule, run, (began, now), how).await?;
         }
         tx.commit().await?;
         Ok(true)
@@ -550,6 +576,32 @@ impl Engine {
         };
         log::write(&mut *conn, ended, place, &finished).await?;
         list(conn, rule, run, began).await
+    }
+}
+
+/// Whether a read that failed so may fail for the condition it read — too
+/// slow, or refused by the database — rather than for the database being
+/// lost, busy or out of connections, which says nothing of it.
+fn of_its_condition(error: &Error) -> bool {
+    let error = match error {
+        Error::Failure(failure) => return failure.reason() == TOO_LONG,
+        Error::Database(error) | Error::Facts(crate::Error::Database(error)) => error,
+        _ => return true,
+    };
+    match error {
+        sqlx::Error::Database(said) => said.code().is_none_or(|code| {
+            // A connection, a rollback, a shutdown, one connection too many
+            // and a lock.
+            let lost = ["08", "40", "57P", "53300", "55P03"];
+            !lost.iter().any(|class| code.starts_with(class))
+        }),
+        sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::Protocol(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::WorkerCrashed => false,
+        _ => true,
     }
 }
 

@@ -8531,6 +8531,27 @@ impl engine::Session for Failing {
     }
 }
 
+/// A session whose every second read, of ten, loses the database.
+struct Lost(AtomicUsize);
+
+#[async_trait]
+impl engine::Session for Lost {
+    async fn begin(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        _: &engine::Rule,
+    ) -> Result<(), sqlx::Error> {
+        let read = self.0.fetch_add(1, Ordering::SeqCst);
+        if read < 10 && read % 2 == 1 {
+            return Err(sqlx::Error::PoolTimedOut);
+        }
+        sqlx::query("SET LOCAL ROLE automations_reader")
+            .execute(conn)
+            .await
+            .map(drop)
+    }
+}
+
 /// An edit of a condition that could not be read in time is not stopped by
 /// it: after a few tries its rows are taken for unknown, and every row the
 /// new one holds of is recorded.
@@ -8540,14 +8561,8 @@ async fn a_condition_too_slow_to_read_again_does_not_stop_the_one_after_it(pool:
     shop.owes("Ann", 5).await;
     let rule = active(&shop, "Overdue", over(10)).await;
     shop.engine.edit(rule.id, overdue(), None).await.unwrap();
-    let clock = shop.clock.clone();
-    let engine = Engine::builder(
-        shop.pool.clone(),
-        Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap()),
-    )
-    .session(Failing(AtomicUsize::new(0), &[]))
-    .clock(move || clock.now())
-    .build();
+    let failing = Failing(AtomicUsize::new(0), &[]);
+    let engine = read_by(&shop, shop.pool.clone(), failing).await;
     for wait in [30, 60] {
         assert!(engine.take_baselines().await.is_err());
         assert!(engine.take_baselines().await.unwrap().is_empty());
@@ -8583,21 +8598,14 @@ async fn what_waited_fires_however_often_the_database_failed(pool: PgPool) {
     shop.owes("Ann", 5).await;
     shop.owes("Bob", 15).await;
     shop.engine.edit(rule.id, overdue(), None).await.unwrap();
-    let fails = |reads: &'static [usize]| {
-        let clock = shop.clock.clone();
-        let pool = shop.pool.clone();
-        async move {
-            Engine::builder(
-                pool.clone(),
-                Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap()),
-            )
-            .session(Failing(AtomicUsize::new(0), reads))
-            .clock(move || clock.now())
-            .build()
-        }
-    };
     // Every read of the new condition; then one of the condition before.
-    let engine = fails(&[0, 1, 2, 3, 5]).await;
+    let failing = Failing(AtomicUsize::new(0), &[0, 1, 2, 3, 5]);
+    let engine = read_by(&shop, shop.pool.clone(), failing).await;
+    for _ in 0..5 {
+        assert!(engine.take_baseline(rule.id).await.is_err());
+    }
+    // Nor the database lost before it read the condition before.
+    let engine = read_by(&shop, shop.pool.clone(), Lost(AtomicUsize::new(0))).await;
     for _ in 0..5 {
         assert!(engine.take_baseline(rule.id).await.is_err());
     }
@@ -8656,30 +8664,41 @@ async fn endless(pool: &PgPool, count: i64) {
     panic!("not {count} of them");
 }
 
+/// An engine of the shop that reads through `pool`, as `session` says.
+async fn read_by(shop: &Shop, pool: PgPool, session: impl engine::Session + 'static) -> Engine {
+    let clock = shop.clock.clone();
+    let facts = Facts::new(Catalog::introspect(&pool, ROLE).await.unwrap());
+    Engine::builder(pool, facts)
+        .session(session)
+        .clock(move || clock.now())
+        .build()
+}
+
+/// A count nobody waits for any more ends in the database too, though it
+/// holds the pool's last connection.
+#[sqlx::test]
+async fn a_count_nobody_waits_for_leaves_no_statement_running(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = shop.engine.create("acme", "Draft", overdue(), None).await;
+    let rule = rule.unwrap().id;
+    let of = shop.pool.connect_options().as_ref().clone();
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let one = one.connect_with(of).await.unwrap();
+    let engine = read_by(&shop, one.clone(), Endless).await;
+    let counting = tokio::spawn(async move { engine.count_holding(rule).await });
+    endless(&shop.pool, 1).await;
+    counting.abort();
+    endless(&shop.pool, 0).await;
+    one.close().await;
+}
+
 /// A baseline cut short leaves no statement running in the database, whose
 /// connection the application's pool would wait for; and one that takes too
 /// long to read fails as any other, and is tried again.
 #[sqlx::test]
 async fn a_baseline_cut_short_leaves_no_statement_running(pool: PgPool) {
     let shop = shop(pool).await;
-    let clock = shop.clock.clone();
-    let engine = Engine::builder(
-        shop.pool.clone(),
-        Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap()),
-    )
-    .session(Endless)
-    .clock(move || clock.now())
-    .build();
-    let drafted = shop.engine.create("acme", "Draft", overdue(), None).await;
-    let drafted = drafted.unwrap().id;
-    let counting = tokio::spawn({
-        let engine = engine.clone();
-        async move { engine.count_holding(drafted).await }
-    });
-    endless(&shop.pool, 1).await;
-    counting.abort();
-    endless(&shop.pool, 0).await;
-
+    let engine = read_by(&shop, shop.pool.clone(), Endless).await;
     let pass = |seconds| async move {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(seconds)).await;
@@ -8705,10 +8724,15 @@ async fn a_baseline_cut_short_leaves_no_statement_running(pool: PgPool) {
     shop.engine.activate(rule, Existing::Skip).await.unwrap();
     let reading = tokio::spawn(async move { engine.take_baseline(rule).await });
     endless(&shop.pool, 1).await;
+    shop.clock.advance(Duration::from_secs(31 * 60));
     pass(31 * 60).await;
     let why = ended(reading).await.unwrap_err().to_string();
     assert!(why.contains("over 30 minutes"), "{why}");
     endless(&shop.pool, 0).await;
+    let run = shop.engine.rule_runs(rule, None, 1).await.unwrap()[0];
+    let log = shop.engine.log(run).await.unwrap();
+    let took = log[1].at.duration_since(log[0].at).unwrap();
+    assert_eq!(took, Duration::from_secs(31 * 60), "from its beginning");
     assert!(shop.engine.take_baselines().await.unwrap().is_empty());
     shop.clock.advance(Duration::from_secs(30));
     assert_eq!(baseline(&shop).await, (None, 0, rows(0)));

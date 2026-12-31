@@ -398,7 +398,7 @@ impl Engine {
     /// once, at the latest of them. A rule whose owner [`Owners`](super::Owners) holds
     /// back is not swept and stays due, as does one whose baseline is not
     /// recorded yet: an application that sweeps by itself, without
-    /// [`Engine::start`], calls [`Engine::take_baselines`] first.
+    /// [`Engine::start`], calls [`Engine::take_baselines`] too.
     ///
     /// # Errors
     ///
