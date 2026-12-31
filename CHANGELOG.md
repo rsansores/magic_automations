@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.0 — unreleased
+## 0.27.0 — 2026-12-31
 
 **Breaking: the schema's version 8**, a new argument of `Engine::activate`,
 and a new cause and a new outcome in the log's JSON. A sweep that fires on
