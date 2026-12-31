@@ -113,6 +113,10 @@ Upgrading:
   `Engine::start`, calls `Engine::take_baselines` too, in a task of its own,
   as one may take long: a rule activated or edited is not swept until its
   baseline is recorded.
+- **The pool and the session.** The pool needs two connections or more, for
+  a baseline to renew its lease as it is read, and sqlx 0.8.2 or later. A
+  `Session` leaves `application_name` as it finds it: the engine finds by it
+  the read it cancels.
 - **Tests.** A sweep asked for right after an activation is refused with
   `Error::BaselinePending`: call `Engine::take_baseline(rule)` in between,
   and `testkit::hold` or `testkit::release` after it.
