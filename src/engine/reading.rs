@@ -16,16 +16,16 @@ const CANCELS: Duration = Duration::from_secs(5);
 /// A connection to read on, until the read ended.
 pub(crate) struct Reading {
     pub(crate) conn: PoolConnection<Postgres>,
-    /// The run that may drop it before.
+    /// The run that reads, until it did.
     run: Option<RunId>,
     pool: PgPool,
 }
 
 impl Reading {
-    pub(crate) async fn on(pool: &PgPool, run: Option<RunId>) -> Result<Self, sqlx::Error> {
+    pub(crate) async fn by(run: RunId, pool: &PgPool) -> Result<Self, sqlx::Error> {
         Ok(Reading {
             conn: pool.acquire().await?,
-            run,
+            run: Some(run),
             pool: pool.clone(),
         })
     }

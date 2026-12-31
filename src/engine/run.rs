@@ -5,7 +5,6 @@
 
 use super::jobs::{self, Firing};
 use super::log::{self, key_text, Place};
-use super::reading::Reading;
 use super::template::{self, Bindings};
 use super::{
     check, lease, reading, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey,
@@ -15,7 +14,7 @@ use super::{
 use crate::value::clamped;
 use crate::{At, Row, Scope, Value};
 use chrono::{DateTime, Utc};
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -150,13 +149,11 @@ pub(crate) fn keys_of(
 /// What a read is made with besides its rule: the owner's shared facts and
 /// the facts it declares, and the rows as they were at the moment read when
 /// `past` is given — what [`History::table_at`](super::History::table_at)
-/// reads, by subject. A read that `run` may cut short bears its name in the
-/// database ([`reading::name`]).
+/// reads, by subject.
 pub(crate) struct Around<'a> {
     pub(crate) shared: &'a [SharedFact],
     pub(crate) owned: &'a [OwnerFact],
     pub(crate) past: Option<&'a std::collections::BTreeMap<String, String>>,
-    pub(crate) run: Option<RunId>,
 }
 
 /// Builds the [`Query`](crate::Query) a rule evaluates over `facts`: its
@@ -209,7 +206,6 @@ impl Engine {
             shared: &shared,
             owned: &owned,
             past: None,
-            run: None,
         };
         self.read_as_of(rule, definition, condition, scope, at, &around)
             .await
@@ -219,6 +215,53 @@ impl Engine {
     pub(crate) async fn read_as_of(
         &self,
         rule: &Rule,
+        definition: &Definition,
+        condition: Option<&str>,
+        scope: &Scope,
+        at: SystemTime,
+        around: &Around<'_>,
+    ) -> Result<(Vec<Row>, Vec<String>), Error> {
+        let mut conn = self.pool().acquire().await?;
+        let mut tx = self.opened(&mut conn, rule, None).await?;
+        let read = self
+            .read_in(&mut tx, definition, condition, scope, at, around)
+            .await?;
+        tx.rollback().await?;
+        Ok(read)
+    }
+
+    /// The transaction `rule` reads in, on `conn`, as its session sets it
+    /// up. One of `run` bears its name in the database ([`reading::name`]),
+    /// and whatever is read in it is read as of one moment.
+    pub(crate) async fn opened<'c>(
+        &self,
+        conn: &'c mut PgConnection,
+        rule: &Rule,
+        run: Option<RunId>,
+    ) -> Result<Transaction<'c, Postgres>, Error> {
+        let mut tx = conn.begin().await?;
+        if let Some(run) = run {
+            // No `SELECT` before the session, which may set the
+            // transaction's isolation: it can only before the first.
+            let named = format!("SET LOCAL application_name = '{}'", reading::name(run));
+            let named = sqlx::query(&named).persistent(false);
+            named.execute(&mut *tx).await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut *tx)
+                .await?;
+        }
+        self.0.session.begin(&mut tx, rule).await?;
+        // After the session, which may change `current_user`, and on the
+        // read's own connection: RLS applies to the role the read runs as.
+        crate::role::holds_row_security(&mut tx, None).await?;
+        Ok(tx)
+    }
+
+    /// The same facts of the same rows as [`Engine::read_as_of`], in the
+    /// transaction `conn` is in.
+    pub(crate) async fn read_in(
+        &self,
+        conn: &mut PgConnection,
         definition: &Definition,
         condition: Option<&str>,
         scope: &Scope,
@@ -243,33 +286,14 @@ impl Engine {
         let at = At::new(at)
             .in_time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
-        let mut reading = Reading::on(self.pool(), around.run).await?;
-        let rows = async {
-            let mut tx = reading.conn.begin().await?;
-            if let Some(run) = around.run {
-                // No `SELECT`: a session may set the transaction's
-                // isolation, which it can only before the first.
-                let named = format!("SET LOCAL application_name = '{}'", reading::name(run));
-                let named = sqlx::query(&named).persistent(false);
-                named.execute(&mut *tx).await?;
-            }
-            self.0.session.begin(&mut tx, rule).await?;
-            // After the session, which may change `current_user`, and on the
-            // read's own connection: RLS applies to the role the read runs as.
-            crate::role::holds_row_security(&mut tx, None).await?;
-            if past.is_some() {
-                sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
-                    .bind(crate::value::rfc3339(at.now()))
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            let rows = query.fetch(&mut *tx, scope, &at).await?;
-            tx.rollback().await?;
-            Ok::<_, Error>(rows)
+        if past.is_some() {
+            sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
+                .bind(crate::value::rfc3339(at.now()))
+                .execute(&mut *conn)
+                .await?;
         }
-        .await;
-        reading.ended();
-        Ok((rows?, reads.days))
+        let rows = query.fetch(conn, scope, &at).await?;
+        Ok((rows, reads.days))
     }
 
     /// Runs the rules of the event's owner ([`Event::owner`]) that listen
@@ -1263,16 +1287,15 @@ async fn transitions(
     }
     if !rule.definition.trigger.fires_on_entering() {
         hold_all(&mut *conn, rule.id, now.difference(&before)).await?;
-        if rule.holding_of.is_some() {
-            sqlx::query(
-                "UPDATE magic_automations.rules SET holding_of = NULL \
-                 WHERE id = $1 AND version = $2",
-            )
-            .bind(rule.id.0)
-            .bind(rule.version)
-            .execute(&mut *conn)
-            .await?;
-        }
+        // Of the version there is now, though a text of it was edited since
+        // it was read: an edit of its condition takes the lease.
+        sqlx::query(
+            "UPDATE magic_automations.rules SET holding_of = NULL \
+             WHERE id = $1 AND holding_of IS NOT NULL",
+        )
+        .bind(rule.id.0)
+        .execute(&mut *conn)
+        .await?;
         return Ok(holds);
     }
     Ok(holds

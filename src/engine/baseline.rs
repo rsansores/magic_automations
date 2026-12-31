@@ -7,10 +7,11 @@
 //! whatever happens.
 
 use super::log::{self, key_text};
+use super::reading::{self, Reading};
 use super::run::{hold_all, list, next_run, place_of, Around, Stop};
 use super::{
-    lease, reading, Cause, Definition, Engine, Entry, Error, Failure, Rule, RuleId, RunId,
-    RunOutcome, Trigger,
+    lease, Cause, Definition, Engine, Entry, Error, Failure, Rule, RuleId, RunId, RunOutcome,
+    Trigger,
 };
 use crate::value::clamped;
 use crate::Scope;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, VecDeque};
+use std::future::Future;
 use std::time::{Duration, SystemTime};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
@@ -236,8 +238,8 @@ impl Engine {
     pub async fn count_holding(&self, rule: RuleId) -> Result<u64, Error> {
         let rule = self.rule(rule).await?;
         let run = next_run(&mut *self.pool().acquire().await?).await?;
-        let rows = self.rows_held(&rule, &rule.definition, run, self.now());
-        Ok(count(&rows.await?))
+        let (rows, _) = self.rows_held(&rule, None, run, self.now()).await?;
+        Ok(count(&rows))
     }
 
     /// Records the baseline of `rule`, if it waits for it: a task of its own
@@ -401,26 +403,28 @@ impl Engine {
     /// The rows `rule`'s condition holds of at `now`, and those of them the
     /// condition what is held is of does not.
     async fn found(&self, rule: &Rule, run: RunId, now: SystemTime) -> Result<Found, Error> {
-        // The condition as it is now first: a row that enters both between
-        // the two reads is read by the second alone, and fires.
-        let holds = self.rows_held(rule, &rule.definition, run, now).await?;
-        let Some(from) = compared_with(rule) else {
-            return Ok(Found {
-                entered: holds.clone(),
-                holds,
-                unread: None,
-            });
+        let from = compared_with(rule);
+        let previous = match from {
+            Some(from) => Some(version(&mut *self.pool().acquire().await?, rule.id, from).await?),
+            None => None,
         };
-        let previous = version(&mut *self.pool().acquire().await?, rule.id, from).await?;
-        let unread = match self.rows_held(rule, &previous, run, now).await {
-            Ok(before) => {
+        let (holds, before) = self.rows_held(rule, previous.as_ref(), run, now).await?;
+        let unread = match before {
+            None => {
+                return Ok(Found {
+                    entered: holds.clone(),
+                    holds,
+                    unread: None,
+                })
+            }
+            Some(Ok(before)) => {
                 return Ok(Found {
                     entered: holds.difference(&before).cloned().collect(),
                     holds,
                     unread: None,
                 })
             }
-            Err(e) => e,
+            Some(Err(e)) => e,
         };
         let again = !matches!(unread, Error::Invalid(_))
             && (!of_its_condition(&unread)
@@ -430,7 +434,7 @@ impl Engine {
         }
         // What it read is gone, or it is too slow to be read: which rows it
         // held of cannot be known, and none fires for not knowing it.
-        tracing::warn!(rule = %rule.id, version = from, "automations: the condition a rule had cannot be read, and every row its new one holds of is recorded: {unread}");
+        tracing::warn!(rule = %rule.id, version = ?from, "automations: the condition a rule had cannot be read, and every row its new one holds of is recorded: {unread}");
         Ok(Found {
             entered: holds.clone(),
             holds,
@@ -452,32 +456,61 @@ impl Engine {
         Ok(failures.unwrap_or(0))
     }
 
-    /// The rows the condition of `definition` holds of at `now`, as a sweep
-    /// of `rule` reads them, by `run`: a failure once it took [`LONGEST`].
-    /// One dropped before its end is cancelled in the database too.
+    /// The rows `rule`'s condition holds of at `now`, read as a sweep reads
+    /// them, by `run`; and those the condition of `previous` does, if given,
+    /// at the same moment: one that left it for the other between two reads
+    /// would be in neither. A read that takes [`LONGEST`] fails, and one
+    /// dropped before its end is cancelled in the database too.
     async fn rows_held(
         &self,
         rule: &Rule,
-        definition: &Definition,
+        previous: Option<&Definition>,
         run: RunId,
+        now: SystemTime,
+    ) -> Result<(BTreeSet<String>, Option<Result<BTreeSet<String>, Error>>), Error> {
+        let owners = async {
+            let shared = self.shared_now(&rule.owner).await?;
+            Ok((shared, self.owned_now(&rule.owner).await?))
+        };
+        let (shared, owned) = in_time(owners).await?;
+        let around = Around {
+            shared: &shared,
+            owned: &owned,
+            past: None,
+        };
+        let mut reading = Reading::by(run, self.pool()).await?;
+        let read = async {
+            let mut tx = in_time(self.opened(&mut reading.conn, rule, Some(run))).await?;
+            let holds = self.held_in(&mut tx, &rule.definition, &around, now);
+            let holds = holds.await?;
+            let before = match previous {
+                Some(previous) => Some(self.held_in(&mut tx, previous, &around, now).await),
+                None => None,
+            };
+            Ok((holds, before))
+        }
+        .await;
+        // One that took too long goes on in the database, until it is
+        // cancelled as this is dropped.
+        if !matches!(&read, Err(e) | Ok((_, Some(Err(e)))) if took_too_long(e)) {
+            reading.ended();
+        }
+        read
+    }
+
+    /// The rows the condition of `definition` holds of at `now`, read in the
+    /// transaction `conn` is in.
+    async fn held_in(
+        &self,
+        conn: &mut PgConnection,
+        definition: &Definition,
+        around: &Around<'_>,
         now: SystemTime,
     ) -> Result<BTreeSet<String>, Error> {
         let only = condition_of(definition);
         let condition = only.condition.as_deref();
-        let read = async {
-            let around = Around {
-                shared: &self.shared_now(&rule.owner).await?,
-                owned: &self.owned_now(&rule.owner).await?,
-                past: None,
-                run: Some(run),
-            };
-            self.read_as_of(rule, &only, condition, &Scope::All, now, &around)
-                .await
-        };
-        let Ok(read) = timeout(LONGEST, read).await else {
-            return Err(Error::Failure(Failure::transient(TOO_LONG)));
-        };
-        let (rows, _) = read?;
+        let read = self.read_in(conn, &only, condition, &Scope::All, now, around);
+        let (rows, _) = in_time(read).await?;
         let holds = rows.iter().filter(|r| r.holds());
         Ok(holds.map(|r| key_text(r.key())).collect())
     }
@@ -559,12 +592,24 @@ impl Engine {
     }
 }
 
+/// What `read` comes to, if it does before [`LONGEST`].
+async fn in_time<T>(read: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    timeout(LONGEST, read)
+        .await
+        .unwrap_or_else(|_| Err(Error::Failure(Failure::transient(TOO_LONG))))
+}
+
+/// Whether `error` is that of a read that took [`LONGEST`].
+fn took_too_long(error: &Error) -> bool {
+    matches!(error, Error::Failure(failure) if failure.reason() == TOO_LONG)
+}
+
 /// Whether a read that failed so may fail for the condition it read — too
 /// slow, or refused by the database — rather than for the database being
 /// lost, busy or out of connections, which says nothing of it.
 fn of_its_condition(error: &Error) -> bool {
     let error = match error {
-        Error::Failure(failure) => return failure.reason() == TOO_LONG,
+        Error::Failure(_) => return took_too_long(error),
         Error::Database(error) | Error::Facts(crate::Error::Database(error)) => error,
         _ => return true,
     };

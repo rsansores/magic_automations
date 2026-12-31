@@ -1066,16 +1066,17 @@ them, for the application to say before anyone chooses.
 
 An edit of the condition of an active rule waits for a baseline too: the
 rows the new condition holds of and the one before did not are recorded, and
-fire nothing. Those the one before held of already, which waited for the
-next sweep, still fire — unless the condition before can no longer be read,
-as it names a fact there is no longer or its read was too slow or refused
-three times over: which rows it held of is not known then, and every row is
-recorded, as its log says. A database that was lost or busy meanwhile counts
-for none of the three. What a
-condition reads is its text, the time zone and the rule's own facts it
-names; an edit of anything else — a text, a recipient, the schedule, a limit
-— records nothing. An edit of the subject, or one that makes a sweep of a
-rule that was none, records every row, as an activation does.
+fire nothing. Those the one before held of already, as the baseline is read,
+and which waited for the next sweep, still fire — unless the condition
+before can no longer be read, as it names a fact there is no longer or its
+read was too slow or refused three times over: which rows it held of is not
+known then, and every row is recorded, as its log says. A database that was
+lost or busy meanwhile counts for none of the three. What a condition reads
+is its text, the time zone and the rule's own facts whose name is in it, or
+in a formula of theirs; an edit of anything else — a text, a recipient, the
+schedule, a limit — records nothing. An edit of the subject, or one that
+makes a sweep of a rule that was none, records every row, as an activation
+does.
 
 `Engine::start` records what waits at every poll, apart from its sweeps, in
 one process however many run: a second or so after the activation, never at

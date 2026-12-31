@@ -76,7 +76,7 @@ the condition did the same.
   `AutomationRunOutcome`.
 - **Vue**: `RunLog` and `useRunLog` say both, in English and Spanish
   (`log.cause.baseline`, `log.cause.baseline.since`,
-  `log.finished.recorded`); `BacktestPanel` says when its firings count the
+  `log.finished.recorded`, `log.finished.recorded.unread`); `BacktestPanel` says when its firings count the
   rows there were before the period (`backtest.existing`,
   `BacktestSummary.existing`).
 
@@ -115,7 +115,7 @@ Upgrading:
   and `testkit::hold` or `testkit::release` after it.
 - **TypeScript.** `Cause` and `RunOutcome` have one more alternative each: a
   `switch` over either adds it, and a host that words the log in a language
-  of its own words the three keys above and `backtest.existing`.
+  of its own words the four keys above and `backtest.existing`.
 
 ## 0.26.0 — 2026-12-22
 

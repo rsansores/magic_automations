@@ -501,7 +501,9 @@ fn backtest() -> RefOr<Schema> {
             "as_of",
             boolean(
                 "Whether the rule's subject was read as it was at each moment; otherwise as it \
-                 is now, aggregations alone by their time.",
+                 is now, aggregations alone by their time, and the firings of a sweep that \
+                 fires on entering hold the rows its condition held of before the period, which \
+                 an activation at its start would not have fired for.",
             ),
         )
         .required("as_of")
