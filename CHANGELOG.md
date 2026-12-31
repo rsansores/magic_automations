@@ -34,10 +34,10 @@ the condition did the same.
   them fires. The engine reads four at once at most, on half the pool's
   connections at most, and only of owners `Owners` does not hold back;
   `take_baseline`, as a sweep asked for, does not ask it.
-- **A sweep under way as its rule's condition is edited** ends as
-  `RunOutcome::Superseded` before it records what it read, where it did only
-  before it fired; and `Engine::sweep` of a rule edited since it was read
-  sweeps it as it is now.
+- **A sweep under way as its rule's condition is edited**, or whether it
+  fires at every run, ends as `RunOutcome::Superseded` before it records what
+  it read, where it did only before it fired; and `Engine::sweep` of a rule
+  edited since it was read sweeps it as it is now.
 - **An edit of an active sweep's condition** records, the same way, the rows
   the new condition holds of and the one before did not. Those the one
   before held of, waiting for the next sweep, still fire, unless the one

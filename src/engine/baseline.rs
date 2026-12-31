@@ -279,7 +279,7 @@ impl Engine {
             let useless = tokio::select! {
                 read = &mut reading => break ended(read),
                 () = stop.asked() => true,
-                () = tokio::time::sleep(LOOK) => !self.keep(rule, run).await,
+                kept = self.keep(rule, run) => !kept,
             };
             if useless {
                 reading.abort();
@@ -312,11 +312,12 @@ impl Engine {
         Ok(None)
     }
 
-    /// Renews `run`'s lease of `rule`, whose rows are still being read:
-    /// whether it still holds it, an edit, a deactivation or an archive
-    /// having taken it otherwise. One that cannot be renewed now is tried
-    /// again long before it runs out.
+    /// Renews `run`'s lease of `rule`, whose rows are still being read, once
+    /// [`LOOK`] passed: whether it still holds it, an edit, a deactivation or
+    /// an archive having taken it otherwise. One that cannot be renewed now
+    /// is tried again long before it runs out.
     async fn keep(&self, rule: RuleId, run: RunId) -> bool {
+        tokio::time::sleep(LOOK).await;
         let renewed = async {
             let mut conn = self.pool().acquire().await?;
             lease::renew_baseline(&mut conn, rule, run).await

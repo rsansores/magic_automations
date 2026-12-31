@@ -8565,6 +8565,29 @@ async fn a_sweep_of_a_condition_edited_back_undoes_nothing_of_it(pool: PgPool) {
     assert_eq!(sweep(&shop, rule.id).await, [0; 0], "Ann owed all along");
 }
 
+/// Who entered the state as a sweep at every run was under way fires, when
+/// its rule is edited to fire on entering before that sweep told of them.
+#[sqlx::test]
+async fn who_entered_as_a_sweep_is_edited_to_fire_on_entering_fires(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let every = Trigger::sweep_every_run("daily 09:00".parse().unwrap());
+    let rule = activated(&shop, "Overdue", on(overdue(), every)).await;
+    assert_eq!(sweep(&shop, rule.id).await, [1]);
+    shop.work().await;
+    shop.owes("Bob", 5).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let slow = slow(&shop, &release).await;
+    let sweeping = tokio::spawn(async move { slow.sweep(rule.id).await });
+    swept(&shop.pool, rule.id).await;
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    release.notify_one();
+    let run = sweeping.await.unwrap().unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log).2, RunOutcome::Superseded);
+    assert_eq!(sweep(&shop, rule.id).await, [2]);
+}
+
 /// A tick that came due as its rule waited for its baseline runs once it is
 /// recorded, though the rule is edited meanwhile.
 #[sqlx::test]

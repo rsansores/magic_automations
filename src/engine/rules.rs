@@ -323,11 +323,14 @@ impl Engine {
         let holding_of = baseline::after_edit(&mut *conn, previous, &definition).await?;
         let baseline = (holding_of.is_some() && definition.trigger.fires_on_entering())
             .then(|| clamped(self.now()));
-        // The lease is taken from a sweep of another condition, whose rows
-        // are not to be held, nor waited for by the baseline; and from the
-        // baseline of the version before, for the sweeps not to wait for it.
+        // The lease is taken from a sweep of another condition, or that fires
+        // otherwise, whose rows are not to be held, nor waited for by the
+        // baseline; and from the baseline of the version before, for the
+        // sweeps not to wait for it.
+        let entering = |of: &Definition| of.trigger.fires_on_entering();
         let taken = baseline.is_some()
             || previous.awaits_baseline()
+            || entering(&previous.definition) != entering(&definition)
             || !baseline::same_condition(&previous.definition, &definition);
         // A tick that came due as the rule waited for its baseline still
         // runs once it is recorded.
