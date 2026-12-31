@@ -7,19 +7,18 @@
 //! whatever happens.
 
 use super::log::{self, key_text};
-use super::run::{hold_all, list, next_run, place_of, read_name, Around, Stop};
+use super::run::{hold_all, list, next_run, place_of, Around, Stop};
 use super::{
-    lease, Cause, Definition, Engine, Entry, Error, Failure, Rule, RuleId, RunId, RunOutcome,
-    Trigger,
+    lease, reading, Cause, Definition, Engine, Entry, Error, Failure, Rule, RuleId, RunId,
+    RunOutcome, Trigger,
 };
 use crate::value::clamped;
 use crate::Scope;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
-use sqlx::{Connection, PgConnection};
+use sqlx::PgConnection;
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
-use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
@@ -80,37 +79,6 @@ struct Found {
     unread: Option<String>,
 }
 
-/// A read of a run, until it ends: dropped before, nobody waits for it any
-/// more, and the statement it runs is cancelled. The database would go on
-/// with it, and hold the pool's connection for as long.
-struct Reading<'a>(&'a Engine, Option<RunId>);
-
-impl Drop for Reading<'_> {
-    fn drop(&mut self) {
-        let (Some(run), Ok(runtime)) = (self.1, Handle::try_current()) else {
-            return;
-        };
-        let database = self.0.pool().connect_options();
-        runtime.spawn(async move {
-            let cancelled = async {
-                // Not one of the pool's, which such reads may hold them all.
-                let mut conn = PgConnection::connect_with(&database).await?;
-                sqlx::query(
-                    "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
-                     WHERE datname = current_database() AND application_name = $1",
-                )
-                .bind(read_name(run))
-                .execute(&mut conn)
-                .await?;
-                conn.close().await
-            };
-            if let Err(e) = cancelled.await {
-                tracing::warn!(%run, "automations: a read was cut short, and the database may still go on with it: {e}");
-            }
-        });
-    }
-}
-
 impl Engine {
     /// Records the baseline of every rule that waits for it — activated, or
     /// its condition edited, since the last pass — each once in however many
@@ -149,6 +117,10 @@ impl Engine {
         let at_once = half.clamp(1, AT_ONCE) as usize;
         let mut due = self.baselines_due(stop, &mut failed).await?;
         loop {
+            // The engine's own pass may last: what failed is said as it does.
+            if let Some(e) = failed.take_if(|_| looks) {
+                tracing::warn!("automations: the baselines due could not all be told: {e}");
+            }
             while recording.len() < at_once && !stop.requested() {
                 let Some(rule) = due.pop_front() else { break };
                 let (engine, stop, now) = (self.clone(), stop.clone(), self.now());
@@ -174,7 +146,6 @@ impl Engine {
                 Some(Ok(Ok(run))) => runs.extend(run),
                 Some(Ok(Err((rule, e)))) => {
                     tracing::warn!(%rule, "automations: a rule's baseline could not be recorded, and is tried again: {e}");
-                    // Said already, for the engine's own passes.
                     if !looks {
                         failed.get_or_insert(e);
                     }
@@ -312,7 +283,11 @@ impl Engine {
             };
             if useless {
                 reading.abort();
-                break ended((&mut reading).await);
+                let read = ended((&mut reading).await);
+                // Waited for: the process of an engine that stops may end
+                // right after.
+                reading::cancel(self.pool(), run).await;
+                break read;
             }
         };
         let applied = match read {
@@ -488,7 +463,6 @@ impl Engine {
     ) -> Result<BTreeSet<String>, Error> {
         let only = condition_of(definition);
         let condition = only.condition.as_deref();
-        let mut reading = Reading(self, Some(run));
         let read = async {
             let around = Around {
                 shared: &self.shared_now(&rule.owner).await?,
@@ -502,7 +476,6 @@ impl Engine {
         let Ok(read) = timeout(LONGEST, read).await else {
             return Err(Error::Failure(Failure::transient(TOO_LONG)));
         };
-        reading.1 = None;
         let (rows, _) = read?;
         let holds = rows.iter().filter(|r| r.holds());
         Ok(holds.map(|r| key_text(r.key())).collect())
@@ -669,7 +642,7 @@ pub(crate) async fn after_edit(
 
 /// Whether the conditions of `a` and `b` hold of the same rows, whatever the
 /// order their facts are listed in.
-fn same_condition(a: &Definition, b: &Definition) -> bool {
+pub(crate) fn same_condition(a: &Definition, b: &Definition) -> bool {
     let [a, b] = [a, b].map(|definition| {
         let mut only = condition_of(definition);
         only.facts.sort_by(|a, b| a.name.cmp(&b.name));

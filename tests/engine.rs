@@ -8541,6 +8541,30 @@ async fn who_left_the_state_as_a_text_is_edited_fires_once_back(pool: PgPool) {
     assert_eq!(sweep(&shop, rule.id).await, [1]);
 }
 
+/// A sweep at every run, under way as its rule is edited back to the
+/// condition what is held is of, undoes nothing of it.
+#[sqlx::test]
+async fn a_sweep_of_a_condition_edited_back_undoes_nothing_of_it(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    assert_eq!(baseline(&shop).await, (None, 1, rows(1)));
+    let every = Trigger::sweep_every_run("daily 09:00".parse().unwrap());
+    let narrow = on(over(10), every);
+    shop.engine.edit(rule.id, narrow, None).await.unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let slow = slow(&shop, &release).await;
+    let sweeping = tokio::spawn(async move { slow.sweep(rule.id).await });
+    swept(&shop.pool, rule.id).await;
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    release.notify_one();
+    let run = sweeping.await.unwrap().unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(outcome(&log).2, RunOutcome::Superseded);
+    assert!(shop.engine.take_baselines().await.unwrap().is_empty());
+    assert_eq!(sweep(&shop, rule.id).await, [0; 0], "Ann owed all along");
+}
+
 /// A tick that came due as its rule waited for its baseline runs once it is
 /// recorded, though the rule is edited meanwhile.
 #[sqlx::test]
@@ -8712,14 +8736,22 @@ impl engine::Session for Endless {
     }
 }
 
+/// How many statements of [`Endless`] run in the database.
+async fn running(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND state = 'active' \
+           AND query = 'SELECT pg_sleep(600)'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// Waits until `count` statements of [`Endless`] run in the database.
 async fn endless(pool: &PgPool, count: i64) {
-    let running = "SELECT count(*) FROM pg_stat_activity \
-                   WHERE datname = current_database() AND state = 'active' \
-                     AND query = 'SELECT pg_sleep(600)'";
     for _ in 0..250 {
-        let now: i64 = sqlx::query_scalar(running).fetch_one(pool).await.unwrap();
-        if now == count {
+        if running(pool).await == count {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -8752,7 +8784,28 @@ async fn a_count_nobody_waits_for_leaves_no_statement_running(pool: PgPool) {
     endless(&shop.pool, 1).await;
     counting.abort();
     endless(&shop.pool, 0).await;
+
+    // One that ends keeps the pool's connection.
+    let backend = "SELECT pg_backend_pid()";
+    let before: i32 = sqlx::query_scalar(backend).fetch_one(&one).await.unwrap();
+    let engine = read_by(&shop, one.clone(), engine::AsRole(ROLE.into())).await;
+    assert_eq!(engine.count_holding(rule).await.unwrap(), 0);
+    let after: i32 = sqlx::query_scalar(backend).fetch_one(&one).await.unwrap();
+    assert_eq!(after, before);
     one.close().await;
+}
+
+/// An engine that stopped left no statement of a baseline running: its
+/// process may end right after.
+#[sqlx::test]
+async fn an_engine_that_stopped_reads_nothing_any_more(pool: PgPool) {
+    let shop = shop(pool).await;
+    activated(&shop, "Overdue", overdue()).await;
+    let engine = read_by(&shop, shop.pool.clone(), Endless).await;
+    let started = engine.start().await.unwrap();
+    endless(&shop.pool, 1).await;
+    started.stop().await;
+    assert_eq!(running(&shop.pool).await, 0);
 }
 
 /// A baseline cut short leaves no statement running in the database, whose
@@ -9111,7 +9164,12 @@ async fn a_rule_active_before_version_8_goes_on_as_it_was(pool: PgPool) {
                       (rule_id, version, definition, trigger, created_at) \
                   SELECT id, 1, $2, 'sweep', now() FROM r";
     let every = Trigger::sweep_every_run("daily 09:00".parse().unwrap());
-    for (name, definition) in [("Overdue", overdue()), ("Daily", on(overdue(), every))] {
+    let every = on(overdue(), every);
+    for (name, definition) in [
+        ("Overdue", overdue()),
+        ("Daily", every.clone()),
+        ("Edited", every),
+    ] {
         sqlx::query(insert)
             .bind(name)
             .bind(json!(definition))
@@ -9134,6 +9192,13 @@ async fn a_rule_active_before_version_8_goes_on_as_it_was(pool: PgPool) {
     let rule = shop.engine.rule(engine::RuleId(1)).await.unwrap();
     assert!(rule.active && !rule.awaits_baseline());
     assert!(shop.engine.take_baselines().await.unwrap().is_empty());
+    // What a rule that fires at every run held was not every row in the
+    // state: edited to fire on entering before it is swept, it fires for
+    // none of them.
+    let edited = engine::RuleId(3);
+    shop.engine.edit(edited, overdue(), None).await.unwrap();
+    assert_eq!(baseline(&shop).await, (None, 2, rows(2)));
+    assert_eq!(sweep(&shop, edited).await, [0; 0]);
     let runs = shop.engine.sweep_due().await.unwrap();
     assert_eq!(runs.len(), 2);
     let mut told = Vec::new();

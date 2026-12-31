@@ -58,6 +58,7 @@ pub mod jetstream;
 pub(crate) mod jobs;
 mod lease;
 pub(crate) mod log;
+mod reading;
 mod rules;
 mod run;
 mod schema;

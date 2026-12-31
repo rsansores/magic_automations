@@ -5,9 +5,10 @@
 
 use super::jobs::{self, Firing};
 use super::log::{self, key_text, Place};
+use super::reading::Reading;
 use super::template::{self, Bindings};
 use super::{
-    check, lease, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey,
+    check, lease, reading, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey,
     EventType, Failure, Guard, Guards, Invalid, InvalidCode, Origin, OwnerFact, Question, Rule,
     RuleId, RunId, RunOutcome, SharedFact, Trigger,
 };
@@ -150,18 +151,12 @@ pub(crate) fn keys_of(
 /// the facts it declares, and the rows as they were at the moment read when
 /// `past` is given — what [`History::table_at`](super::History::table_at)
 /// reads, by subject. A read that `run` may cut short bears its name in the
-/// database ([`read_name`]).
+/// database ([`reading::name`]).
 pub(crate) struct Around<'a> {
     pub(crate) shared: &'a [SharedFact],
     pub(crate) owned: &'a [OwnerFact],
     pub(crate) past: Option<&'a std::collections::BTreeMap<String, String>>,
     pub(crate) run: Option<RunId>,
-}
-
-/// The `application_name` of the transaction `run` reads in, which another
-/// connection finds it by.
-pub(crate) fn read_name(run: RunId) -> String {
-    format!("magic_automations run {run}")
 }
 
 /// Builds the [`Query`](crate::Query) a rule evaluates over `facts`: its
@@ -248,33 +243,33 @@ impl Engine {
         let at = At::new(at)
             .in_time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
-        let mut conn = self.pool().acquire().await?;
-        if around.run.is_some() {
-            // Cut short, it is no longer the pool's: what cancels its
-            // statement never finds another's.
-            conn.close_on_drop();
+        let mut reading = Reading::on(self.pool(), around.run).await?;
+        let rows = async {
+            let mut tx = reading.conn.begin().await?;
+            if let Some(run) = around.run {
+                // No `SELECT`: a session may set the transaction's
+                // isolation, which it can only before the first.
+                let named = format!("SET LOCAL application_name = '{}'", reading::name(run));
+                let named = sqlx::query(&named).persistent(false);
+                named.execute(&mut *tx).await?;
+            }
+            self.0.session.begin(&mut tx, rule).await?;
+            // After the session, which may change `current_user`, and on the
+            // read's own connection: RLS applies to the role the read runs as.
+            crate::role::holds_row_security(&mut tx, None).await?;
+            if past.is_some() {
+                sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
+                    .bind(crate::value::rfc3339(at.now()))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            let rows = query.fetch(&mut *tx, scope, &at).await?;
+            tx.rollback().await?;
+            Ok::<_, Error>(rows)
         }
-        let mut tx = conn.begin().await?;
-        if let Some(run) = around.run {
-            // No `SELECT`: a session may set the transaction's isolation,
-            // which it can only before the first.
-            let named = format!("SET LOCAL application_name = '{}'", read_name(run));
-            let named = sqlx::query(&named).persistent(false);
-            named.execute(&mut *tx).await?;
-        }
-        self.0.session.begin(&mut tx, rule).await?;
-        // After the session, which may change `current_user`, and on the
-        // read's own connection: RLS applies to the role the read runs as.
-        crate::role::holds_row_security(&mut tx, None).await?;
-        if past.is_some() {
-            sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
-                .bind(crate::value::rfc3339(at.now()))
-                .execute(&mut *tx)
-                .await?;
-        }
-        let rows = query.fetch(&mut *tx, scope, &at).await?;
-        tx.rollback().await?;
-        Ok((rows, reads.days))
+        .await;
+        reading.ended();
+        Ok((rows?, reads.days))
     }
 
     /// Runs the rules of the event's owner ([`Event::owner`]) that listen

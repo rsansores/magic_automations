@@ -11,7 +11,9 @@
 -- of them for the condition before the edit, which is given up on.
 --
 -- A rule active before this version waits for none: what `holding`
--- keeps of it stands, and it sweeps as it did.
+-- keeps of it stands, and it sweeps as it did. Of a sweep that fires at
+-- every run it kept those that fired, not every row in the state: what it
+-- holds is no version's until it is swept.
 
 ALTER TABLE magic_automations.rules
     ADD COLUMN holding_of     int CHECK (holding_of >= 0),
@@ -21,6 +23,10 @@ ALTER TABLE magic_automations.rules
     ADD COLUMN baseline_unread int NOT NULL DEFAULT 0,
     ADD CONSTRAINT rules_baseline
         CHECK (baseline_at IS NULL OR (active AND holding_of IS NOT NULL));
+UPDATE magic_automations.rules r SET holding_of = 0
+  FROM magic_automations.versions v
+ WHERE v.rule_id = r.id AND v.version = r.version AND r.active
+   AND v.definition -> 'trigger' ->> 'fires' = 'every_run';
 CREATE INDEX rules_baseline_due ON magic_automations.rules (baseline_at)
     WHERE baseline_at IS NOT NULL;
 
