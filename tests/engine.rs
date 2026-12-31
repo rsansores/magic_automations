@@ -8475,38 +8475,98 @@ async fn a_baseline_keeps_its_lease_while_it_is_read(pool: PgPool) {
     assert_eq!(recorded(&shop, run).await, (None, 1, rows(1)));
 }
 
-/// A sweep of the version before, which took the rule only once the edit's
-/// baseline was recorded, undoes nothing of it.
+/// A sweep that read its rule before an edit, and takes it only once the
+/// edit's baseline was recorded, sweeps it as it is now.
 #[sqlx::test]
 async fn a_sweep_read_before_an_edit_undoes_nothing_of_its_baseline(pool: PgPool) {
     let shop = shop(pool).await;
     shop.owes("Ann", 5).await;
     let rule = active(&shop, "Overdue", over(10)).await;
+    // Edited, and its baseline recorded, while the sweep waits for its lease.
+    let mut tx = shop.pool.begin().await.unwrap();
+    shop.engine
+        .edit_in(&mut tx, rule.id, overdue(), &[], None)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "UPDATE magic_automations.rules SET baseline_at = NULL, holding_of = NULL; \
+         INSERT INTO magic_automations.holding (rule_id, subject) SELECT id, '[1]' \
+         FROM magic_automations.rules",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let engine = shop.engine.clone();
+    let sweeping = tokio::spawn(async move { engine.sweep(rule.id).await });
+    let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')";
+    while !sqlx::query_scalar::<_, bool>(waits)
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap()
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tx.commit().await.unwrap();
+    let run = sweeping.await.unwrap().unwrap();
+    let log = shop.engine.log(run).await.unwrap();
+    assert_eq!(
+        (log[0].version, outcome(&log).2),
+        (2, RunOutcome::Completed)
+    );
+    assert_eq!(held_of(&shop.pool, rule.id).await, ["[1]"]);
+    assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
+}
+
+/// An edit of a text as a sweep reads keeps what the sweep read of who left
+/// the state: they fire once they enter it again.
+#[sqlx::test]
+async fn who_left_the_state_as_a_text_is_edited_fires_once_back(pool: PgPool) {
+    let shop = shop(pool).await;
+    shop.owes("Ann", 5).await;
+    let rule = active(&shop, "Overdue", overdue()).await;
+    assert_eq!(sweep(&shop, rule.id).await, [1]);
+    shop.owes("Ann", 0).await;
     let release = Arc::new(tokio::sync::Notify::new());
     let slow = slow(&shop, &release).await;
     let sweeping = tokio::spawn(async move { slow.sweep(rule.id).await });
     swept(&shop.pool, rule.id).await;
-    let held = "SELECT sweep_run FROM magic_automations.rules WHERE id = $1";
-    let run: i64 = sqlx::query_scalar(held)
-        .bind(rule.id.0)
-        .fetch_one(&shop.pool)
-        .await
-        .unwrap();
-    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
-    assert_eq!(baseline(&shop).await, (Some(1), 1, rows(1)));
-    let taken = "UPDATE magic_automations.rules \
-                 SET sweep_run = $1, sweep_until = now() + interval '1 hour'";
-    sqlx::query(taken)
-        .bind(run)
-        .execute(&shop.pool)
-        .await
-        .unwrap();
+    let mut told = overdue();
+    told.actions = vec![notify("{{name}} owes")];
+    shop.engine.edit(rule.id, told, None).await.unwrap();
     release.notify_one();
-    let run = sweeping.await.unwrap().unwrap();
-    let (_, fired, how) = outcome(&shop.engine.log(run).await.unwrap());
-    assert_eq!((fired, how), (0, RunOutcome::Superseded));
-    assert_eq!(held_of(&shop.pool, rule.id).await, ["[1]"]);
-    assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
+    sweeping.await.unwrap().unwrap();
+    assert_eq!(held_of(&shop.pool, rule.id).await, [""; 0]);
+    shop.owes("Ann", 1).await;
+    assert_eq!(sweep(&shop, rule.id).await, [1]);
+}
+
+/// A tick that came due as its rule waited for its baseline runs once it is
+/// recorded, though the rule is edited meanwhile.
+#[sqlx::test]
+async fn a_tick_that_waits_for_a_baseline_outlives_an_edit(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = active(&shop, "Overdue", over(10)).await;
+    shop.owes("Bob", 15).await;
+    shop.engine.edit(rule.id, overdue(), None).await.unwrap();
+    shop.clock.advance(Duration::from_secs(24 * 60 * 60));
+    let capped = overdue().guards(Guards::default().max_per_run(5));
+    shop.engine
+        .edit(rule.id, capped.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(baseline(&shop).await, (Some(1), 1, rows(0)));
+    let runs = shop.engine.sweep_due().await.unwrap();
+    assert_eq!(runs.len(), 1, "yesterday's tick");
+    assert_eq!(fired(&shop.engine.log(runs[0]).await.unwrap()), 1);
+
+    // Another schedule has no tick of the one before.
+    shop.engine.edit(rule.id, over(1), None).await.unwrap();
+    shop.clock.advance(Duration::from_secs(24 * 60 * 60));
+    let later = on(over(1), Trigger::sweep("daily 23:59".parse().unwrap()));
+    shop.engine.edit(rule.id, later, None).await.unwrap();
+    shop.engine.take_baselines().await.unwrap();
+    assert!(shop.engine.sweep_due().await.unwrap().is_empty());
 }
 
 /// A session whose reads time out: those counted, of the reads it began, by

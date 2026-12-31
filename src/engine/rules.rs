@@ -327,9 +327,20 @@ impl Engine {
         // baseline not to wait for it, and from the baseline of that version,
         // for the sweeps not to: neither has more to do.
         let taken = baseline.is_some() || previous.awaits_baseline();
+        // A tick that came due as the rule waited for its baseline still
+        // runs once it is recorded.
+        let ticks_alike = match (&previous.definition.trigger, &definition.trigger) {
+            (Trigger::Sweep { schedule: a, .. }, Trigger::Sweep { schedule: b, .. }) => {
+                a == b && previous.definition.time_zone == definition.time_zone
+            }
+            _ => false,
+        };
+        let tick_waits = ticks_alike && previous.awaits_baseline();
         sqlx::query(&format!(
             "UPDATE magic_automations.rules \
-             SET version = $2, next_tick = CASE WHEN active THEN $3 END, \
+             SET version = $2, \
+                 next_tick = CASE WHEN NOT active THEN NULL \
+                                  WHEN $7 THEN LEAST(next_tick, $3) ELSE $3 END, \
                  holding_of = $4, baseline_at = $5, {UNTRIED}, \
                  sweep_run = CASE WHEN NOT $6 THEN sweep_run END, \
                  sweep_until = CASE WHEN NOT $6 THEN sweep_until END \
@@ -341,6 +352,7 @@ impl Engine {
         .bind(holding_of)
         .bind(baseline)
         .bind(taken)
+        .bind(tick_waits)
         .execute(&mut *conn)
         .await?;
         // What a sweep found held of another subject holds of no row of this one.

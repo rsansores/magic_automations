@@ -1293,7 +1293,8 @@ asks_ai: boolean,
  * Whether the rule's subject was read as it was at each moment
  * ([`History::table_at`](super::History::table_at)); otherwise as it
  * is now, aggregations alone by their time. A related subject the
- * history has no past of is read as it is now either way. Of a sweep
+ * history has no past of is read as it is now either way: a row that is
+ * in the state for what it is now was in it from the start. Of a sweep
  * that fires on entering read as it is now, the firings hold the rows
  * its condition held of before the period, which an activation at its
  * start would have recorded without firing.

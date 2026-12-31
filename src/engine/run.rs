@@ -395,8 +395,16 @@ impl Engine {
         let tick = self.now();
         let rows = Rows::Sweep { tick };
         let cause = Cause::Sweep { tick };
-        self.go(&rule, run, cause, rows, &Stop::default(), Take::Rule)
-            .await
+        let swept = self
+            .go(&rule, run, cause, rows, &Stop::default(), Take::Rule)
+            .await;
+        match swept {
+            // Edited since it was read, it is swept as it is now.
+            Err(Error::Sweeping(id)) if self.rule(id).await?.version != rule.version => {
+                Box::pin(self.sweep(id)).await
+            }
+            swept => swept,
+        }
     }
 
     /// Sweeps every active sweep rule whose tick is due, each tick once in
@@ -580,7 +588,7 @@ impl Engine {
             Take::Nothing => true,
             Take::Rule => {
                 let mut conn = self.pool().acquire().await?;
-                let taken = lease::take(&mut conn, rule.id, run).await?;
+                let taken = lease::take(&mut conn, (rule.id, rule.version), run).await?;
                 if !taken {
                     // Archived, deactivated or edited since it was read, it
                     // is not swept.

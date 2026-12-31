@@ -174,7 +174,10 @@ impl Engine {
                 Some(Ok(Ok(run))) => runs.extend(run),
                 Some(Ok(Err((rule, e)))) => {
                     tracing::warn!(%rule, "automations: a rule's baseline could not be recorded, and is tried again: {e}");
-                    failed.get_or_insert(e);
+                    // Said already, for the engine's own passes.
+                    if !looks {
+                        failed.get_or_insert(e);
+                    }
                 }
                 Some(Err(e)) => tracing::error!("automations: a baseline's task failed: {e}"),
             }

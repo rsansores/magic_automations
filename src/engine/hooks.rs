@@ -107,6 +107,9 @@ pub struct Origin {
 /// [`Error::Facts`](super::Error::Facts) of
 /// [`crate::Error::BypassesRowSecurity`], and the run fails without
 /// reading. A session that sets no role reads as the pool's own.
+///
+/// It leaves `application_name` as it is: the engine finds by it the read of
+/// a baseline, or a count, that nobody waits for any more, to cancel it.
 #[async_trait]
 pub trait Session: Send + Sync {
     /// Sets up `conn`, in a transaction, to read `rule`'s facts.
