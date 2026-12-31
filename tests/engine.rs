@@ -8361,8 +8361,11 @@ async fn a_condition_whose_last_one_no_longer_reads_records_every_row(pool: PgPo
         .execute(&shop.pool)
         .await
         .unwrap();
-    let runs = shop.engine.take_baselines().await.unwrap();
-    assert_eq!(unread(&shop, runs[0], "email").await, (1, 1));
+    for _ in 0..2 {
+        assert!(shop.engine.take_baseline(rule.id).await.is_err());
+    }
+    let run = shop.engine.take_baseline(rule.id).await.unwrap().unwrap();
+    assert_eq!(unread(&shop, run, "email").await, (1, 1));
     assert_eq!(sweep(&shop, rule.id).await, [0; 0]);
 }
 

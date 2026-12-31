@@ -1068,10 +1068,10 @@ An edit of the condition of an active rule waits for a baseline too: the
 rows the new condition holds of and the one before did not are recorded, and
 fire nothing. Those the one before held of already, which waited for the
 next sweep, still fire — unless the condition before can no longer be read,
-its field dropped, or its read too slow or refused three times over: which
-rows it held of is not known then, and every row is recorded, as its log
-says. A database that was lost or busy meanwhile counts for none of the
-three. What a
+as it names a fact there is no longer or its read was too slow or refused
+three times over: which rows it held of is not known then, and every row is
+recorded, as its log says. A database that was lost or busy meanwhile counts
+for none of the three. What a
 condition reads is its text, the time zone and the rule's own facts it
 names; an edit of anything else — a text, a recipient, the schedule, a limit
 — records nothing. An edit of the subject, or one that makes a sweep of a
@@ -1082,7 +1082,8 @@ one process however many run: a second or so after the activation, never at
 the schedule's next tick. What enters the state between the commit of the
 activation and that read is recorded with the rest, and does not fire; what
 enters after it, before the first tick, fires at the first tick. Four are
-read at once at most, on half the pool's connections at most, and a slow one
+read at once at most, on half the pool's connections at most — the pool
+needs two or more, for one to be renewed as it is read —, and a slow one
 delays the others only when all of them are. While a rule waits
 (`Rule::awaits_baseline`), no sweep of it runs: a tick that comes due runs
 once it is recorded, and `Engine::sweep` is refused with
@@ -1473,10 +1474,11 @@ answers that owner's events alone) — and returns the rows it would have
 fired for, doing nothing.
 With `History::table_at`, rows are read as they were at each moment, and a
 sweep that fires on entering is tested as if it were activated at `from`:
-the rows its condition held of then fire nothing. Without the subject's
-past which rows those were is not known, and the first tick fires for every
-row the condition holds of now (`Backtest::as_of` is false; the Vue
-package's panel says so).
+the rows its condition held of then fire nothing, a related subject the
+history has no past of being read as it is now. Without the subject's past
+which rows those were is not known, and the first tick fires for every row
+the condition holds of now (`Backtest::as_of` is false; the Vue package's
+panel says so).
 
 `Engine::rule_runs(rule, before, limit)` lists the runs of a rule that
 fired, could not read a row they were set off for or recorded a baseline,

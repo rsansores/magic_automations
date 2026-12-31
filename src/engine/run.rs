@@ -248,7 +248,13 @@ impl Engine {
         let at = At::new(at)
             .in_time_zone(&definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
-        let mut tx = self.pool().begin().await?;
+        let mut conn = self.pool().acquire().await?;
+        if around.run.is_some() {
+            // Cut short, it is no longer the pool's: what cancels its
+            // statement never finds another's.
+            conn.close_on_drop();
+        }
+        let mut tx = conn.begin().await?;
         if let Some(run) = around.run {
             // No `SELECT`: a session may set the transaction's isolation,
             // which it can only before the first.

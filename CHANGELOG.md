@@ -40,8 +40,8 @@ the condition did the same.
 - **An edit of an active sweep's condition** records, the same way, the rows
   the new condition holds of and the one before did not. Those the one
   before held of, waiting for the next sweep, still fire, unless the one
-  before can no longer be read (a field it names dropped, a read too slow or
-  refused three times over): every row is recorded then, and the log says why
+  before can no longer be read (it names a fact there is no longer, or its
+  read was too slow or refused three times over): every row is recorded then, and the log says why
   (`RunOutcome::Recorded`'s `unread`). What a condition
   reads is its text, the time zone and the rule's own facts it names: an
   edit of a text, a recipient, the schedule or a limit records nothing. An

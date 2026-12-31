@@ -7,7 +7,7 @@
 //! whatever happens.
 
 use super::log::{self, key_text};
-use super::run::{hold_all, list, next_run, place_of, read_name, worth_retrying, Around, Stop};
+use super::run::{hold_all, list, next_run, place_of, read_name, Around, Stop};
 use super::{
     lease, Cause, Definition, Engine, Entry, Error, Failure, Rule, RuleId, RunId, RunOutcome,
     Trigger,
@@ -118,11 +118,11 @@ impl Engine {
     /// [`Engine::start`] does every poll, beside its sweeps. An application
     /// that calls it itself does so in a task of its own too: it ends once
     /// every rule that waited as it began was tried, however long one takes
-    /// to read. One that failed is tried again half a minute later, and waits twice as long each time it fails, up to an
-    /// hour ([`Builder::retries`](super::Builder::retries)' waits). A rule
-    /// whose owner [`Owners`](super::Owners) holds back waits until its
-    /// rules run; a kill switch keeps no baseline waiting, as it fires
-    /// nothing.
+    /// to read. One that failed is tried again half a minute later, and
+    /// waits twice as long each time it fails, up to an hour
+    /// ([`Builder::retries`](super::Builder::retries)' waits). A rule whose
+    /// owner [`Owners`](super::Owners) holds back waits until its rules run;
+    /// a kill switch keeps no baseline waiting, as it fires nothing.
     ///
     /// # Errors
     ///
@@ -443,7 +443,7 @@ impl Engine {
             }
             Err(e) => e,
         };
-        let again = worth_retrying(&unread)
+        let again = !matches!(unread, Error::Invalid(_))
             && (!of_its_condition(&unread)
                 || self.unread_before(rule.id, run).await? < MOST_UNREAD);
         if again {
@@ -485,14 +485,17 @@ impl Engine {
     ) -> Result<BTreeSet<String>, Error> {
         let only = condition_of(definition);
         let condition = only.condition.as_deref();
-        let around = Around {
-            shared: &self.shared_now(&rule.owner).await?,
-            owned: &self.owned_now(&rule.owner).await?,
-            past: None,
-            run: Some(run),
-        };
         let mut reading = Reading(self, Some(run));
-        let read = self.read_as_of(rule, &only, condition, &Scope::All, now, &around);
+        let read = async {
+            let around = Around {
+                shared: &self.shared_now(&rule.owner).await?,
+                owned: &self.owned_now(&rule.owner).await?,
+                past: None,
+                run: Some(run),
+            };
+            self.read_as_of(rule, &only, condition, &Scope::All, now, &around)
+                .await
+        };
         let Ok(read) = timeout(LONGEST, read).await else {
             return Err(Error::Failure(Failure::transient(TOO_LONG)));
         };
@@ -590,9 +593,12 @@ fn of_its_condition(error: &Error) -> bool {
     };
     match error {
         sqlx::Error::Database(said) => said.code().is_none_or(|code| {
-            // A connection, a rollback, a shutdown, one connection too many
-            // and a lock.
-            let lost = ["08", "40", "57P", "53300", "55P03"];
+            // A connection, a rollback, a shutdown, the disk or the memory
+            // of the server, one connection too many, a lock, and a replica
+            // its application was moved to.
+            let lost = [
+                "08", "40", "57P", "530", "531", "532", "533", "58", "55P03", "25006",
+            ];
             !lost.iter().any(|class| code.starts_with(class))
         }),
         sqlx::Error::Io(_)
@@ -748,6 +754,22 @@ mod tests {
         .fact(fact("paid", "status == 'paid'"))
         .fact(fact("open", "status == 'open'"))
         .condition("paid > 3")
+    }
+
+    #[test]
+    fn a_database_that_was_lost_says_nothing_of_the_condition() {
+        let lost = [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::Io(std::io::ErrorKind::ConnectionReset.into()),
+        ];
+        for error in lost {
+            assert!(!of_its_condition(&Error::Database(error)));
+        }
+        let asleep = Error::Failure(Failure::transient("the facts' store is asleep"));
+        assert!(!of_its_condition(&asleep));
+        assert!(of_its_condition(&Error::Failure(Failure::transient(
+            TOO_LONG
+        ))));
     }
 
     #[test]
