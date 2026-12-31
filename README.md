@@ -1090,9 +1090,10 @@ delays the others only when all of them are. While a rule waits
 once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
 each time after twice the wait, up to five minutes, and so is one whose rows
-take over 30 minutes to read, given twice as long each time; one that is
-long to read renews its lease, and one its process did not finish is taken
-by another once the lease runs out, in two minutes at most. None ever fires.
+take over 30 minutes to read: a rule whose condition always takes longer is
+never swept, and its log says why. One that is long to read renews its
+lease, and one its process did not finish is taken by another once the lease
+runs out, in two minutes at most. None ever fires.
 An edit, a deactivation or an archive meanwhile cuts the read short, and an
 engine that stops leaves it to the next. An application that calls
 `Engine::sweep_due` itself, without `Engine::start`, calls

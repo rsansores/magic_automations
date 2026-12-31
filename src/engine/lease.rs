@@ -77,28 +77,29 @@ pub(crate) async fn take_tick(
 
 /// Takes `rule` for the run `run` that records its baseline, unless there
 /// is none to record, it is not due by `due` — when that is given — or
-/// another run holds the rule: how often it failed until now, if it took it.
+/// another run holds the rule: whether it took it.
 pub(crate) async fn take_baseline(
     conn: &mut PgConnection,
     rule: RuleId,
     run: RunId,
     due: Option<DateTime<Utc>>,
-) -> Result<Option<i32>, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<bool, sqlx::Error> {
+    let taken = sqlx::query(
         "UPDATE magic_automations.rules \
          SET sweep_run = $2, sweep_until = clock_timestamp() + make_interval(secs => $3) \
          WHERE id = $1 AND active AND archived_at IS NULL \
            AND baseline_at IS NOT NULL \
            AND ($4::timestamptz IS NULL OR baseline_at <= $4) \
-           AND (sweep_until IS NULL OR sweep_until < clock_timestamp()) \
-         RETURNING baseline_tries",
+           AND (sweep_until IS NULL OR sweep_until < clock_timestamp())",
     )
     .bind(rule.0)
     .bind(run.0)
     .bind(BASELINE.as_secs_f64())
     .bind(due)
-    .fetch_optional(conn)
-    .await
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(taken > 0)
 }
 
 /// Renews the lease of `rule` that `run` holds to record its baseline, if it

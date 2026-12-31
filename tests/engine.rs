@@ -8933,7 +8933,7 @@ async fn a_baseline_cut_short_leaves_no_statement_running(pool: PgPool) {
     shop.clock.advance(Duration::from_secs(31 * 60));
     pass(31 * 60).await;
     let why = ended(reading).await.unwrap_err().to_string();
-    assert!(why.contains("too long"), "{why}");
+    assert!(why.contains("over 30 minutes"), "{why}");
     endless(&shop.pool, 0).await;
     let run = shop.engine.rule_runs(rule, None, 1).await.unwrap()[0];
     let log = shop.engine.log(run).await.unwrap();
