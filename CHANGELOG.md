@@ -28,7 +28,7 @@ the condition did the same.
   Until it is recorded no sweep of the rule runs: a tick that comes due waits,
   and `Engine::sweep` is refused with **`Error::BaselinePending`**. One that
   fails is logged and tried again after `Builder::retries`' waits, doubling
-  up to the longest, one that takes over 30 minutes to read included; one
+  up to five minutes, one that takes over 30 minutes to read included; one
   its process did not finish is taken by another when its lease runs out,
   and an edit, a deactivation or an archive meanwhile cuts it short; none of
   them fires. The engine reads four at once at most, on half the pool's
@@ -41,9 +41,9 @@ the condition did the same.
 - **An edit of an active sweep's condition** records, the same way, the rows
   the new condition holds of and the one before did not. Those the one
   before held of, waiting for the next sweep, still fire, unless the one
-  before can no longer be read (it names a fact there is no longer, or its
-  read was too slow or refused three times over): every row is recorded then, and the log says why
-  (`RunOutcome::Recorded`'s `unread`). What a condition
+  before could not be read three times over (too slow, refused by the
+  database or naming a fact there is no longer): every row is recorded then,
+  and the log says why (`RunOutcome::Recorded`'s `unread`). What a condition
   reads is its text, the time zone and the rule's own facts it names: an
   edit of a text, a recipient, the schedule or a limit records nothing. An
   edit of the subject, or one that makes a sweep of a rule that was none,
@@ -83,8 +83,8 @@ the condition did the same.
 What it does not do:
 
 - What enters the state between the activation's commit and the baseline's
-  read — a second or so, more when the engine is not running — is recorded
-  with the rest and does not fire. What enters after it, before the first
+  read — a second or so, more when the engine is not running or the rows
+  could not be read, until they are — is recorded with the rest and does not fire. What enters after it, before the first
   tick, fires.
 - Only the rule's own edits are compared. When a shared fact or an owner's
   fact a condition names changes so that it holds of more rows, be it in the

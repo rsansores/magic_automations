@@ -8367,8 +8367,11 @@ async fn a_condition_whose_last_one_no_longer_reads_records_every_row(pool: PgPo
         .execute(&shop.pool)
         .await
         .unwrap();
+    // Refused by the database, then by the facts there are.
     for _ in 0..2 {
         assert!(shop.engine.take_baseline(rule.id).await.is_err());
+        let facts = Facts::new(Catalog::introspect(&shop.pool, ROLE).await.unwrap());
+        shop.engine.set_facts(facts);
     }
     let run = shop.engine.take_baseline(rule.id).await.unwrap().unwrap();
     assert_eq!(unread(&shop, run, "email").await, (1, 1));

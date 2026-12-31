@@ -1042,7 +1042,8 @@ impl Builder {
     /// — and how long it waits before each retry: `first` (30 s by
     /// default), doubling, up to `longest` (an hour). A sweep's baseline
     /// that fails ([`Engine::take_baselines`]) is tried until it is
-    /// recorded, and waits as long: its rule is not swept meanwhile.
+    /// recorded, and waits as long, up to five minutes: its rule is not
+    /// swept meanwhile.
     #[must_use]
     pub fn retries(mut self, attempts: u16, first: Duration, longest: Duration) -> Self {
         self.settings.attempts = i32::from(attempts.max(1));

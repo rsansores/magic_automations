@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 use tokio::task::{JoinError, JoinSet};
-use tokio::time::timeout;
+use tokio::time::{timeout_at, Instant};
 
 /// What activating a sweep that fires on entering does with the rows its
 /// condition holds of already ([`Engine::activate`]). It says nothing to a
@@ -57,11 +57,15 @@ const AT_ONCE: u32 = 4;
 /// given up on.
 const MOST_UNREAD: i32 = 3;
 
+/// How long a baseline that failed waits to be tried again, at most: what
+/// enters the state meanwhile is recorded with the rest, and does not fire.
+const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+
 /// How often a baseline being read renews its lease, and looks whether the
 /// rule is still its own.
 const LOOK: Duration = Duration::from_secs(10);
 
-/// How long the rows of a condition may take to read before the read is cut
+/// How long the rows of a baseline may take to read before the read is cut
 /// short, as one that failed: longer, its connection is taken for lost, or
 /// its condition for one no sweep could read either.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
@@ -89,7 +93,7 @@ impl Engine {
     /// that calls it itself does so in a task of its own too: it ends once
     /// every rule that waited as it began was tried, however long one takes
     /// to read. One that failed is tried again half a minute later, and
-    /// waits twice as long each time it fails, up to an hour
+    /// waits twice as long each time it fails, up to five minutes
     /// ([`Builder::retries`](super::Builder::retries)' waits). A rule whose
     /// owner [`Owners`](super::Owners) holds back waits until its rules run;
     /// a kill switch keeps no baseline waiting, as it fires nothing.
@@ -196,7 +200,8 @@ impl Engine {
     /// another process records it, or when the rule was edited, deactivated
     /// or archived meanwhile, or a shared fact it names renamed: nothing of
     /// what was read is kept then, and [`Rule::awaits_baseline`] says
-    /// whether it still waits. As a sweep asked for, it is not held back by [`Owners`](super::Owners).
+    /// whether it still waits. As a sweep asked for, it is not held back by
+    /// [`Owners`](super::Owners).
     ///
     /// # Errors
     ///
@@ -426,9 +431,8 @@ impl Engine {
             }
             Some(Err(e)) => e,
         };
-        let again = !matches!(unread, Error::Invalid(_))
-            && (!of_its_condition(&unread)
-                || self.unread_before(rule.id, run).await? < MOST_UNREAD);
+        let again =
+            !of_its_condition(&unread) || self.unread_before(rule.id, run).await? < MOST_UNREAD;
         if again {
             return Err(unread);
         }
@@ -472,7 +476,8 @@ impl Engine {
             let shared = self.shared_now(&rule.owner).await?;
             Ok((shared, self.owned_now(&rule.owner).await?))
         };
-        let (shared, owned) = in_time(owners).await?;
+        let until = Instant::now() + LONGEST;
+        let (shared, owned) = in_time(until, owners).await?;
         let around = Around {
             shared: &shared,
             owned: &owned,
@@ -480,11 +485,14 @@ impl Engine {
         };
         let mut reading = Reading::by(run, self.pool()).await?;
         let read = async {
-            let mut tx = in_time(self.opened(&mut reading.conn, rule, Some(run))).await?;
-            let holds = self.held_in(&mut tx, &rule.definition, &around, now);
+            let opened = self.opened(&mut reading.conn, rule, Some(run));
+            let mut tx = in_time(until, opened).await?;
+            let holds = self.held_in(&mut tx, &rule.definition, &around, (now, until));
             let holds = holds.await?;
             let before = match previous {
-                Some(previous) => Some(self.held_in(&mut tx, previous, &around, now).await),
+                Some(previous) => {
+                    Some(self.held_in(&mut tx, previous, &around, (now, until)).await)
+                }
                 None => None,
             };
             Ok((holds, before))
@@ -498,19 +506,19 @@ impl Engine {
         read
     }
 
-    /// The rows the condition of `definition` holds of at `now`, read in the
-    /// transaction `conn` is in.
+    /// The rows the condition of `definition` holds of at `now`, read by
+    /// `until` in the transaction `conn` is in.
     async fn held_in(
         &self,
         conn: &mut PgConnection,
         definition: &Definition,
         around: &Around<'_>,
-        now: SystemTime,
+        (now, until): (SystemTime, Instant),
     ) -> Result<BTreeSet<String>, Error> {
         let only = condition_of(definition);
         let condition = only.condition.as_deref();
         let read = self.read_in(conn, &only, condition, &Scope::All, now, around);
-        let (rows, _) = in_time(read).await?;
+        let (rows, _) = in_time(until, read).await?;
         let holds = rows.iter().filter(|r| r.holds());
         Ok(holds.map(|r| key_text(r.key())).collect())
     }
@@ -552,7 +560,7 @@ impl Engine {
              WHERE id = $1",
         )
         .bind(rule.0)
-        .bind(clamped(now + self.backoff(tries)))
+        .bind(clamped(now + self.backoff(tries).min(LONGEST_WAIT)))
         .bind(&reason)
         .bind(tries)
         .execute(&mut *tx)
@@ -592,9 +600,12 @@ impl Engine {
     }
 }
 
-/// What `read` comes to, if it does before [`LONGEST`].
-async fn in_time<T>(read: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
-    timeout(LONGEST, read)
+/// What `read` comes to, if it does before `until`.
+async fn in_time<T>(
+    until: Instant,
+    read: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    timeout_at(until, read)
         .await
         .unwrap_or_else(|_| Err(Error::Failure(Failure::transient(TOO_LONG))))
 }
