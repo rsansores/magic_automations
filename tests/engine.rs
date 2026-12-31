@@ -5302,7 +5302,9 @@ async fn a_database_of_version_1_is_upgraded_with_its_rules(pool: PgPool) {
 
 /// A database of version 5 lists, among the runs that could not read a
 /// row, those its log already says so of — finished or not, at their first
-/// row not read — and no other.
+/// row not read — and no other. Its rows are of a time to come: TimescaleDB
+/// compresses those a week old by itself, and that and the steps' indexes
+/// deadlock.
 #[sqlx::test(migrations = false)]
 async fn a_database_of_version_5_finds_its_unread_runs_in_its_log(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
@@ -5317,14 +5319,14 @@ async fn a_database_of_version_5_finds_its_unread_runs_in_its_log(pool: PgPool) 
         r#"INSERT INTO magic_automations.rules (owner, name, version, active, created_at)
            VALUES ('acme', 'Paid', 2, true, now());
            INSERT INTO magic_automations.log (at, run, rule_id, version, subject, entry) VALUES
-               ('2026-12-01Z', 7, 1, 2, '98', '{"kind": "not_readable"}'),
-               ('2026-12-01T01:00Z', 7, 1, 2, '99', '{"kind": "not_readable"}'),
-               ('2026-12-01T02:00Z', 7, 1, 2, NULL,
+               ('2126-12-01Z', 7, 1, 2, '98', '{"kind": "not_readable"}'),
+               ('2126-12-01T01:00Z', 7, 1, 2, '99', '{"kind": "not_readable"}'),
+               ('2126-12-01T02:00Z', 7, 1, 2, NULL,
                 '{"kind": "finished", "evaluated": 0, "not_readable": 2, "fired": 0, "outcome": {"kind": "completed"}}'),
-               ('2026-12-04Z', 10, 1, 2, '97', '{"kind": "not_readable"}'),
-               ('2026-12-02Z', 8, 1, 2, NULL,
+               ('2126-12-04Z', 10, 1, 2, '97', '{"kind": "not_readable"}'),
+               ('2126-12-02Z', 8, 1, 2, NULL,
                 '{"kind": "finished", "evaluated": 1, "fired": 0, "outcome": {"kind": "completed"}}'),
-               ('2026-12-03Z', 9, 1, 2, NULL,
+               ('2126-12-03Z', 9, 1, 2, NULL,
                 '{"kind": "finished", "evaluated": 1, "not_readable": 0, "fired": 1, "outcome": {"kind": "completed"}}')"#,
     )
     .execute(&pool)
@@ -5340,12 +5342,12 @@ async fn a_database_of_version_5_finds_its_unread_runs_in_its_log(pool: PgPool) 
     assert_eq!(
         unread,
         [
-            (1, 2, 7, Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap()),
+            (1, 2, 7, Utc.with_ymd_and_hms(2126, 12, 1, 0, 0, 0).unwrap()),
             (
                 1,
                 2,
                 10,
-                Utc.with_ymd_and_hms(2026, 12, 4, 0, 0, 0).unwrap()
+                Utc.with_ymd_and_hms(2126, 12, 4, 0, 0, 0).unwrap()
             ),
         ]
     );
