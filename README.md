@@ -1090,16 +1090,17 @@ delays the others only when all of them are. While a rule waits
 once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
 each time after twice the wait, up to five minutes, and so is one whose rows
-take over 30 minutes to read; one that is long to read renews its lease, and
-one its process did not finish is taken by another once the lease runs out,
-in two minutes at most. None ever fires. An edit, a deactivation or an
-archive meanwhile cuts the read short, and an engine that stops leaves it to
-the next. An application that calls `Engine::sweep_due` itself, without
-`Engine::start`, calls `Engine::take_baselines` too, in a task of its own:
-it ends once every rule that waited was tried. `Engine::take_baseline(rule)`
-records it at once — what a test calls after it activates, and an
-application before it sweeps a rule on request while `Owners` holds its
-owner back — and `Engine::take_baselines` every one that waits.
+take over 30 minutes to read, given twice as long each time; one that is
+long to read renews its lease, and one its process did not finish is taken
+by another once the lease runs out, in two minutes at most. None ever fires.
+An edit, a deactivation or an archive meanwhile cuts the read short, and an
+engine that stops leaves it to the next. An application that calls
+`Engine::sweep_due` itself, without `Engine::start`, calls
+`Engine::take_baselines` too, in a task of its own: it ends once every rule
+that waited was tried. `Engine::take_baseline(rule)` records it at once —
+what a test calls after it activates, and an application before it sweeps a
+rule on request while `Owners` holds its owner back — and
+`Engine::take_baselines` every one that waits.
 
 Its run logs what asked for it (`Cause::Baseline`) and how many rows it
 recorded (`RunOutcome::Recorded`), and is listed among the rule's

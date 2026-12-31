@@ -20,20 +20,22 @@ the condition did the same.
 - **A sweep's baseline.** The activation only marks the rule, in the
   application's transaction, and reads no row there. The engine records the
   rows in a pass of its own (**`Engine::take_baselines`**, which
-  `Engine::start` runs every poll, apart from the sweeps and the jobs):
-  read in the rule's `Session` as a sweep reads them, under the rule's sweep
+  `Engine::start` runs every poll, apart from the sweeps and the jobs): read
+  in the rule's `Session` as a sweep reads them, under the rule's sweep
   lease, by one process however many run. It makes no firing and no job,
-  counts for no limit and asks the AI nothing. **`Engine::take_baseline(rule)`**
-  records one now, and **`Rule::awaits_baseline`** says whether a rule waits.
-  Until it is recorded no sweep of the rule runs: a tick that comes due waits,
-  and `Engine::sweep` is refused with **`Error::BaselinePending`**. One that
+  counts for no limit and asks the AI nothing.
+  **`Engine::take_baseline(rule)`** records one now, and
+  **`Rule::awaits_baseline`** says whether a rule waits. Until it is
+  recorded no sweep of the rule runs: a tick that comes due waits, and
+  `Engine::sweep` is refused with **`Error::BaselinePending`**. One that
   fails is logged and tried again after `Builder::retries`' waits, doubling
-  up to five minutes, one that takes over 30 minutes to read included; one
-  its process did not finish is taken by another when its lease runs out,
-  and an edit, a deactivation or an archive meanwhile cuts it short; none of
-  them fires. The engine reads four at once at most, on half the pool's
-  connections at most, and only of owners `Owners` does not hold back;
-  `take_baseline`, as a sweep asked for, does not ask it.
+  up to five minutes, one that takes over 30 minutes to read included, and
+  given twice as long; one its process did not finish is taken by another
+  when its lease runs out, and an edit, a deactivation or an archive
+  meanwhile cuts it short; none of them fires. The engine reads four at once
+  at most, on half the pool's connections at most, and only of owners
+  `Owners` does not hold back; `take_baseline`, as a sweep asked for, does
+  not ask it.
 - **A sweep under way as its rule's condition is edited**, or whether it
   fires at every run, ends as `RunOutcome::Superseded` before it records what
   it read, where it did only before it fired; and `Engine::sweep` of a rule
@@ -84,8 +86,8 @@ What it does not do:
 
 - What enters the state between the activation's commit and the baseline's
   read — a second or so, more when the engine is not running or the rows
-  could not be read, until they are — is recorded with the rest and does not fire. What enters after it, before the first
-  tick, fires.
+  could not be read, until they are — is recorded with the rest and does not
+  fire. What enters after it, before the first tick, fires.
 - Only the rule's own edits are compared. When a shared fact or an owner's
   fact a condition names changes so that it holds of more rows, be it in the
   save that edits the rule, those rows fire at the next sweep, as before.

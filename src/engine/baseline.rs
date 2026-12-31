@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 use tokio::task::{JoinError, JoinSet};
-use tokio::time::{timeout_at, Instant};
+use tokio::time::timeout;
 
 /// What activating a sweep that fires on entering does with the rows its
 /// condition holds of already ([`Engine::activate`]). It says nothing to a
@@ -65,13 +65,22 @@ const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
 /// rule is still its own.
 const LOOK: Duration = Duration::from_secs(10);
 
-/// How long the rows of a baseline may take to read before the read is cut
-/// short, as one that failed: longer, its connection is taken for lost, or
-/// its condition for one no sweep could read either.
+/// How long the rows of a condition may take to read before the read is cut
+/// short, as one that failed, its connection taken for lost: twice as long
+/// each time its baseline failed, so that one long to read is read at last.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
 
-/// Why a read that took [`LONGEST`] failed.
-const TOO_LONG: &str = "the rows its condition holds of took over 30 minutes to read";
+/// Why a read cut short for its length failed.
+const TOO_LONG: &str = "the rows its condition holds of took too long to read";
+
+/// A read of a baseline, or of a count: the run it is of, the moment it is
+/// of, and how long it may take.
+#[derive(Clone, Copy)]
+struct Attempt {
+    run: RunId,
+    now: SystemTime,
+    limit: Duration,
+}
 
 /// What sets a rule's baseline as one that never failed.
 pub(crate) const UNTRIED: &str = "baseline_error = NULL, baseline_tries = 0, baseline_unread = 0";
@@ -243,7 +252,12 @@ impl Engine {
     pub async fn count_holding(&self, rule: RuleId) -> Result<u64, Error> {
         let rule = self.rule(rule).await?;
         let run = next_run(&mut *self.pool().acquire().await?).await?;
-        let (rows, _) = self.rows_held(&rule, None, run, self.now()).await?;
+        let attempt = Attempt {
+            run,
+            now: self.now(),
+            limit: LONGEST,
+        };
+        let (rows, _) = self.rows_held(&rule, None, attempt).await?;
         Ok(count(&rows))
     }
 
@@ -273,15 +287,18 @@ impl Engine {
     ) -> Result<Option<RunId>, Error> {
         let mut conn = self.pool().acquire().await?;
         let run = next_run(&mut conn).await?;
-        if !lease::take_baseline(&mut conn, rule, run, due.map(clamped)).await? {
+        let taken = lease::take_baseline(&mut conn, rule, run, due.map(clamped)).await?;
+        let Some(tries) = taken else {
             return Ok(None);
-        }
+        };
         drop(conn);
         let now = self.now();
+        let limit = LONGEST * 2_u32.pow(tries.clamp(0, 10).unsigned_abs());
+        let attempt = Attempt { run, now, limit };
         // Read apart, so that a read that panics still frees its rule and
         // says how it ended, and one of no more use is cut short.
         let engine = self.clone();
-        let mut reading = tokio::spawn(async move { engine.reads(rule, run, now).await });
+        let mut reading = tokio::spawn(async move { engine.reads(rule, attempt).await });
         let read = loop {
             let useless = tokio::select! {
                 read = &mut reading => break ended(read),
@@ -335,18 +352,13 @@ impl Engine {
         })
     }
 
-    /// The rule `run` holds, and the rows of its baseline; none when it was
+    /// The rule `attempt`'s run holds, and the rows of its baseline; none when it was
     /// changed under the read.
-    async fn reads(
-        &self,
-        rule: RuleId,
-        run: RunId,
-        now: SystemTime,
-    ) -> Result<Option<(Rule, Found)>, Error> {
+    async fn reads(&self, rule: RuleId, attempt: Attempt) -> Result<Option<(Rule, Found)>, Error> {
         // Read once the lease is taken: whatever changes of the rule after
         // changes its version, its renames or its lease.
         let rule = self.rule(rule).await?;
-        match self.found(&rule, run, now).await {
+        match self.found(&rule, attempt).await {
             Ok(found) => Ok(Some((rule, found))),
             // What a rename changed under the read is no failure: the next
             // pass reads the rule as it is. A change of any other kind takes
@@ -405,15 +417,15 @@ impl Engine {
         Ok(true)
     }
 
-    /// The rows `rule`'s condition holds of at `now`, and those of them the
-    /// condition what is held is of does not.
-    async fn found(&self, rule: &Rule, run: RunId, now: SystemTime) -> Result<Found, Error> {
+    /// The rows `rule`'s condition holds of, and those of them the condition
+    /// what is held is of does not.
+    async fn found(&self, rule: &Rule, attempt: Attempt) -> Result<Found, Error> {
         let from = compared_with(rule);
         let previous = match from {
             Some(from) => Some(version(&mut *self.pool().acquire().await?, rule.id, from).await?),
             None => None,
         };
-        let (holds, before) = self.rows_held(rule, previous.as_ref(), run, now).await?;
+        let (holds, before) = self.rows_held(rule, previous.as_ref(), attempt).await?;
         let unread = match before {
             None => {
                 return Ok(Found {
@@ -431,10 +443,13 @@ impl Engine {
             }
             Some(Err(e)) => e,
         };
-        let again =
-            !of_its_condition(&unread) || self.unread_before(rule.id, run).await? < MOST_UNREAD;
-        if again {
+        if !of_its_condition(&unread) {
             return Err(unread);
+        }
+        if self.unread_before(rule.id, attempt.run).await? < MOST_UNREAD {
+            // Not of the condition there is now, which its log would say.
+            let reason = format!("the condition before the edit could not be read: {unread}");
+            return Err(Error::Failure(Failure::transient(reason)));
         }
         // What it read is gone, or it is too slow to be read: which rows it
         // held of cannot be known, and none fires for not knowing it.
@@ -460,39 +475,36 @@ impl Engine {
         Ok(failures.unwrap_or(0))
     }
 
-    /// The rows `rule`'s condition holds of at `now`, read as a sweep reads
-    /// them, by `run`; and those the condition of `previous` does, if given,
-    /// at the same moment: one that left it for the other between two reads
-    /// would be in neither. A read that takes [`LONGEST`] fails, and one
-    /// dropped before its end is cancelled in the database too.
+    /// The rows `rule`'s condition holds of, read as a sweep reads them, by
+    /// `attempt`; and those the condition of `previous` does, if given, at
+    /// the same moment: one that left it for the other between two reads
+    /// would be taken for one that entered. A read that takes too long
+    /// fails, and one dropped before its end is cancelled in the database
+    /// too.
     async fn rows_held(
         &self,
         rule: &Rule,
         previous: Option<&Definition>,
-        run: RunId,
-        now: SystemTime,
+        attempt: Attempt,
     ) -> Result<(BTreeSet<String>, Option<Result<BTreeSet<String>, Error>>), Error> {
         let owners = async {
             let shared = self.shared_now(&rule.owner).await?;
             Ok((shared, self.owned_now(&rule.owner).await?))
         };
-        let until = Instant::now() + LONGEST;
-        let (shared, owned) = in_time(until, owners).await?;
+        let (shared, owned) = in_time(attempt.limit, owners).await?;
         let around = Around {
             shared: &shared,
             owned: &owned,
             past: None,
         };
-        let mut reading = Reading::by(run, self.pool()).await?;
+        let mut reading = Reading::by(attempt.run, self.pool()).await?;
         let read = async {
-            let opened = self.opened(&mut reading.conn, rule, Some(run));
-            let mut tx = in_time(until, opened).await?;
-            let holds = self.held_in(&mut tx, &rule.definition, &around, (now, until));
+            let opened = self.opened(&mut reading.conn, rule, Some(attempt.run));
+            let mut tx = in_time(attempt.limit, opened).await?;
+            let holds = self.held_in(&mut tx, &rule.definition, &around, attempt);
             let holds = holds.await?;
             let before = match previous {
-                Some(previous) => {
-                    Some(self.held_in(&mut tx, previous, &around, (now, until)).await)
-                }
+                Some(previous) => Some(self.held_in(&mut tx, previous, &around, attempt).await),
                 None => None,
             };
             Ok((holds, before))
@@ -506,19 +518,19 @@ impl Engine {
         read
     }
 
-    /// The rows the condition of `definition` holds of at `now`, read by
-    /// `until` in the transaction `conn` is in.
+    /// The rows the condition of `definition` holds of, read by `attempt` in
+    /// the transaction `conn` is in.
     async fn held_in(
         &self,
         conn: &mut PgConnection,
         definition: &Definition,
         around: &Around<'_>,
-        (now, until): (SystemTime, Instant),
+        Attempt { now, limit, .. }: Attempt,
     ) -> Result<BTreeSet<String>, Error> {
         let only = condition_of(definition);
         let condition = only.condition.as_deref();
         let read = self.read_in(conn, &only, condition, &Scope::All, now, around);
-        let (rows, _) = in_time(until, read).await?;
+        let (rows, _) = in_time(limit, read).await?;
         let holds = rows.iter().filter(|r| r.holds());
         Ok(holds.map(|r| key_text(r.key())).collect())
     }
@@ -600,17 +612,17 @@ impl Engine {
     }
 }
 
-/// What `read` comes to, if it does before `until`.
+/// What `read` comes to, if it does within `limit`.
 async fn in_time<T>(
-    until: Instant,
+    limit: Duration,
     read: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
-    timeout_at(until, read)
+    timeout(limit, read)
         .await
         .unwrap_or_else(|_| Err(Error::Failure(Failure::transient(TOO_LONG))))
 }
 
-/// Whether `error` is that of a read that took [`LONGEST`].
+/// Whether `error` is that of a read cut short for its length.
 fn took_too_long(error: &Error) -> bool {
     matches!(error, Error::Failure(failure) if failure.reason() == TOO_LONG)
 }
@@ -664,11 +676,11 @@ fn ended<T>(read: Result<Result<Option<T>, Error>, JoinError>) -> Result<Option<
     }
 }
 
-/// A baseline whose task ended before it could say how.
+/// A baseline whose task ended before it could say how: the same each time,
+/// for its rule's log to say it once.
 fn cut_short(e: &JoinError) -> Error {
-    Error::Failure(Failure::transient(format!(
-        "the rule's baseline failed before its end was recorded ({e})"
-    )))
+    tracing::error!("automations: a baseline's task failed: {e}");
+    Error::Failure(Failure::transient("it panicked"))
 }
 
 /// What the edit of `previous` to `next` leaves of what is held: the version

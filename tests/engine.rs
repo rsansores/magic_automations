@@ -8933,7 +8933,7 @@ async fn a_baseline_cut_short_leaves_no_statement_running(pool: PgPool) {
     shop.clock.advance(Duration::from_secs(31 * 60));
     pass(31 * 60).await;
     let why = ended(reading).await.unwrap_err().to_string();
-    assert!(why.contains("over 30 minutes"), "{why}");
+    assert!(why.contains("too long"), "{why}");
     endless(&shop.pool, 0).await;
     let run = shop.engine.rule_runs(rule, None, 1).await.unwrap()[0];
     let log = shop.engine.log(run).await.unwrap();
@@ -8961,6 +8961,23 @@ async fn an_edit_undone_as_its_baseline_is_read_is_swept_at_once(pool: PgPool) {
     gate.open();
     assert_eq!(reading.await.unwrap().unwrap(), None);
     assert_eq!(held_of(&shop.pool, rule.id).await, ["[2]"]);
+}
+
+/// A baseline that fails the same way each time is said once, a panic of the
+/// session it is read in among them.
+#[sqlx::test]
+async fn a_baseline_that_panics_each_time_is_listed_once(pool: PgPool) {
+    let shop = shop(pool).await;
+    let rule = activated(&shop, "Overdue", overdue()).await;
+    let always = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let engine = read_by(&shop, shop.pool.clone(), Panics(always.clone())).await;
+    for _ in 0..3 {
+        always.store(true, Ordering::SeqCst);
+        let failed = engine.take_baseline(rule.id).await.unwrap_err();
+        assert!(failed.to_string().contains("it panicked"));
+    }
+    let runs = shop.engine.rule_runs(rule.id, None, 10).await.unwrap();
+    assert_eq!(runs.len(), 1);
 }
 
 /// A baseline another process failed since this one listed it waits as long
