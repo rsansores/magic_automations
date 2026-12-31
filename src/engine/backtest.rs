@@ -2,6 +2,7 @@
 //! over a period, its guards applied, and nothing done — no job, no log,
 //! no AI asked.
 
+use super::baseline::condition_of;
 use super::check;
 use super::log::{key_text, plain};
 use super::run::{held, prepare_query, Around};
@@ -141,7 +142,11 @@ pub struct Backtest {
     /// Whether the rule's subject was read as it was at each moment
     /// ([`History::table_at`](super::History::table_at)); otherwise as it
     /// is now, aggregations alone by their time. A related subject the
-    /// history has no past of is read as it is now either way.
+    /// history has no past of is read as it is now either way: a row that is
+    /// in the state for what it is now was in it from the start. Of a sweep
+    /// that fires on entering read as it is now, the firings hold the rows
+    /// its condition held of before the period, which an activation at its
+    /// start would have recorded without firing.
     pub as_of: bool,
 }
 
@@ -173,19 +178,24 @@ struct Moment {
 impl Engine {
     /// Tests `rule`'s current version against the period from `from` up to
     /// `to`: the rows it would have fired for, each time, had it been
-    /// active — a sweep rule at each tick of its schedule, firing when a
-    /// row entered the state, or for every row in it for one that fires at
-    /// every run; an event rule at each event the
+    /// activated at `from` — a sweep rule at each tick of its schedule,
+    /// firing when a row entered the state, or for every row in it for one
+    /// that fires at every run; an event rule at each event the
     /// [`History`](super::History) has of the period for the rule's owner
     /// ([`History::events`](super::History::events)). Its cooldown, its
     /// most per hour and its most per run hold it back as they would have.
     /// Rows are read as the history has them at each moment
     /// ([`History::table_at`](super::History::table_at)), as they are now
-    /// without one, aggregations by their time in either case. The shared
-    /// facts it names are as its owner shares them now
-    /// ([`SharedFacts`](super::SharedFacts)): a backtest says what a rule
-    /// as it is would have done. A rule run only when asked has no moment
-    /// of its own: it fires for nothing.
+    /// without one, aggregations by their time in either case. A sweep that
+    /// fires on entering fires nothing for the rows its condition held of
+    /// at `from`, as one activated then would not
+    /// ([`Existing::Skip`](super::Existing::Skip)) — where the history has
+    /// its subject's past: without it, which rows those were is not known,
+    /// and the first moment fires for every row its condition holds of
+    /// ([`Backtest::as_of`]). The shared facts it names are as its owner
+    /// shares them now ([`SharedFacts`](super::SharedFacts)): a backtest
+    /// says what a rule as it is would have done. A rule run only when asked
+    /// has no moment of its own: it fires for nothing.
     ///
     /// # Errors
     ///
@@ -229,7 +239,19 @@ impl Engine {
         let definition = &rule.definition;
         let guards = &definition.guards;
         let entering = definition.trigger.fires_on_entering();
+        let as_of = past
+            .as_ref()
+            .is_some_and(|p| p.contains_key(&definition.subject));
         let mut holding = BTreeSet::new();
+        if entering && as_of && !moments.is_empty() {
+            let only = condition_of(definition);
+            let condition = only.condition.as_deref();
+            let (rows, _) = self
+                .read_as_of(&rule, &only, condition, &Scope::All, from, &around)
+                .await?;
+            let held = rows.iter().filter(|r| r.holds());
+            holding.extend(held.map(|r| key_text(r.key())));
+        }
         let mut last = BTreeMap::new();
         let mut hour: VecDeque<SystemTime> = VecDeque::new();
         let mut firings = Vec::new();
@@ -294,9 +316,7 @@ impl Engine {
             moments: moments.len(),
             firings,
             asks_ai: definition.ask.is_some(),
-            as_of: past
-                .as_ref()
-                .is_some_and(|p| p.contains_key(&definition.subject)),
+            as_of,
         })
     }
 

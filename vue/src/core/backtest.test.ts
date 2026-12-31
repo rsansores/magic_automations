@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import backtest from './contract/fixtures/backtest.js'
 import rules from './contract/fixtures/rules.js'
+import type { Definition } from './contract/types.js'
 import { backtestSummary } from './backtest.js'
 
 describe('a backtest', () => {
@@ -30,6 +31,22 @@ describe('a backtest', () => {
     const asking = backtestSummary({ ...backtest, asks_ai: true }, rules[0]!.definition)
     expect(asking.actions.every((a) => a.atMost)).toBe(true)
     expect(backtestSummary(backtest).actions).toEqual([])
+  })
+
+  it('counts the rows there were before the period only of a sweep on entering read as it is now', () => {
+    const { definition } = rules[0]!
+    expect(definition.trigger).toMatchObject({ on: 'sweep' })
+    const now = { ...backtest, as_of: false }
+    expect(backtestSummary(now, definition).existing).toBe(true)
+    expect(backtestSummary(backtest, definition).existing).toBe(false)
+    expect(backtestSummary(now).existing).toBe(false)
+    expect(backtestSummary({ ...now, firings: [] }, definition).existing).toBe(false)
+    const every: Definition = {
+      ...definition,
+      trigger: { on: 'sweep', schedule: 'every 1h', fires: 'every_run' },
+    }
+    expect(backtestSummary(now, every).existing).toBe(false)
+    expect(backtestSummary(now, { ...definition, trigger: { on: 'manual' } }).existing).toBe(false)
   })
 
   it('of nothing fired has no row', () => {

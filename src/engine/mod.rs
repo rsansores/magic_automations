@@ -18,7 +18,7 @@
 //! ([`History`]).
 //!
 //! ```no_run
-//! use magic_automations::engine::{self, Action, Definition, Engine, Trigger};
+//! use magic_automations::engine::{self, Action, Definition, Engine, Existing, Trigger};
 //! use magic_automations::{Catalog, Facts};
 //!
 //! # async fn run(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
@@ -36,7 +36,7 @@
 //!         Some("ann"),
 //!     )
 //!     .await?;
-//! engine.activate(rule.id).await?;
+//! engine.activate(rule.id, Existing::Skip).await?;
 //!
 //! let running = engine.start().await?;
 //! // … events handed to `engine.handle`, or the `jetstream` feature's listener …
@@ -46,6 +46,7 @@
 //! ```
 
 mod backtest;
+mod baseline;
 pub(crate) mod check;
 mod definition;
 mod delivery;
@@ -57,6 +58,7 @@ pub mod jetstream;
 pub(crate) mod jobs;
 mod lease;
 pub(crate) mod log;
+mod reading;
 mod rules;
 mod run;
 mod schema;
@@ -69,6 +71,7 @@ mod view;
 pub(crate) mod contract_tests;
 
 pub use backtest::{Backtest, Explain, Firing, PlanSummary};
+pub use baseline::Existing;
 pub use check::{Invalid, InvalidCode, Unlisted, UnlistedKind, LONGEST_NAME};
 pub use definition::{
     Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, EventKey, Guards,
@@ -186,12 +189,28 @@ pub struct Rule {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub(crate) renames: i32,
+    /// The version whose condition what is kept as held holds of, when it
+    /// is not this one's; 0 for none.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub(crate) holding_of: Option<i32>,
+    /// Whether its baseline is to be recorded.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub(crate) baseline: bool,
 }
 
 impl Rule {
     /// Whether it is archived.
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
+    }
+
+    /// Whether the rows its condition held of already, when it was
+    /// activated or its condition edited, are not recorded yet: no sweep of
+    /// it runs until they are ([`Engine::take_baseline`]).
+    pub fn awaits_baseline(&self) -> bool {
+        self.baseline
     }
 }
 
@@ -342,6 +361,11 @@ pub enum Error {
     /// Another sweep of the rule runs: one sweep of a rule runs at a time.
     #[error("a sweep of rule {0} runs already")]
     Sweeping(RuleId),
+    /// The rows the rule's condition held of already, when it was
+    /// activated or its condition edited, are not recorded yet
+    /// ([`Engine::take_baseline`]): it is swept once they are.
+    #[error("rule {0} is not swept until the rows its condition held of already are recorded")]
+    BaselinePending(RuleId),
     /// The owner has a live rule of that name already.
     #[error("`{owner}` has a rule named `{name}` already")]
     NameTaken {
@@ -805,9 +829,11 @@ impl Engine {
         &self.0.pool
     }
 
-    /// Sweeps what is due and runs the jobs that are, every poll, until
-    /// stopped: in as many processes as the application runs, each sweep
-    /// and each job taken by one.
+    /// Records the baselines due ([`Engine::take_baselines`]), sweeps what
+    /// is due and runs the jobs that are, every poll, until stopped: in as
+    /// many processes as the application runs, each baseline, each sweep
+    /// and each job taken by one. The three run apart, so that a long sweep
+    /// delays neither the jobs nor the baseline of a rule just activated.
     ///
     /// # Errors
     ///
@@ -819,6 +845,16 @@ impl Engine {
         // rows — what it had not decided enters at the next tick — and a
         // batch of jobs once its jobs are done, so that none is left running.
         let stopping = run::Stop::on(stopped.clone());
+        let until = stopping.clone();
+        let recorder = self.every_poll(stopped.clone(), move |engine| {
+            let until = until.clone();
+            async move {
+                if let Err(e) = engine.take_baselines_until(&until).await {
+                    tracing::warn!("automations: a pass over the baselines due failed: {e}");
+                }
+                false
+            }
+        });
         let sweeper = self.every_poll(stopped.clone(), move |engine| {
             let stopping = stopping.clone();
             async move {
@@ -843,12 +879,12 @@ impl Engine {
         });
         Ok(Running {
             stop,
-            tasks: vec![sweeper, worker],
+            tasks: vec![recorder, sweeper, worker],
         })
     }
 
     /// Runs `pass` every poll — at once again when it says there may be
-    /// more — apart from the other loop, until stopped: each pass a task of
+    /// more — apart from the other loops, until stopped: each pass a task of
     /// its own, so that one that panics is logged and the next runs.
     fn every_poll<F, P>(&self, mut stopped: watch::Receiver<bool>, pass: P) -> JoinHandle<()>
     where
@@ -880,7 +916,8 @@ impl Engine {
     }
 }
 
-/// The engine's sweeps and jobs, running: [`Running::stop`] stops them.
+/// The engine's baselines, sweeps and jobs, running: [`Running::stop`]
+/// stops them.
 #[derive(Debug)]
 pub struct Running {
     stop: watch::Sender<bool>,
@@ -889,7 +926,8 @@ pub struct Running {
 
 impl Running {
     /// Stops once the row a sweep decides and the batch of jobs under way
-    /// are done: what a sweep had not decided enters at the next tick.
+    /// are done: what a sweep had not decided enters at the next tick, and a
+    /// baseline not read yet is recorded by the next engine that runs.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         for task in self.tasks {
@@ -1002,7 +1040,10 @@ impl Builder {
 
     /// How often a job that fails for a while runs, at most — 5 by default
     /// — and how long it waits before each retry: `first` (30 s by
-    /// default), doubling, up to `longest` (an hour).
+    /// default), doubling, up to `longest` (an hour). A sweep's baseline
+    /// that fails ([`Engine::take_baselines`]) is tried until it is
+    /// recorded, and waits as long, up to five minutes: its rule is not
+    /// swept meanwhile.
     #[must_use]
     pub fn retries(mut self, attempts: u16, first: Duration, longest: Duration) -> Self {
         self.settings.attempts = i32::from(attempts.max(1));

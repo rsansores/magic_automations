@@ -658,6 +658,14 @@ archived_by: string | null, };
 export type RuleStatus = "live" | "archived";
 
 /**
+ * What activating a sweep that fires on entering does with the rows its
+ * condition holds of already (`Engine::activate`). It says nothing to a
+ * rule of another trigger, nor to a sweep that fires at every run.
+ * `Engine::count_holding` says how many they are.
+ */
+export type Existing = "skip" | "include";
+
+/**
  * One version of a rule, as it was saved, with the shared facts renamed
  * in it since (`Version::renamed`). Serialized for a front end, its
  * moment in RFC 3339.
@@ -996,7 +1004,14 @@ request: string,
 /**
  * Who asked, if the application said.
  */
-by?: string | null, };
+by?: string | null, } | { "trigger": "baseline", 
+/**
+ * The version whose condition the edited one was compared with.
+ * None when there was none to compare it with, and every row the
+ * condition holds of is recorded: the rule was activated, or an
+ * edit gave it another subject or made a sweep of it.
+ */
+since?: number | null, };
 
 /**
  * A guard that held a row back.
@@ -1082,7 +1097,18 @@ export type CancelCause = "new_version" | "deactivated" | "archived";
 /**
  * How a run ended.
  */
-export type RunOutcome = { "outcome": "completed" } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
+export type RunOutcome = { "outcome": "completed" } | { "outcome": "recorded", 
+/**
+ * How many it recorded: every row the condition held of or, when
+ * it was compared with the one before, those that one did not.
+ */
+rows: number, 
+/**
+ * Why the condition before the edit could not be read, when it
+ * could not: which rows it held of is not known then, and every row
+ * is recorded, those that waited for the next sweep among them.
+ */
+unread?: string | null, } | { "outcome": "limit_reached" } | { "outcome": "halted" } | { "outcome": "deactivated" } | { "outcome": "archived" } | { "outcome": "superseded" } | { "outcome": "stopped" } | { "outcome": "lease_lost" } | { "outcome": "failed", 
 /**
  * Why.
  */
@@ -1267,7 +1293,11 @@ asks_ai: boolean,
  * Whether the rule's subject was read as it was at each moment
  * ([`History::table_at`](super::History::table_at)); otherwise as it
  * is now, aggregations alone by their time. A related subject the
- * history has no past of is read as it is now either way.
+ * history has no past of is read as it is now either way: a row that is
+ * in the state for what it is now was in it from the start. Of a sweep
+ * that fires on entering read as it is now, the firings hold the rows
+ * its condition held of before the period, which an activation at its
+ * start would have recorded without firing.
  */
 as_of: boolean, };
 

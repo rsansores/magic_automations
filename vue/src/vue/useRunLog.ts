@@ -28,6 +28,10 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
         return t('log.cause.sweep', { tick: when(cause.tick) })
       case 'manual':
         return cause.by ? t('log.cause.manual', { by: cause.by }) : t('log.cause.manual.anonymous')
+      case 'baseline':
+        return cause.since == null
+          ? t('log.cause.baseline')
+          : t('log.cause.baseline.since', { since: cause.since })
     }
   }
   const sayGuard = (guard: Guard): string =>
@@ -67,12 +71,21 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
     delivery.status === 'failed' && delivery.reason
       ? t('log.delivery.failed.reason', { reason: delivery.reason })
       : t(`log.delivery.${delivery.status}`)
-  const sayFinished = (outcome: RunOutcome | null): string =>
-    outcome == null
-      ? t('log.running')
-      : outcome.outcome === 'failed'
-        ? t('log.finished.failed', { reason: outcome.reason })
-        : t(`log.finished.${outcome.outcome}`)
+  const sayFinished = (outcome: RunOutcome | null): string => {
+    if (outcome == null) return t('log.running')
+    switch (outcome.outcome) {
+      case 'recorded': {
+        const recorded = t('log.finished.recorded', { n: outcome.rows })
+        return outcome.unread
+          ? t('log.finished.recorded.unread', { recorded, reason: outcome.unread })
+          : recorded
+      }
+      case 'failed':
+        return t('log.finished.failed', { reason: outcome.reason })
+      default:
+        return t(`log.finished.${outcome.outcome}`)
+    }
+  }
   /** An entry about no row nor the run's start or end, said. */
   const sayEntry = (entry: Entry): string => {
     switch (entry.kind) {

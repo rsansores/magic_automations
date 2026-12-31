@@ -17,6 +17,7 @@ fn document_with(modify: &dyn Modify) -> (Map<String, Value>, BTreeSet<String>) 
     add_type::<Saving>(&mut schemas);
     add_type::<RuleId>(&mut schemas);
     add_type::<RuleStatus>(&mut schemas);
+    add_type::<Existing>(&mut schemas);
     let mut sent: BTreeSet<String> = schemas.iter().map(|(n, _)| n.clone()).collect();
     add_type::<Rule>(&mut schemas);
     add_type::<Version>(&mut schemas);
@@ -370,6 +371,7 @@ fn a_host_document_holds_every_schema_a_rule_reaches() {
     for name in schemas.keys() {
         if ![
             "AutomationRuleStatus",
+            "AutomationExisting",
             "AutomationVersion",
             "AutomationRenamed",
             "AutomationWaitingApproval",
@@ -698,6 +700,8 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         archived_at: None,
         archived_by: None,
         renames: 0,
+        holding_of: None,
+        baseline: false,
     };
     let archived = Rule {
         archived_at: Some(at),
@@ -773,6 +777,13 @@ fn what_the_engine_answers_is_what_the_schemas_say() {
         let json = serde_json::to_value(status).unwrap();
         assert_eq!(
             validator.errors("AutomationRuleStatus", &json),
+            Vec::<String>::new()
+        );
+    }
+    for existing in [Existing::Skip, Existing::Include] {
+        let json = serde_json::to_value(existing).unwrap();
+        assert_eq!(
+            validator.errors("AutomationExisting", &json),
             Vec::<String>::new()
         );
     }
@@ -1216,7 +1227,16 @@ fn what_the_engine_answers_of_its_runs_and_catalogue_is_what_the_schemas_say() {
             by: Some("ann".into()),
         },
     });
+    for since in [None, Some(2)] {
+        more(Entry::Triggered {
+            by: Cause::Baseline { since },
+        });
+    }
     for outcome in [
+        RunOutcome::Recorded {
+            rows: 3,
+            unread: Some("no such column".into()),
+        },
         RunOutcome::LimitReached,
         RunOutcome::Halted,
         RunOutcome::Deactivated,

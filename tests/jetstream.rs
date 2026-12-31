@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use magic_automations::engine::jetstream::{Listener, OWNER_HEADER};
 use magic_automations::engine::{
     self, Action, Ai, AiCondition, Cost, Decision, Definition, Engine, Error, EventKey, EventType,
-    Failure, Notice, Notifier, OwnerAt, Question, Reply, Trigger,
+    Existing, Failure, Notice, Notifier, OwnerAt, Question, Reply, Trigger,
 };
 use magic_automations::{Catalog, Facts};
 use sqlx::PgPool;
@@ -319,7 +319,7 @@ async fn active(engine: &Engine, definition: Definition) {
         .create("acme", "Paid", definition, None)
         .await
         .unwrap();
-    engine.activate(rule.id).await.unwrap();
+    engine.activate(rule.id, Existing::Skip).await.unwrap();
 }
 
 #[sqlx::test]
@@ -530,7 +530,7 @@ async fn events_of_two_streams_set_their_rules_off(pool: PgPool) {
         .create("acme", "Promoted", promoted, None)
         .await
         .unwrap();
-    shop.engine.activate(rule.id).await.unwrap();
+    shop.engine.activate(rule.id, Existing::Skip).await.unwrap();
     // The business stream is there before the listener sources it.
     shop.promote("globex", &[]).await;
     let relay = shop.relay().await;

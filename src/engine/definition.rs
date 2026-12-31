@@ -465,6 +465,11 @@ impl Trigger {
         }
     }
 
+    /// Whether it is a sweep, of either kind.
+    pub(crate) fn sweeps(&self) -> bool {
+        matches!(self, Trigger::Sweep { .. })
+    }
+
     /// Whether it is a sweep that fires for the rows that entered the
     /// state alone, and so keeps which rows are in it.
     pub(crate) fn fires_on_entering(&self) -> bool {
@@ -502,6 +507,9 @@ pub enum EventKey {
 pub enum SweepFires {
     /// Each row the condition became true of since the last sweep: once
     /// each time it enters the state. A rule that does not say fires so.
+    /// What the condition holds of when the rule is activated fires
+    /// nothing, unless who activates it says otherwise
+    /// ([`Existing`](crate::engine::Existing)).
     #[default]
     Entering,
     /// Each row the condition is true of, at every sweep — except a row

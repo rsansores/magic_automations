@@ -82,6 +82,7 @@ defineExpose({ panel })
       </table>
       <p v-if="summary.asksAi" class="ma-hint">{{ t('backtest.asks_ai') }}</p>
       <p v-if="!summary.asOf" class="ma-hint">{{ t('backtest.now') }}</p>
+      <p v-if="summary.existing" class="ma-hint">{{ t('backtest.existing') }}</p>
     </template>
   </section>
 </template>

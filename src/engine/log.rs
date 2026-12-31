@@ -1,7 +1,7 @@
 //! The run log: what each run read, decided and did, entry by entry,
 //! appended to `magic_automations.log` and never updated; and a rule's
-//! runs that fired or could not read a row, listed from `fired` and
-//! `unread` without reading the log.
+//! runs that fired, could not read a row or recorded a baseline, listed
+//! from `fired` and `listed` without reading the log.
 
 use super::{Cost, Delivery, Engine, Error, JobId, RuleId, RunId};
 use crate::value::rfc3339 as moment;
@@ -266,6 +266,17 @@ pub enum Cause {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
+    /// The rule activated, or edited: the rows its condition held of already
+    /// were recorded before the rule is swept, and nothing fired
+    /// ([`Engine::take_baseline`]).
+    Baseline {
+        /// The version whose condition the edited one was compared with.
+        /// None when there was none to compare it with, and every row the
+        /// condition holds of is recorded: the rule was activated, or an
+        /// edit gave it another subject or made a sweep of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<i32>,
+    },
 }
 
 /// A guard that held a row back.
@@ -442,6 +453,19 @@ pub enum CancelCause {
 pub enum RunOutcome {
     /// Every row it found was decided.
     Completed,
+    /// The rows the rule's condition held of already are recorded
+    /// ([`Cause::Baseline`]): none fired, and each fires once it left the
+    /// state and entered it again.
+    Recorded {
+        /// How many it recorded: every row the condition held of or, when
+        /// it was compared with the one before, those that one did not.
+        rows: u64,
+        /// Why the condition before the edit could not be read, when it
+        /// could not: which rows it held of is not known then, and every row
+        /// is recorded, those that waited for the next sweep among them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unread: Option<String>,
+    },
     /// It fired its most per run, and stopped: the rest wait for the next.
     LimitReached,
     /// The rule, or every rule, is halted: nothing more fires.
@@ -457,7 +481,8 @@ pub enum RunOutcome {
     /// The engine stopped while it ran: the rows it had not decided are
     /// decided by the next run.
     Stopped,
-    /// A sweep's lease of its rule ran out and another sweep took the rule:
+    /// A sweep's lease of its rule ran out and another sweep took the rule,
+    /// or the rule was deactivated and activated again while it ran:
     /// nothing more of this one is applied or fires.
     LeaseLost,
     /// It could not finish.
@@ -693,11 +718,12 @@ impl Engine {
         entries(rows)
     }
 
-    /// The runs of `rule` that fired or could not read a row they were set
-    /// off for, the latest first, `limit` at most: before `before` — the
-    /// last run of the page before — when it is given. A run that read its
-    /// rows and fired nothing is not one of them. Each run's log is
-    /// [`Engine::log`]; both kinds are kept until [`Engine::prune`].
+    /// The runs of `rule` that fired, could not read a row they were set
+    /// off for, or recorded a baseline ([`Cause::Baseline`]), the latest
+    /// first, `limit` at most: before `before` — the last run of the page
+    /// before — when it is given. A run that read its rows and fired
+    /// nothing is not one of them. Each run's log is [`Engine::log`]; every
+    /// kind is kept until [`Engine::prune`].
     ///
     /// # Errors
     ///
@@ -718,7 +744,7 @@ impl Engine {
                          (SELECT DISTINCT run FROM magic_automations.fired \
                            WHERE rule_id = $1 AND run < $2 ORDER BY run DESC LIMIT $3) \
                          UNION \
-                         (SELECT run FROM magic_automations.unread \
+                         (SELECT run FROM magic_automations.listed \
                            WHERE rule_id = $1 AND run < $2 ORDER BY run DESC LIMIT $3) \
                      ) runs ORDER BY run DESC LIMIT $3",
                 )
@@ -734,7 +760,7 @@ impl Engine {
                          (SELECT DISTINCT run FROM magic_automations.fired \
                            WHERE rule_id = $1 ORDER BY run DESC LIMIT $2) \
                          UNION \
-                         (SELECT run FROM magic_automations.unread \
+                         (SELECT run FROM magic_automations.listed \
                            WHERE rule_id = $1 ORDER BY run DESC LIMIT $2) \
                      ) runs ORDER BY run DESC LIMIT $2",
                 )

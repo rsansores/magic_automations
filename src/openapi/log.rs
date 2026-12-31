@@ -181,11 +181,13 @@ fn cancel_cause() -> RefOr<Schema> {
 const CAUSE_EVENT: &str = "AutomationRunCauseEvent";
 const CAUSE_SWEEP: &str = "AutomationRunCauseSweep";
 const CAUSE_MANUAL: &str = "AutomationRunCauseManual";
+const CAUSE_BASELINE: &str = "AutomationRunCauseBaseline";
 
 component!(Cause, "AutomationRunCause", run_cause, |s: &mut Schemas| {
     add(s, CAUSE_EVENT, cause_event, none);
     add(s, CAUSE_SWEEP, cause_sweep, none);
     add(s, CAUSE_MANUAL, cause_manual, none);
+    add(s, CAUSE_BASELINE, cause_baseline, none);
 });
 
 fn run_cause() -> RefOr<Schema> {
@@ -195,8 +197,11 @@ fn run_cause() -> RefOr<Schema> {
             ("event", CAUSE_EVENT),
             ("sweep", CAUSE_SWEEP),
             ("manual", CAUSE_MANUAL),
+            ("baseline", CAUSE_BASELINE),
         ],
-        "What set a run off, as `trigger` says: an event, a scheduled sweep, or a request.",
+        "What set a run off, as `trigger` says: an event, a scheduled sweep, a request, or the \
+         rule activated or edited, whose run records the rows its condition held of already and \
+         fires nothing.",
     )
 }
 
@@ -225,6 +230,24 @@ fn cause_manual() -> RefOr<Schema> {
         .required("request")
         .property("by", said(0, "Who asked, when the application said."))
         .into()
+}
+
+fn cause_baseline() -> RefOr<Schema> {
+    variant(
+        "trigger",
+        "baseline",
+        "The rule activated, or edited: the rows its condition held of already are recorded, and \
+         nothing fires.",
+    )
+    .property(
+        "since",
+        version_number(
+            "The version whose condition the edited one was compared with. Absent when there was \
+             none: the rule was activated, or an edit gave it another subject or made a sweep of \
+             it.",
+        ),
+    )
+    .into()
 }
 
 const GUARD_COOLDOWN: &str = "AutomationHoldingGuardCooldown";
@@ -437,11 +460,17 @@ fn outcome_not_readable() -> RefOr<Schema> {
 }
 
 /// The alternatives of how a run ended.
-const RUN_OUTCOMES: [(&str, &str, &str); 9] = [
+const RUN_OUTCOMES: [(&str, &str, &str); 10] = [
     (
         "completed",
         "AutomationRunOutcomeCompleted",
         "Every row it found was decided.",
+    ),
+    (
+        "recorded",
+        "AutomationRunOutcomeRecorded",
+        "The rows the rule's condition held of already are recorded: none fired, and each fires \
+         once it left the state and entered it again.",
     ),
     (
         "limit_reached",
@@ -478,8 +507,9 @@ const RUN_OUTCOMES: [(&str, &str, &str); 9] = [
     (
         "lease_lost",
         "AutomationRunOutcomeLeaseLost",
-        "Another sweep took the rule when this one's lease of it ran out: nothing more of this \
-         one is applied or fires.",
+        "Another sweep took the rule when this one's lease of it ran out, or the rule was \
+         deactivated and activated again while it ran: nothing more of this one is applied or \
+         fires.",
     ),
     (
         "failed",
@@ -493,7 +523,7 @@ component!(
     "AutomationRunOutcome",
     run_outcome,
     |s: &mut Schemas| {
-        let schemas: [fn() -> RefOr<Schema>; 9] = [
+        let schemas: [fn() -> RefOr<Schema>; 10] = [
             || run_outcome_of(0),
             || run_outcome_of(1),
             || run_outcome_of(2),
@@ -503,6 +533,7 @@ component!(
             || run_outcome_of(6),
             || run_outcome_of(7),
             || run_outcome_of(8),
+            || run_outcome_of(9),
         ];
         for ((_, name, _), schema) in RUN_OUTCOMES.iter().zip(schemas) {
             add(s, name, schema, none);
@@ -523,6 +554,26 @@ fn run_outcome_of(i: usize) -> RefOr<Schema> {
     let (value, _, description) = RUN_OUTCOMES[i];
     let alternative = variant("outcome", value, description);
     match value {
+        "recorded" => alternative
+            .property(
+                "rows",
+                whole(
+                    0,
+                    "How many rows it recorded: every one the condition held of or, when it was \
+                     compared with the one before, those that one did not.",
+                ),
+            )
+            .required("rows")
+            .property(
+                "unread",
+                said(
+                    0,
+                    "Why the condition before the edit could not be read, in English, when it \
+                     could not: every row is recorded then, those that waited for the next sweep \
+                     among them.",
+                ),
+            )
+            .into(),
         "failed" => alternative
             .property("reason", said(0, "Why, in English."))
             .required("reason")

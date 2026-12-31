@@ -8,8 +8,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use magic_automations::engine::{
-    self, Action, Definition, Engine, Entry, Error, Event, Failure, History, Rule, RunOutcome,
-    Session, Trigger,
+    self, Action, Definition, Engine, Entry, Error, Event, Existing, Failure, History, Rule,
+    RunOutcome, Session, Trigger,
 };
 use magic_automations::fields::{FieldFacts, OwnerField, OwnerFields};
 use magic_automations::{
@@ -315,7 +315,7 @@ async fn fired(engine: &Engine, condition: &str) -> Vec<i64> {
         .create("a", condition, on_customers(condition), None)
         .await
         .unwrap_or_else(|e| panic!("{condition}: {e:?}"));
-    engine.activate(rule.id).await.unwrap();
+    engine.activate(rule.id, Existing::Skip).await.unwrap();
     let keys = vec![vec![Value::Int(1)], vec![Value::Int(2)]];
     let run = engine.run(rule.id, keys, condition, None).await.unwrap();
     let mut fired = Vec::new();
@@ -573,7 +573,7 @@ async fn a_backtest_reads_a_fields_past_value(pool: PgPool) {
         .condition("visits >= 4")
         .action(Action::notify("sales", "{{name}}", "-"));
     let rule = engine.create("a", "Loyal", swept, None).await.unwrap();
-    engine.activate(rule.id).await.unwrap();
+    engine.activate(rule.id, Existing::Skip).await.unwrap();
     let from = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap().into();
     let to = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().into();
     let test = engine.backtest(rule.id, from, to).await.unwrap();

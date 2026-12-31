@@ -24,9 +24,9 @@ use crate::engine::check::{
 use crate::engine::interval::LONGEST;
 use crate::engine::{
     Action, AiCondition, Block, CalculatedFact, Channel, Content, Definition, DraftDefinition,
-    EventKey, Guards, Interval, Invalid, InvalidCode, NoticeContent, QuietHours, Renamed, Rule,
-    RuleId, RuleStatus, Saving, Schedule, SharedFact, SweepFires, TimeOfDay, Trigger, Unlisted,
-    UnlistedKind, Variable, Version, WaitingApproval,
+    EventKey, Existing, Guards, Interval, Invalid, InvalidCode, NoticeContent, QuietHours, Renamed,
+    Rule, RuleId, RuleStatus, Saving, Schedule, SharedFact, SweepFires, TimeOfDay, Trigger,
+    Unlisted, UnlistedKind, Variable, Version, WaitingApproval,
 };
 use crate::{Aggregation, Formula, Function, Thresholds, Window};
 use std::borrow::Cow;
@@ -665,7 +665,8 @@ fn sweep_fires() -> RefOr<Schema> {
         .enum_values(Some(["entering", "every_run"]))
         .description(Some(
             "Which rows a sweep fires for: `entering`, each row the condition became true of \
-             since the last sweep, once each time it does; `every_run`, each row it is true of, \
+             since the last sweep, once each time it does — those it was true of when the rule \
+             was activated fire nothing, unless the activation asks for them; `every_run`, each row it is true of, \
              at every sweep, except a row whose earlier firing has not finished yet (a message \
              waiting for quiet hours, a wait, an approval): it fires again once that has, and \
              its run logs `repeated`.",
@@ -1702,6 +1703,22 @@ fn rule_status() -> RefOr<Schema> {
         .description(Some(
             "Which of an owner's rules: `live`, those not archived, active or not; or \
              `archived`.",
+        ))
+        .into()
+}
+
+component!(Existing, "AutomationExisting", existing, none);
+
+fn existing() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(["skip", "include"]))
+        .description(Some(
+            "What activating a sweep that fires on `entering` does with the rows its condition \
+             is true of already: `skip`, it fires nothing for them until the condition stops \
+             being true of them and becomes true again; `include`, it fires for them at its \
+             first sweep, within its limits. It changes nothing of a rule of another trigger, \
+             nor of a sweep that fires at `every_run`.",
         ))
         .into()
 }

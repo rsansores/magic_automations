@@ -240,7 +240,10 @@ so the editor never shows one.
 
 A backtest tests the rule as it is saved: `BacktestPanel` takes the tested
 version's `definition`, and `run` takes the number of days back, the end of
-the period being the server's now. What it can find with
+the period being the server's now. Its rows read as they are now
+(`as_of: false`), a sweep that fires on entering counts those its condition
+held of before the period too, which activating it would not fire for: the
+panel says so (`backtest.existing`, `BacktestSummary.existing`). What it can find with
 the catalogue alone — an empty text, a fact that is not there, a `{{…}}`
 with no value where it is, a format that is none or that does not write its
 fact, a follow-up that does nothing — it finds as it is made
@@ -324,6 +327,13 @@ it its own way. The keys are in `src/core/i18n.ts`. A job cancelled is said
 by its cause — `log.outcome.cancelled.new_version`, `.deactivated`,
 `.archived` — and its detail, when it has one, through
 `log.outcome.cancelled.detail` (`{cause} It had failed: {detail}`).
+The run that recorded a sweep's baseline, when its rule was activated or
+edited, is said by `log.cause.baseline` — or
+`log.cause.baseline.since`, with the version (`{since}`) the edited
+condition was compared with — and ends with `log.finished.recorded`, a
+plural by how many rows it recorded (`{n}`), or with that sentence
+(`{recorded}`) in `log.finished.recorded.unread` when the condition before
+the edit could not be read (`{reason}`).
 How far a job's message got, as its provider told the host
 (`Engine::record_delivery`), is said beside the job by its status —
 `log.delivery.sent`, `.delivered`, `.read`, `.failed` — and a failure's

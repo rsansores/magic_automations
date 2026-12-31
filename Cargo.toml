@@ -49,7 +49,7 @@ magic_fields = { version = "0.1.2", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "chrono", "json"] }
+sqlx = { version = "0.8.2", default-features = false, features = ["postgres", "chrono", "json"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
@@ -58,8 +58,8 @@ uuid = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
 # `#[sqlx::test]`, which builds a database of its own for each test.
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "macros", "migrate"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+sqlx = { version = "0.8.2", default-features = false, features = ["postgres", "runtime-tokio", "macros", "migrate"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 # A test's executor that counts the statements it runs.
 futures-core = "0.3"
 # Events emitted through a real outbox and relay, for the JetStream trigger's

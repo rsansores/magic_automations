@@ -594,7 +594,8 @@ The engine asks for an owner's shared facts when it saves one of its rules
 and every time one runs, and evaluates the formula it is given then. So a
 shared fact changed changes every rule that names it from its next run,
 with no new version of any rule — no follow-up or approval of theirs
-cancelled — and a backtest tests the past with the facts as they are now:
+cancelled, and no baseline recorded: the rows a sweep's condition comes to
+hold of by it fire at the next sweep — and a backtest tests the past with the facts as they are now:
 it says what the rule as it now reads would have done. What a run read is
 in its log, value by value, whatever the formula was then. A shared fact
 that no longer checks is none: a rule that names it fails its runs, saying
@@ -954,7 +955,8 @@ logs the version that ran.
 
 ```rust,no_run
 use magic_automations::engine::{
-    self, Action, Channel, Content, Definition, Engine, Guards, Interval, QuietHours, Trigger,
+    self, Action, Channel, Content, Definition, Engine, Existing, Guards, Interval, QuietHours,
+    Trigger,
 };
 use magic_automations::{Catalog, Facts};
 
@@ -983,7 +985,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
         })
         .time_zone("America/Mexico_City");
     let rule = engine.create("acme", "Overdue accounts", overdue, Some("ann")).await?;
-    engine.activate(rule.id).await?;
+    engine.activate(rule.id, Existing::Skip).await?;
 
     let running = engine.start().await?;
     // …
@@ -997,7 +999,7 @@ async fn rules(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
 | Trigger | Runs | Fires for |
 |---|---|---|
 | `Event { types, key }` | each event of those types of the rule's owner (`Event::owner`), handed to `Engine::handle` | the rows its subject (`ce-subject`) or a JSON pointer of its body names, that the condition holds of — once per event however often it comes |
-| `Sweep { schedule, fires }` | at each tick: `every 15m`, `daily 09:00 18:30`, `daily mon wed fri 09:00` (on those days alone), in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep: once each time a row enters the state, not at every sweep it stays in it; with `fires: EveryRun` (`"fires": "every_run"`), every row it holds of, at every sweep, except a row whose earlier firing has not finished yet (a message waiting for quiet hours, a wait, an approval): it fires again once that has (its run logs `repeated`). `Trigger::sweep(schedule)` and `Trigger::sweep_every_run(schedule)` make one |
+| `Sweep { schedule, fires }` | at each tick: `every 15m`, `daily 09:00 18:30`, `daily mon wed fri 09:00` (on those days alone), in the rule's time zone, once in however many processes | the rows the condition became true of since the last sweep — since the rule was activated, for the first ([A sweep's baseline](#a-sweeps-baseline)): once each time a row enters the state, not at every sweep it stays in it; with `fires: EveryRun` (`"fires": "every_run"`), every row it holds of, at every sweep, except a row whose earlier firing has not finished yet (a message waiting for quiet hours, a wait, an approval): it fires again once that has (its run logs `repeated`). `Trigger::sweep(schedule)` and `Trigger::sweep_every_run(schedule)` make one |
 | `Manual` | only when asked | — |
 
 Any active rule runs when asked, too: `Engine::run(rule, keys, request,
@@ -1043,6 +1045,78 @@ key it stored, and the listener its owner there (`OwnerAt::Attribute` is
 `ce-owner`); a rule about another subject is refused when saved and, saved
 before the type was registered, each such event, in its log. `Engine::events` lists them, for an editor's catalogue, whose event
 types take the same `key` and `owner`; the AI is told neither.
+
+### A sweep's baseline
+
+A sweep that fires on entering a state fires for what enters it from its
+activation on, not for what was in it already: a rule over a year of overdue
+accounts says nothing of them the minute it is switched on. Activating it
+(`Engine::activate(rule, Existing::Skip)`, the default) leaves it waiting
+for its baseline: the engine reads the rows its condition holds of and
+records them as in the state, and fires nothing. A row recorded fires once
+it left the state and entered it again. No date is involved, so an event of
+last week a device sends today fires, and so does a condition over a state
+no column dates.
+
+`Existing::Include` asks for those rows too: the first sweep fires for every
+row the condition holds of, those the rule fired for before it was
+deactivated among them, within the rule's cooldown and its other limits.
+`Engine::count_holding(rule)` says how many they are, read as a sweep reads
+them, for the application to say before anyone chooses.
+
+An edit of the condition of an active rule waits for a baseline too: the
+rows the new condition holds of and the one before did not are recorded, and
+fire nothing. Those the one before held of already, as the baseline is read,
+and which waited for the next sweep, still fire — unless the condition
+before could not be read three times over, as too slow, refused by the
+database or naming a fact there is no longer: which rows it held of is not
+known then, and every row is recorded, as its log says. A database that was
+lost or busy meanwhile counts for none of the three. What a condition reads
+is its text, the time zone and the rule's own facts whose name is in it, or
+in a formula of theirs; an edit of anything else — a text, a recipient, the
+schedule, a limit — records nothing. An edit of the subject, or one that
+makes a sweep of a rule that was none, records every row, as an activation
+does.
+
+`Engine::start` records what waits at every poll, apart from its sweeps, in
+one process however many run: a second or so after the activation, never at
+the schedule's next tick. What enters the state between the commit of the
+activation and that read is recorded with the rest, and does not fire; what
+enters after it, before the first tick, fires at the first tick. Four are
+read at once at most, on half the pool's connections at most — the pool
+needs two or more, for one to be renewed as it is read —, and a slow one
+delays the others only when all of them are. While a rule waits
+(`Rule::awaits_baseline`), no sweep of it runs: a tick that comes due runs
+once it is recorded, and `Engine::sweep` is refused with
+`Error::BaselinePending`. A baseline that fails is logged and tried again,
+each time after twice the wait, up to five minutes, and so is one whose rows
+take over 30 minutes to read: a rule whose condition always takes longer is
+never swept, and its log says why. One that is long to read renews its
+lease, and one its process did not finish is taken by another once the lease
+runs out, in two minutes at most. None ever fires.
+An edit, a deactivation or an archive meanwhile cuts the read short, and an
+engine that stops leaves it to the next. An application that calls
+`Engine::sweep_due` itself, without `Engine::start`, calls
+`Engine::take_baselines` too, in a task of its own: it ends once every rule
+that waited was tried. `Engine::take_baseline(rule)` records it at once —
+what a test calls after it activates, and an application before it sweeps a
+rule on request while `Owners` holds its owner back — and
+`Engine::take_baselines` every one that waits.
+
+Its run logs what asked for it (`Cause::Baseline`) and how many rows it
+recorded (`RunOutcome::Recorded`), and is listed among the rule's
+(`Engine::rule_runs`). It makes no firing and no job, counts for no limit
+and asks the AI nothing.
+
+A rule active before the schema's version 8 keeps what it held: the upgrade
+records nothing of it. An event rule, a rule run only when asked and a sweep
+with `fires: EveryRun` have no baseline; each sweep of the last settles which
+rows are in the state, those it did not fire for among them — a limit
+reached, an engine stopped —, so that an edit to firing on entering fires
+for none of them. And only the rule's own edits are compared: when a shared
+fact its condition names changes, in the save that edits the rule or in
+another, or an owner's fact, the rows the condition holds of from then on
+enter the state, and fire at the next sweep.
 
 ### Evaluation
 
@@ -1400,14 +1474,20 @@ trigger would have — each tick of a sweep, each event the application's
 `History` has for the rule's owner (`History::events` is given it, and
 answers that owner's events alone) — and returns the rows it would have
 fired for, doing nothing.
-With `History::table_at`, rows are read as they were at each moment.
+With `History::table_at`, rows are read as they were at each moment, and a
+sweep that fires on entering is tested as if it were activated at `from`:
+the rows its condition held of then fire nothing, a related subject the
+history has no past of being read as it is now. Without the subject's past
+which rows those were is not known, and the first tick fires for every row
+the condition holds of now (`Backtest::as_of` is false; the Vue package's
+panel says so).
 
 `Engine::rule_runs(rule, before, limit)` lists the runs of a rule that
-fired or could not read a row they were set off for, the latest first, a
-page at a time (`before` is the last run of the page before), without
-reading the log; a run that read its rows and fired nothing is not among
-them. `Engine::prune` deletes what it lists of both kinds together, so a
-run of either kind is listed as long as the other.
+fired, could not read a row they were set off for or recorded a baseline,
+the latest first, a page at a time (`before` is the last run of the page
+before), without reading the log; a run that read its rows and fired
+nothing is not among them. `Engine::prune` deletes what it lists of every
+kind together, so a run of one kind is listed as long as another.
 
 A run's log is folded into what a screen draws by `RunView::of(&log)`
 (`RunView::runs_of` for the entries of many runs): per row, the facts, the
@@ -1464,7 +1544,7 @@ nested 4 deep): a refusal says `too_long` or `too_many` at the part.
 ### An OpenAPI document
 
 With the `utoipa` feature, `Definition`, `Saving`, `Rule`, `Version`,
-`Invalid`, `RuleId`, `RuleStatus`, `DraftDefinition` and every type a rule
+`Invalid`, `RuleId`, `RuleStatus`, `Existing`, `DraftDefinition` and every type a rule
 holds implement
 `utoipa::ToSchema`, so an API that takes or answers one names it in its own
 types and its document holds them all. A rule's name is the application's
@@ -1580,7 +1660,10 @@ plant what a past run logged and fired, `testkit::hold` and
 `testkit::age_jobs` moves a rule's jobs back in time, `testkit::next_tick`
 and `testkit::jobs_about` read what the engine scheduled, and
 `testkit::snapshot` is every rule, version and job as one JSON value, to
-compare before and after.
+compare before and after. A sweep just activated, or its condition edited,
+is not swept before [its baseline](#a-sweeps-baseline) is recorded, which
+says anew what holds: a test calls `Engine::take_baseline(rule)` first, and
+holds or releases a row after.
 
 Enable `testkit` under `[dev-dependencies]` only — never under
 `[dependencies]`, nor in a crate a production build depends on, where a
@@ -1590,7 +1673,7 @@ every owner's rules and jobs.
 
 ```toml
 [dev-dependencies]
-magic_automations = { version = "0.26", features = ["testkit"] }
+magic_automations = { version = "0.27", features = ["testkit"] }
 ```
 
 ## Security
@@ -1608,7 +1691,8 @@ it does not set up, the application keeps behind that boundary:
   the role row-level security applies to is `current_user`, whatever the
   connection logged in as — and refuses the read, before it runs, when that
   role is such a role. Every read of the engine is one of those: events,
-  sweeps, runs on demand, follow-ups and backtests.
+  sweeps, their baselines and counts, runs on demand, follow-ups and
+  backtests.
 - The engine checks the role, not what a `History::table_at` reads: a
   history table needs the policies of its live table, and a view over one
   `security_invoker`.

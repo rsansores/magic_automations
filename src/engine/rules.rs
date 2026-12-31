@@ -1,13 +1,14 @@
 //! Rules and their versions, as data: saving a rule checks it, editing one
 //! saves a version, and the switches that start and stop it.
 
+use super::baseline::UNTRIED;
 use super::check::{self, LONGEST_NAME};
 use super::jobs::{self, Cancel};
 use super::template::Bindings;
 use super::uses::rename_jobs;
 use super::{
-    time, Action, CancelCause, Definition, Engine, Error, Invalid, InvalidCode, OwnerFact, Renamed,
-    Rule, RuleId, RuleStatus, SharedFact, Trigger, Version,
+    baseline, time, Action, CancelCause, Definition, Engine, Error, Existing, Invalid, InvalidCode,
+    OwnerFact, Renamed, Rule, RuleId, RuleStatus, SharedFact, Trigger, Version,
 };
 use crate::value::clamped;
 use chrono::{DateTime, Utc};
@@ -28,17 +29,20 @@ type RuleRow = (
     Option<DateTime<Utc>>,
     Option<String>,
     i32,
+    Option<i32>,
+    bool,
 );
 
 const RULE: &str = "SELECT r.id, r.owner, r.name, r.version, r.active, r.halted, r.created_at, \
-     v.definition, r.archived_at, r.archived_by, r.renames \
+     v.definition, r.archived_at, r.archived_by, r.renames, r.holding_of, \
+     r.baseline_at IS NOT NULL \
      FROM magic_automations.rules r \
      JOIN magic_automations.versions v ON v.rule_id = r.id AND v.version = r.version";
 
 /// The rule a row says.
 fn rule_of(row: RuleRow) -> Rule {
-    let (id, owner, name, version, active, halted, created_at, definition, archived, by, renames) =
-        row;
+    let (id, owner, name, version, active, halted, created_at, definition, archived, by, ..) = row;
+    let (.., renames, holding_of, baseline) = row;
     Rule {
         id: RuleId(id),
         owner,
@@ -51,6 +55,8 @@ fn rule_of(row: RuleRow) -> Rule {
         archived_at: archived.map(Into::into),
         archived_by: by,
         renames,
+        holding_of,
+        baseline,
     }
 }
 
@@ -224,6 +230,16 @@ impl Engine {
     /// Its follow-ups and approvals that wait, of the versions before, are
     /// cancelled, each logged; its other jobs run as their version said.
     ///
+    /// An active sweep that fires on entering whose condition changed fires
+    /// nothing for the rows only the new one holds of now: the engine
+    /// records them before it sweeps the rule again, as it does those of a
+    /// rule activated ([`Engine::activate_in`]). Those the condition before
+    /// held of already, and that waited for the next sweep, fire at it. The
+    /// condition is its text, its time zone and the facts of the rule's own
+    /// it names: an edit of anything else — its texts, its actions, its
+    /// schedule, its guards — records nothing. Edited twice before the
+    /// engine recorded, the last is compared with the first.
+    ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a rule that does not check,
@@ -304,13 +320,44 @@ impl Engine {
         let version = previous.version + 1;
         insert_version(&mut *conn, rule.0, version, &definition, by, now).await?;
         let next = first_tick(&mut *conn, &definition, self.now()).await?;
-        sqlx::query(
+        let holding_of = baseline::after_edit(&mut *conn, previous, &definition).await?;
+        let baseline = (holding_of.is_some() && definition.trigger.fires_on_entering())
+            .then(|| clamped(self.now()));
+        // The lease is taken from a sweep of another condition, or that fires
+        // otherwise, whose rows are not to be held, nor waited for by the
+        // baseline; and from the baseline of the version before, for the
+        // sweeps not to wait for it.
+        let entering = |of: &Definition| of.trigger.fires_on_entering();
+        let taken = baseline.is_some()
+            || previous.awaits_baseline()
+            || entering(&previous.definition) != entering(&definition)
+            || !baseline::same_condition(&previous.definition, &definition);
+        // A tick that came due as the rule waited for its baseline still
+        // runs once it is recorded.
+        let ticks_alike = match (&previous.definition.trigger, &definition.trigger) {
+            (Trigger::Sweep { schedule: a, .. }, Trigger::Sweep { schedule: b, .. }) => {
+                a == b && previous.definition.time_zone == definition.time_zone
+            }
+            _ => false,
+        };
+        let tick_waits = ticks_alike && previous.awaits_baseline();
+        sqlx::query(&format!(
             "UPDATE magic_automations.rules \
-             SET version = $2, next_tick = CASE WHEN active THEN $3 END WHERE id = $1",
-        )
+             SET version = $2, \
+                 next_tick = CASE WHEN NOT active THEN NULL \
+                                  WHEN $7 THEN LEAST(next_tick, $3) ELSE $3 END, \
+                 holding_of = $4, baseline_at = $5, {UNTRIED}, \
+                 sweep_run = CASE WHEN NOT $6 THEN sweep_run END, \
+                 sweep_until = CASE WHEN NOT $6 THEN sweep_until END \
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .bind(version)
         .bind(next)
+        .bind(holding_of)
+        .bind(baseline)
+        .bind(taken)
+        .bind(tick_waits)
         .execute(&mut *conn)
         .await?;
         // What a sweep found held of another subject holds of no row of this one.
@@ -589,28 +636,50 @@ impl Engine {
         Ok(())
     }
 
-    /// Starts the rule: its triggers run it, a sweep from its next tick.
-    /// [`Engine::activate_in`], in a transaction of its own.
+    /// Starts the rule: its triggers run it, a sweep from its next tick,
+    /// `existing` saying what a sweep that fires on entering does with the
+    /// rows its condition holds of already. [`Engine::activate_in`], in a
+    /// transaction of its own.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownRule`], [`Error::Archived`].
-    pub async fn activate(&self, rule: RuleId) -> Result<(), Error> {
+    pub async fn activate(&self, rule: RuleId, existing: Existing) -> Result<(), Error> {
         let mut tx = self.pool().begin().await?;
-        self.activate_in(&mut tx, rule).await?;
+        self.activate_in(&mut tx, rule, existing).await?;
         tx.commit().await?;
         Ok(())
     }
 
     /// Starts the rule in the transaction `conn` is in — the application's,
     /// which records that it did in the same one. An active rule stays as
-    /// it is. Nothing is committed here.
+    /// it is, whatever `existing` says. Nothing is committed here.
+    ///
+    /// `existing` is what a sweep that fires on entering
+    /// ([`SweepFires::Entering`](super::SweepFires::Entering)) does with the
+    /// rows its condition holds of already. [`Existing::Skip`], the default,
+    /// fires nothing for them until they leave the state and enter it
+    /// again: the engine reads them once this commits — nothing of the
+    /// facts is read in `conn` — in its next pass, whatever the schedule
+    /// ([`Engine::take_baselines`]), and no sweep of the rule runs before.
+    /// A row that enters the state between that and the first tick fires at
+    /// it; one that enters it in the moment between this commit and that
+    /// pass is taken for one that was in it already. [`Existing::Include`]
+    /// fires for every row in the state at the first tick, those an earlier
+    /// activation of the rule fired for included, within its cooldown and
+    /// its other limits. A rule of another trigger, or a sweep that fires
+    /// at every run, does the same either way.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownRule`]; [`Error::Archived`] for an archived rule,
     /// which is restored first.
-    pub async fn activate_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<(), Error> {
+    pub async fn activate_in(
+        &self,
+        conn: &mut PgConnection,
+        rule: RuleId,
+        existing: Existing,
+    ) -> Result<(), Error> {
         let now = self.now();
         let current = locked(&mut *conn, "r.id = $1", rule.0)
             .await?
@@ -622,14 +691,36 @@ impl Engine {
         if current.active {
             return Ok(());
         }
+        let trigger = &current.definition.trigger;
+        let entering = trigger.fires_on_entering();
+        let (holding_of, baseline) = match existing {
+            Existing::Include if entering => {
+                sqlx::query("DELETE FROM magic_automations.holding WHERE rule_id = $1")
+                    .bind(rule.0)
+                    .execute(&mut *conn)
+                    .await?;
+                (None, None)
+            }
+            _ if trigger.sweeps() => {
+                let due = entering.then(|| clamped(now));
+                (Some(baseline::NONE), due)
+            }
+            _ => (None, None),
+        };
         let next = first_tick(&mut *conn, &current.definition, now).await?;
-        sqlx::query(
-            "UPDATE magic_automations.rules SET active = true, activated_at = $2, next_tick = $3 \
-             WHERE id = $1",
-        )
+        // The sweep lease is taken from a sweep that began before the rule
+        // was deactivated: it fires nothing of what it read then.
+        sqlx::query(&format!(
+            "UPDATE magic_automations.rules \
+             SET active = true, activated_at = $2, next_tick = $3, holding_of = $4, \
+                 baseline_at = $5, {UNTRIED}, sweep_run = NULL, sweep_until = NULL \
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .bind(clamped(now))
         .bind(next)
+        .bind(holding_of)
+        .bind(baseline)
         .execute(&mut *conn)
         .await?;
         Ok(())
@@ -660,11 +751,11 @@ impl Engine {
     ///
     /// [`Error::UnknownRule`].
     pub async fn deactivate_in(&self, conn: &mut PgConnection, rule: RuleId) -> Result<(), Error> {
-        let found = sqlx::query(
+        let found = sqlx::query(&format!(
             "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
-                 next_tick = NULL \
-             WHERE id = $1",
-        )
+                 next_tick = NULL, holding_of = NULL, baseline_at = NULL, {UNTRIED} \
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .execute(&mut *conn)
         .await?;
@@ -712,12 +803,13 @@ impl Engine {
         let now = self.now();
         // The sweep lease is taken from whatever sweep holds it: its fence
         // fails from now on, and it applies and fires nothing more.
-        sqlx::query(
+        sqlx::query(&format!(
             "UPDATE magic_automations.rules SET active = false, activated_at = NULL, \
                  next_tick = NULL, sweep_run = NULL, sweep_until = NULL, \
+                 holding_of = NULL, baseline_at = NULL, {UNTRIED}, \
                  archived_at = $2, archived_by = $3 \
-             WHERE id = $1",
-        )
+             WHERE id = $1"
+        ))
         .bind(rule.0)
         .bind(clamped(now))
         .bind(by)

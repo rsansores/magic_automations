@@ -1,5 +1,129 @@
 # Changelog
 
+## 0.27.0 — unreleased
+
+**Breaking: the schema's version 8**, a new argument of `Engine::activate`,
+and a new cause and a new outcome in the log's JSON. A sweep that fires on
+entering a state no longer fires, when it is activated, for the rows that
+were in it already. Until 0.26 its first sweep took every one of them for
+new, `max_per_run` at a time until none was left, and an edit that widened
+the condition did the same.
+
+- **`Engine::activate(rule, existing)`** and **`Engine::activate_in(conn,
+  rule, existing)`** take what to do with those rows: **`Existing::Skip`**
+  (the default of the type) records them as in the state and fires nothing;
+  each fires once it left the state and entered it again.
+  **`Existing::Include`** fires for them at the first sweep, those the rule
+  fired for before it was deactivated among them, within the cooldown and
+  the other limits. It says nothing to a rule of another trigger, nor to a
+  sweep that fires at every run: both activate as they did.
+- **A sweep's baseline.** The activation only marks the rule, in the
+  application's transaction, and reads no row there. The engine records the
+  rows in a pass of its own (**`Engine::take_baselines`**, which
+  `Engine::start` runs every poll, apart from the sweeps and the jobs): read
+  in the rule's `Session` as a sweep reads them, under the rule's sweep
+  lease, by one process however many run. It makes no firing and no job,
+  counts for no limit and asks the AI nothing.
+  **`Engine::take_baseline(rule)`** records one now, and
+  **`Rule::awaits_baseline`** says whether a rule waits. Until it is
+  recorded no sweep of the rule runs: a tick that comes due waits, and
+  `Engine::sweep` is refused with **`Error::BaselinePending`**. One that
+  fails is logged and tried again after `Builder::retries`' waits, doubling
+  up to five minutes, one that takes over 30 minutes to read included; one
+  its process did not finish is taken by another when its lease runs out,
+  and an edit, a deactivation or an archive meanwhile cuts it short; none of
+  them fires. The engine reads four at once at most, on half the pool's
+  connections at most, and only of owners `Owners` does not hold back;
+  `take_baseline`, as a sweep asked for, does not ask it.
+- **A sweep under way as its rule's condition is edited**, or whether it
+  fires at every run, ends as `RunOutcome::Superseded` before it records what
+  it read, where it did only before it fired; and `Engine::sweep` of a rule
+  edited since it was read sweeps it as it is now.
+- **An edit of an active sweep's condition** records, the same way, the rows
+  the new condition holds of and the one before did not. Those the one
+  before held of, waiting for the next sweep, still fire, unless the one
+  before could not be read three times over (too slow, refused by the
+  database or naming a fact there is no longer): every row is recorded then,
+  and the log says why (`RunOutcome::Recorded`'s `unread`). What a condition
+  reads is its text, the time zone and the rule's own facts it names: an
+  edit of a text, a recipient, the schedule or a limit records nothing. An
+  edit of the subject, or one that makes a sweep of a rule that was none,
+  records every row.
+- **A sweep that fires at every run** holds every row its condition holds of,
+  where it held only those it had decided: edited to fire on entering, it no
+  longer fires for those a limit, a question that failed or a stop had kept
+  it from.
+- **`Engine::count_holding(rule)`**: how many rows a rule's condition holds
+  of now, read as a sweep reads them, whatever its trigger, active or not —
+  what an application says beside the choice of `Existing`.
+- **The log**: **`Cause::Baseline { since }`** (`{"trigger": "baseline"}`,
+  with the version the edited condition was compared with) and
+  **`RunOutcome::Recorded { rows, unread }`** (`{"outcome": "recorded", "rows": 3}`).
+  `Engine::rule_runs` lists these runs, and those of a baseline that failed,
+  beside the ones that fired or could not read a row.
+- **`Engine::backtest`** of a sweep that fires on entering is of a rule
+  activated at the period's start: the rows its condition held of then fire
+  nothing, where the `History` has the subject's past. Without it which rows
+  those were is not known, and the first moment fires for all the condition
+  holds of now, as before (`Backtest::as_of` is false).
+- **Schema version 8** (`engine::SCHEMA_VERSION`, `engine::migration(8)`):
+  five columns of `magic_automations.rules` (`holding_of`, `baseline_at`,
+  `baseline_error`, `baseline_tries`, `baseline_unread`) with an index of the rules that wait; and the table
+  `magic_automations.unread` is **`magic_automations.listed`**, as it now
+  holds the runs that recorded a baseline too.
+- With `utoipa`, `Existing` as `AutomationExisting`, for the body of an
+  application's own activation, and `AutomationRunCauseBaseline` and
+  `AutomationRunOutcomeRecorded`, alternatives of `AutomationRunCause` and
+  `AutomationRunOutcome`.
+- **Vue**: `RunLog` and `useRunLog` say both, in English and Spanish
+  (`log.cause.baseline`, `log.cause.baseline.since`,
+  `log.finished.recorded`, `log.finished.recorded.unread`); `BacktestPanel` says when its firings count the
+  rows there were before the period (`backtest.existing`,
+  `BacktestSummary.existing`).
+
+What it does not do:
+
+- What enters the state between the activation's commit and the baseline's
+  read — a second or so, more when the engine is not running or the rows
+  could not be read, until they are — is recorded with the rest and does not
+  fire. What enters after it, before the first tick, fires.
+- A rule whose condition always takes over 30 minutes to read is never
+  swept: its baseline is tried again, and its log says why.
+- Only the rule's own edits are compared. When a shared fact or an owner's
+  fact a condition names changes so that it holds of more rows, be it in the
+  save that edits the rule, those rows fire at the next sweep, as before.
+
+Upgrading:
+
+- **The schema.** A build of 0.27 refuses a database at version 7, and a
+  build of 0.26 one at version 8. `engine::install` runs the step by
+  itself; an application that runs the engine's steps in migrations of its
+  own adds one running `engine::migration(8)`. It reads the rules and their
+  versions alone and builds nothing over the log, but it locks `rules` and
+  the table it renames: stop the processes of the earlier build first, as
+  one that still ran would write to `unread` and sweep without waiting for a
+  baseline. The rules active as it runs do not change: nothing is recorded
+  of them, and what they had not fired for yet fires at their next sweep.
+- **Rust.** Every call of `Engine::activate` and `Engine::activate_in` says
+  what it does with the rows there are: `Existing::Include` is what 0.26 did
+  for a rule never active before, `Existing::Skip` what a person who switches
+  a rule on expects. A `match` over `Cause`, `RunOutcome` or `Error` (all
+  `#[non_exhaustive]`) already has a wildcard.
+- **An application that calls `Engine::sweep_due` itself**, without
+  `Engine::start`, calls `Engine::take_baselines` too, in a task of its own,
+  as one may take long: a rule activated or edited is not swept until its
+  baseline is recorded.
+- **The pool and the session.** The pool needs two connections or more, for
+  a baseline to renew its lease as it is read, and sqlx 0.8.2 or later. A
+  `Session` leaves `application_name` as it finds it: the engine finds by it
+  the read it cancels.
+- **Tests.** A sweep asked for right after an activation is refused with
+  `Error::BaselinePending`: call `Engine::take_baseline(rule)` in between,
+  and `testkit::hold` or `testkit::release` after it.
+- **TypeScript.** `Cause` and `RunOutcome` have one more alternative each: a
+  `switch` over either adds it, and a host that words the log in a language
+  of its own words the four keys above and `backtest.existing`.
+
 ## 0.26.0 — 2026-12-22
 
 **Breaking: the schema's version 7**, and a change to the log's JSON.
