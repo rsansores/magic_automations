@@ -1971,6 +1971,103 @@ async fn two_engines_fire_for_a_change_once(pool: PgPool) {
     assert_eq!(all, [1, 2, 3, 4, 5, 6]);
 }
 
+/// Sweeps `rule` in a process of its own, which stops `after` so long,
+/// wherever it is: its tasks end and its connections close. Whether the
+/// sweep had ended.
+async fn stopped(shop: &Shop, facts: Facts, rule: RuleId, after: Duration) -> bool {
+    let options = (*shop.pool.connect_options()).clone();
+    let (session, shared) = (shop.session.clone(), shop.shared.clone());
+    let clock = Arc::clone(&shop.clock);
+    let process = move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(3)
+                .connect_with(options)
+                .await
+                .unwrap();
+            let engine = Engine::builder(pool, facts)
+                .session(session)
+                .shared_facts(shared)
+                .clock(move || *clock.lock().unwrap())
+                .build();
+            let swept = tokio::time::timeout(after, engine.sweep(rule)).await;
+            swept.map(Result::unwrap).is_ok()
+        })
+    };
+    tokio::task::spawn_blocking(process).await.unwrap()
+}
+
+/// A process that stops wherever it may while it sweeps a rule loses no row
+/// and has none fire twice: the next sweep does what it left. So when the
+/// rule reads what was noted, and, `whole`, when it reads every row.
+async fn stopped_anywhere(pool: PgPool, whole: bool) {
+    let shop = Shop::of(pool).await;
+    let facts = shop.facts().await;
+    let rule = shop.rule(when("balance > 50")).await;
+    assert_eq!(shop.noted(rule).await, [0; 0]);
+    let (mut acted, mut cut) = (0, 0);
+    for step in 0..1_000 {
+        let after = Duration::from_micros(250 * step);
+        shop.sql("UPDATE customers SET balance = 60 WHERE id IN (3, 7, 12)")
+            .await;
+        if whole {
+            let mut conn = shop.pool.acquire().await.unwrap();
+            shop.engine.recheck_in(&mut conn, "a").await.unwrap();
+        }
+        shop.advance(Duration::from_secs(60));
+        let ended = stopped(&shop, facts.clone(), rule, after).await;
+        // What it had asked of the database may still be done after it.
+        let mut left = false;
+        for _ in 0..100 {
+            shop.sql(
+                "UPDATE magic_automations.rules SET sweep_until = '-infinity' \
+                  WHERE sweep_until IS NOT NULL",
+            )
+            .await;
+            match shop.engine.sweep(rule).await {
+                Ok(_) => left = true,
+                Err(Error::Sweeping(_)) => {}
+                Err(e) => panic!("stopped after {after:?}: {e}"),
+            }
+            if left {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(left, "stopped after {after:?}: nobody sweeps it");
+        let mut fired = shop.acted(rule).await.split_off(acted);
+        acted += fired.len();
+        fired.sort();
+        assert_eq!(fired, ["[12]", "[3]", "[7]"], "stopped after {after:?}");
+        assert_eq!(shop.held(rule).await, held(&[3, 7, 12]), "{after:?}");
+
+        shop.sql("UPDATE customers SET balance = 0 WHERE id IN (3, 7, 12)")
+            .await;
+        assert_eq!(shop.sweep(rule).await, [0; 0], "{after:?}");
+        assert_eq!(shop.held(rule).await, held(&[]), "{after:?}");
+        if ended {
+            assert!(cut > 10, "it was stopped {cut} times only");
+            return;
+        }
+        cut += 1;
+    }
+    panic!("a sweep never ended");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_process_that_stops_as_it_reads_what_changed_loses_nothing(pool: PgPool) {
+    stopped_anywhere(pool, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_process_that_stops_as_it_reads_every_row_loses_nothing(pool: PgPool) {
+    stopped_anywhere(pool, true).await;
+}
+
 /// Seventeen hundred customers more: some pages of them.
 const CROWD: &str = "
 INSERT INTO customers (id, region_id, name) SELECT c, 7, 'C' || c FROM generate_series(1001, 2700) c";
