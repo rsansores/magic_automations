@@ -235,6 +235,7 @@ impl Keyed {
                 description: value.description.clone(),
                 naive: false,
                 plain: false,
+                declared: None,
             },
             value,
             key_type,

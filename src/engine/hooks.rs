@@ -113,7 +113,38 @@ pub struct Origin {
 #[async_trait]
 pub trait Session: Send + Sync {
     /// Sets up `conn`, in a transaction, to read `rule`'s facts.
+    ///
+    /// Whatever it sets that changes which rows the rule sees — who it reads
+    /// as — must be told with
+    /// [`Engine::recheck_in`](super::Engine::recheck_in) when it changes for
+    /// a rule already active: a sweep reads again only the rows that
+    /// changed.
     async fn begin(&self, conn: &mut PgConnection, rule: &Rule) -> Result<(), sqlx::Error>;
+
+    /// Sets up `conn`, in a transaction, to list the keys of the rows of
+    /// `rule`'s owner and, where the owner's column may be null, of those
+    /// whose owner is null, whose changes are noted as every owner's: whether
+    /// the rule may see them or not. Answers true, having set a role that may
+    /// read the key columns of the tables and the owner's, and that sees both
+    /// kinds of rows: no policy may narrow it further than the two. A row it
+    /// does not see is read by no sweep until it changes, and is in no
+    /// baseline, though the rule may see it.
+    ///
+    /// They are only keys to read as [`Session::begin`] says, and a row the
+    /// rule does not see is never told of — but by a policy that fails for it
+    /// (a division by zero): the log then says which row could not be read,
+    /// and why.
+    ///
+    /// Not unless told, having done nothing: the keys are then listed as the
+    /// rule reads, and a rule that sees few rows of many reads far for each
+    /// page.
+    async fn begin_keys(
+        &self,
+        _conn: &mut PgConnection,
+        _rule: &Rule,
+    ) -> Result<bool, sqlx::Error> {
+        Ok(false)
+    }
 }
 
 /// Every rule reads as one role: `SET LOCAL ROLE`. The engine's session,

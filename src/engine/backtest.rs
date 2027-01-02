@@ -2,14 +2,16 @@
 //! over a period, its guards applied, and nothing done — no job, no log,
 //! no AI asked.
 
-use super::baseline::condition_of;
+use super::baseline::{condition_of, Pace};
 use super::check;
 use super::log::{key_text, plain};
 use super::run::{held, prepare_query, Around};
+use super::walk::{code_of, splits, Keys, PAGE};
 use super::{time, Engine, Error, Invalid, InvalidCode, Rule, RuleId, Trigger};
 use crate::value::rfc3339 as moment;
-use crate::{At, Scope, Value};
+use crate::{At, Query, Row, Scope, Value};
 use serde::Serialize;
+use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
@@ -175,6 +177,39 @@ struct Moment {
     scope: Scope,
 }
 
+/// How a backtest reads: how many keys at a time, and how many rows it read
+/// of those it may.
+struct Reads {
+    pace: Pace,
+    rows: u64,
+    most: u64,
+}
+
+impl Reads {
+    /// It read `rows` more: an error once they are more than it may.
+    fn add(&mut self, rows: usize) -> Result<(), Error> {
+        let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+        self.rows = self.rows.saturating_add(rows);
+        if self.rows > self.most {
+            return Err(Error::Period(format!(
+                "the period reads more than {} rows: test a shorter one",
+                self.most
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Why a period cannot be tested, for a read that took too long.
+fn too_slow(error: Error) -> Error {
+    if code_of(&error).as_deref() == Some("57014") {
+        let why = format!("the rows of a moment take too long to read: {error}");
+        Error::Period(why)
+    } else {
+        error
+    }
+}
+
 impl Engine {
     /// Tests `rule`'s current version against the period from `from` up to
     /// `to`: the rows it would have fired for, each time, had it been
@@ -200,8 +235,11 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::Period`] for a period that ends before it starts, ends after
-    /// now, or holds more moments than the engine evaluates
-    /// ([`Builder::most_moments`](super::Builder::most_moments));
+    /// now, holds more moments than the engine evaluates
+    /// ([`Builder::most_moments`](super::Builder::most_moments)) or reads
+    /// more rows than it may over all of them
+    /// ([`Builder::most_backtest_rows`](super::Builder::most_backtest_rows)),
+    /// or whose rows take too long to read;
     /// [`Error::NoHistory`] for an event rule, without a history;
     /// [`Error::Failure`] when the history or the shared facts fail.
     pub async fn backtest(
@@ -242,13 +280,45 @@ impl Engine {
         let as_of = past
             .as_ref()
             .is_some_and(|p| p.contains_key(&definition.subject));
+        let mut reads = Reads {
+            pace: Pace::default(),
+            rows: 0,
+            most: self.0.settings.most_backtest_rows,
+        };
+        // Read as they are now, every row is read a page at a time, by one
+        // query for every moment. As they were, at once: paging through what
+        // tells the past would read it all for each page.
+        let pages = definition.trigger.sweeps() && !as_of && !moments.is_empty();
+        let facts = self.facts_for(&owned);
+        let checked = match pages {
+            true => Some(check::check(
+                definition,
+                &facts,
+                &shared,
+                check::Mode::Run,
+                self.0.executor.as_deref(),
+            )?),
+            false => None,
+        };
+        let query = match &checked {
+            Some((read, facts)) => {
+                let condition = definition.condition.as_deref();
+                let past = past.as_ref();
+                let query = prepare_query(facts, definition, condition, &read.paths, past)?;
+                Some(query)
+            }
+            None => None,
+        };
         let mut holding = BTreeSet::new();
         if entering && as_of && !moments.is_empty() {
             let only = condition_of(definition);
             let condition = only.condition.as_deref();
+            let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
             let (rows, _) = self
                 .read_as_of(&rule, &only, condition, &Scope::All, from, &around)
-                .await?;
+                .await
+                .map_err(too_slow)?;
+            reads.add(rows.len())?;
             let held = rows.iter().filter(|r| r.holds());
             holding.extend(held.map(|r| key_text(r.key())));
         }
@@ -256,16 +326,28 @@ impl Engine {
         let mut hour: VecDeque<SystemTime> = VecDeque::new();
         let mut firings = Vec::new();
         for moment in &moments {
-            let (rows, _) = self
-                .read_as_of(
-                    &rule,
-                    definition,
-                    definition.condition.as_deref(),
-                    &moment.scope,
-                    moment.at,
-                    &around,
-                )
-                .await?;
+            let rows = match &query {
+                Some(query) => self
+                    .read_pages(&rule, query, (moment.at, past.is_some()), &mut reads)
+                    .await
+                    .map_err(too_slow)?,
+                None => {
+                    let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
+                    let (rows, _) = self
+                        .read_as_of(
+                            &rule,
+                            definition,
+                            definition.condition.as_deref(),
+                            &moment.scope,
+                            moment.at,
+                            &around,
+                        )
+                        .await
+                        .map_err(too_slow)?;
+                    reads.add(rows.len())?;
+                    rows
+                }
+            };
             let holds: Vec<_> = rows.iter().filter(|r| r.holds()).collect();
             let candidates: Vec<_> = if entering {
                 // The rows still in the state stay; those that entered join
@@ -318,6 +400,78 @@ impl Engine {
             asks_ai: definition.ask.is_some(),
             as_of,
         })
+    }
+
+    /// The rows the condition of `query`, `rule`'s, holds of at the moment
+    /// of `when`, read a page at a time; `when` says too whether a subject
+    /// it reads is as it was then. A page that fails for what some of its
+    /// rows have is read again of fewer.
+    async fn read_pages(
+        &self,
+        rule: &Rule,
+        query: &Query<'_>,
+        when: (SystemTime, bool),
+        reads: &mut Reads,
+    ) -> Result<Vec<Row>, Error> {
+        let mut holds = Vec::new();
+        let mut after: Option<Vec<Value>> = None;
+        loop {
+            let size = reads.pace.size;
+            // Given back with each page, for others to read between two.
+            let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
+            let mut conn = self.pool().acquire().await?;
+            let from = (after.as_deref(), size);
+            let page = self.page_at(&mut conn, rule, query, from, when).await;
+            drop(conn);
+            let (keys, rows) = match page {
+                Err(e) if size > 1 && splits(&e) => {
+                    reads.pace.halve(size as usize);
+                    continue;
+                }
+                page => page?,
+            };
+            let rows = match rows {
+                Err(e) if (keys.keys.len() > 1 || size == PAGE) && splits(&e) => {
+                    reads.pace.halve(keys.keys.len());
+                    continue;
+                }
+                rows => rows?,
+            };
+            reads.pace.went_well();
+            reads.add(keys.keys.len())?;
+            holds.extend(rows.into_iter().filter(Row::holds));
+            if keys.last {
+                return Ok(holds);
+            }
+            after = keys.keys.into_iter().next_back();
+        }
+    }
+
+    /// The page of `most` keys after `after` of `rule`'s subject, and its
+    /// rows at `at` by `query`, in one transaction of the rule's session,
+    /// told the moment when a subject it reads is as it was then.
+    async fn page_at(
+        &self,
+        conn: &mut PgConnection,
+        rule: &Rule,
+        query: &Query<'_>,
+        (after, most): (Option<&[Value]>, u32),
+        (at, told): (SystemTime, bool),
+    ) -> Result<(Keys, Result<Vec<Row>, Error>), Error> {
+        let (mut tx, keys) = self.page(conn, rule, None, query, after, most).await?;
+        if keys.keys.is_empty() {
+            return Ok((keys, Ok(Vec::new())));
+        }
+        if told {
+            sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
+                .bind(crate::value::rfc3339(at))
+                .execute(&mut *tx)
+                .await?;
+        }
+        let of = keys.keys.clone();
+        let only = &rule.definition;
+        let rows = self.rows_of(&mut tx, query, only, of, at).await;
+        Ok((keys, rows))
     }
 
     /// The moments `rule` would have run at from `from` up to `to`.
@@ -442,16 +596,20 @@ impl Engine {
             .in_time_zone(&rule.definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
         let timeout_ms = timeout.as_millis().clamp(1, i32::MAX as u128);
+        let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
         let mut tx = self.pool().begin().await?;
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *tx)
             .await?;
         self.0.session.begin(&mut tx, &rule).await?;
         crate::role::holds_row_security(&mut tx, None).await?;
-        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-            .bind(format!("{timeout_ms}ms"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT set_config('statement_timeout', $1, true), \
+                    set_config('max_parallel_workers_per_gather', '0', true)",
+        )
+        .bind(format!("{timeout_ms}ms"))
+        .execute(&mut *tx)
+        .await?;
         match query.explain(&mut *tx, &Scope::All, &at).await {
             Ok(plan) => {
                 tx.rollback().await?;
@@ -480,5 +638,31 @@ impl Engine {
                 Err(other.into())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_backtest_reads_as_many_rows_as_it_may() {
+        let mut reads = Reads {
+            pace: Pace::default(),
+            rows: 0,
+            most: 1_000,
+        };
+        for _ in 0..2 {
+            reads.add(500).unwrap();
+        }
+        reads.add(0).unwrap();
+        let more = reads.add(1).unwrap_err();
+        assert!(matches!(&more, Error::Period(why) if why.contains("more than 1000 rows")));
+    }
+
+    #[test]
+    fn what_fails_otherwise_says_nothing_of_the_period() {
+        let lost = too_slow(Error::Database(sqlx::Error::PoolTimedOut));
+        assert!(matches!(lost, Error::Database(_)), "{lost}");
     }
 }

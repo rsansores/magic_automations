@@ -906,7 +906,9 @@ fn log_entry() -> RefOr<Schema> {
             "key",
             row_key(
                 true,
-                "The row it is about, by its primary key; null for what is about the whole run.",
+                "The row it is about, by its primary key; null for what is about the whole run, and \
+                 for a row that took a sweep too long to read and that this version of the rule \
+                 never fired for, which the rule may not see.",
             ),
         )
         .required("key")

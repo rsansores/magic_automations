@@ -320,7 +320,8 @@ pub(crate) struct Node {
     start: usize,
     end: usize,
     pub(crate) facts: bool,
-    now: bool,
+    /// Whether it reads the moment.
+    pub(crate) now: bool,
     pub(crate) sql: bool,
     /// The CEL of a node that reads no fact, evaluated when it is bound.
     pub(crate) expr: Option<IdedExpr>,

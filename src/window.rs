@@ -135,6 +135,124 @@ pub(crate) fn until(t: &str, time: Time, now: &str, zone: &str) -> String {
     }
 }
 
+/// The SQL that holds of a row whose time, the column `t`, is after the
+/// moment `now`: one that [`until`] leaves out, and time alone brings in.
+fn ahead(t: &str, time: Time, now: &str, zone: &str) -> String {
+    match time {
+        Time::Zoned => format!("{t} > {now}"),
+        Time::Naive => format!("{t} > ({now} AT TIME ZONE {zone})"),
+        Time::Date => format!("{t} > ({now} AT TIME ZONE {zone})::date"),
+    }
+}
+
+/// The SQL that holds of a row whose time is the column `t` and that is
+/// within `window` now or will be if no data changes: no window lets in a
+/// row it left behind, and none at all only has those ahead come in. The
+/// parameters are [`condition`]'s.
+pub(crate) fn since(
+    window: Option<Window>,
+    t: &str,
+    time: Time,
+    now: &str,
+    zone: &str,
+    n: &str,
+) -> String {
+    let today = format!("({now} AT TIME ZONE {zone})::date");
+    let from = match (window, time) {
+        (None, _) => return ahead(t, time, now, zone),
+        (Some(Window::Hours(_)), _) => {
+            let from = format!("{now} - make_interval(hours => {n})");
+            return match time {
+                Time::Zoned => format!("{t} >= {from}"),
+                Time::Naive => format!("{t} >= (({from}) AT TIME ZONE {zone})"),
+                Time::Date => format!("{t} >= (({from}) AT TIME ZONE {zone})::date"),
+            };
+        }
+        (Some(Window::Days(_)), _) => format!("{today} - {n}"),
+        (Some(Window::SameWeekday(_)), _) => format!("{today} - 7 * {n}"),
+    };
+    match time {
+        Time::Zoned => format!("{t} >= {}", midnight(&from, zone)),
+        Time::Naive => format!("{t} >= ({from})::timestamp"),
+        Time::Date => format!("{t} >= {from}"),
+    }
+}
+
+/// The aggregate, over the rows [`since`] holds of, that is the first
+/// moment after `now` one of them may leave `window` or come into it, if no
+/// data changes: a null for none, and never late. The parameters are
+/// [`condition`]'s.
+///
+/// A `timestamp` without time zone is dated only where the local clock
+/// never goes back: with an offset for a zone.
+pub(crate) fn turns(
+    window: Option<Window>,
+    t: &str,
+    time: Time,
+    now: &str,
+    zone: &str,
+    n: &str,
+) -> String {
+    // The moment a time of the column is.
+    let instant = |t: &str| match time {
+        Time::Zoned => t.to_owned(),
+        Time::Naive => margin(&format!("({t} AT TIME ZONE {zone})"), zone),
+        Time::Date => margin(&midnight(t, zone), zone),
+    };
+    let first = format!("min({t}) FILTER (WHERE {})", until(t, time, now, zone));
+    let next = format!("min({t}) FILTER (WHERE {})", ahead(t, time, now, zone));
+    let leaves = match (window, time) {
+        (None, _) => return instant(&format!("min({t})")),
+        // Any midnight may bring a row in, or leave one out.
+        (Some(Window::SameWeekday(_)), _) => {
+            return margin(
+                &midnight(&format!("({now} AT TIME ZONE {zone})::date + 1"), zone),
+                zone,
+            )
+        }
+        // The window's end is in it: a row leaves just after.
+        (Some(Window::Hours(_)), Time::Zoned | Time::Naive) => format!(
+            "{} + make_interval(hours => {n}) + interval '1 microsecond'",
+            instant(&first)
+        ),
+        (Some(Window::Hours(_)), Time::Date) => format!(
+            "{} + make_interval(hours => {n})",
+            instant(&format!("{first} + 1"))
+        ),
+        // The window begins at a midnight: a row leaves with the first day
+        // that began after it, which is its own where the clock, set back,
+        // repeated that day's midnight and the row is of the first time.
+        (Some(Window::Days(_)), Time::Zoned) => {
+            let day = format!("({first} AT TIME ZONE {zone})::date");
+            let own = format!(
+                "CASE WHEN {} > {first} THEN 0 ELSE 1 END",
+                midnight(&day, zone)
+            );
+            margin(&midnight(&format!("{day} + {n} + {own}"), zone), zone)
+        }
+        (Some(Window::Days(_)), Time::Naive | Time::Date) => {
+            margin(&midnight(&format!("({first})::date + {n} + 1"), zone), zone)
+        }
+    };
+    format!("LEAST({leaves}, {})", instant(&next))
+}
+
+/// The moment the day `day` begins in `zone`.
+fn midnight(day: &str, zone: &str) -> String {
+    format!("(({day})::timestamp AT TIME ZONE {zone})")
+}
+
+/// The moment `at`, made of a local time of `zone`, three hours early where
+/// the zone's clock changes near it: of a local time a day has twice, or
+/// has not, PostgreSQL takes one reading, which may be the later.
+fn margin(at: &str, zone: &str) -> String {
+    format!(
+        "CASE WHEN (({at} - interval '3 hours') AT TIME ZONE {zone}) + interval '6 hours' \
+         IS DISTINCT FROM (({at} + interval '3 hours') AT TIME ZONE {zone}) \
+         THEN {at} - interval '3 hours' ELSE {at} END"
+    )
+}
+
 /// The SQL that holds of a row whose time is the column `t` within
 /// `window`: `now` and `zone` are the bound moment and time zone, `n` the
 /// bound count. The column is compared bare, so an index on it serves.
@@ -173,10 +291,11 @@ pub(crate) fn condition(
     };
     let to_now = format!("{t} <= {}", moment(now, zone));
     match window {
-        Window::Hours(_) => format!(
-            "{t} >= {} AND {to_now}",
-            moment(&format!("{now} - make_interval(hours => {n})"), zone)
+        // `AT TIME ZONE` binds tighter than the subtraction.
+        Window::Hours(_) if time == Time::Naive => format!(
+            "{t} >= (({now} - make_interval(hours => {n})) AT TIME ZONE {zone}) AND {to_now}"
         ),
+        Window::Hours(_) => format!("{t} >= {now} - make_interval(hours => {n}) AND {to_now}"),
         Window::Days(_) => format!(
             "{t} >= {} AND {to_now}",
             midnight(&format!("{today} - {n}"), zone)
@@ -265,6 +384,64 @@ mod tests {
         assert_eq!(
             sql,
             "n >= (($1 AT TIME ZONE $2)::date - $3)::timestamp AND n <= ($1 AT TIME ZONE $2)"
+        );
+    }
+
+    #[test]
+    fn the_hours_before_the_moment_are_counted_before_they_are_local() {
+        assert_eq!(
+            condition(Window::Hours(2), "n", Time::Naive, "$1", "$2", "$3"),
+            "n >= (($1 - make_interval(hours => $3)) AT TIME ZONE $2) \
+             AND n <= ($1 AT TIME ZONE $2)"
+        );
+    }
+
+    #[test]
+    fn what_a_window_may_hold_later_begins_where_it_does() {
+        for window in [Window::Hours(24), Window::Days(30), Window::SameWeekday(4)] {
+            for time in [Time::Zoned, Time::Naive, Time::Date] {
+                let since = since(Some(window), "t", time, "$1", "$2", "$3");
+                let condition = condition(window, "t", time, "$1", "$2", "$3");
+                // Its lower bound alone, so a row ahead is not left out.
+                assert!(
+                    condition.starts_with(&format!("{since} AND ")),
+                    "{since} / {condition}"
+                );
+            }
+        }
+        let none = |time| since(None, "t", time, "$1", "$2", "");
+        assert_eq!(none(Time::Zoned), "t > $1");
+        assert_eq!(none(Time::Date), "t > ($1 AT TIME ZONE $2)::date");
+    }
+
+    #[test]
+    fn a_row_leaves_a_window_after_its_end_and_one_ahead_comes_in_at_its_time() {
+        let turns = |window, time| turns(window, "t", time, "$1", "$2", "$3");
+        assert_eq!(turns(None, Time::Zoned), "min(t)");
+        assert_eq!(
+            turns(Some(Window::Hours(24)), Time::Zoned),
+            "LEAST(min(t) FILTER (WHERE t <= $1) + make_interval(hours => $3) \
+             + interval '1 microsecond', min(t) FILTER (WHERE t > $1))"
+        );
+        let days = turns(Some(Window::Days(30)), Time::Date);
+        let midnight = "(((min(t) FILTER (WHERE t <= ($1 AT TIME ZONE $2)::date))::date + $3 + 1)\
+                        ::timestamp AT TIME ZONE $2)";
+        assert!(
+            days.starts_with(&format!(
+                "LEAST(CASE WHEN (({midnight} - interval '3 hours') AT TIME ZONE $2) \
+                 + interval '6 hours' IS DISTINCT FROM (({midnight} + interval '3 hours') \
+                 AT TIME ZONE $2) THEN {midnight} - interval '3 hours' ELSE {midnight} END, "
+            )),
+            "{days}"
+        );
+        // Of no row's time: the next midnight, whoever is in the group.
+        let weekdays = turns(Some(Window::SameWeekday(4)), Time::Zoned);
+        assert!(!weekdays.contains("min("), "{weekdays}");
+        assert!(
+            weekdays.ends_with(
+                "ELSE ((($1 AT TIME ZONE $2)::date + 1)::timestamp AT TIME ZONE $2) END"
+            ),
+            "{weekdays}"
         );
     }
 }

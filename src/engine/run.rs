@@ -5,21 +5,28 @@
 
 use super::jobs::{self, Firing};
 use super::log::{self, key_text, Place};
+use super::notes::{file, limit, Filed, LONGEST_READ};
+use super::plan::{plan, Way};
 use super::template::{self, Bindings};
+use super::turns::Turn;
+use super::walk::{is_slow, Key, Look, Walk, PAGE};
 use super::{
     check, lease, reading, time, Action, Cause, Definition, Engine, Entry, Error, Event, EventKey,
     EventType, Failure, Guard, Guards, Invalid, InvalidCode, Origin, OwnerFact, Question, Rule,
     RuleId, RunId, RunOutcome, SharedFact, Trigger,
 };
+use crate::until::Timing;
 use crate::value::clamped;
-use crate::{At, Row, Scope, Value};
+use crate::{At, Query, Row, Scope, Value};
 use chrono::{DateTime, Utc};
 use sqlx::{Connection, PgConnection, Postgres, Transaction};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
+use tokio::task::{AbortHandle, JoinSet};
 
 /// The rows a run is about.
 #[derive(Clone)]
@@ -30,7 +37,7 @@ pub(crate) enum Rows {
         window: String,
     },
     /// Every row the condition holds of: a sweep, firing for those that
-    /// entered the state since the last one.
+    /// entered the state since the last one, or for each.
     Sweep { tick: SystemTime },
 }
 
@@ -80,6 +87,21 @@ pub(crate) fn held(
         Some(most) if in_last_hour >= i64::from(most) => Some(Guard::MaxPerHour { most }),
         _ => None,
     }
+}
+
+/// How many times, at least, and for how long an event is handed again for
+/// its rows that took too long to read: a lock may hold them, or the database
+/// be busy. Past both, they are what takes long, and would delay every event
+/// after it for as long as it is handed again. Few, for each reads them as
+/// long as a read may take: the JetStream listener hands one seven times in
+/// that hour.
+const MOST_HANDED: i64 = 5;
+const LONGEST_HANDED: Duration = Duration::from_secs(60 * 60);
+
+/// Whether an event handed `times` lately, the `first` of them then, is
+/// handed no more for its slow rows at `now`.
+fn given_up(times: i64, first: Option<SystemTime>, now: SystemTime) -> bool {
+    times >= MOST_HANDED && first.is_some_and(|first| first + LONGEST_HANDED <= now)
 }
 
 /// How a key reads, to compare one an event names with one the database
@@ -156,7 +178,7 @@ pub(crate) struct Around<'a> {
     pub(crate) past: Option<&'a std::collections::BTreeMap<String, String>>,
 }
 
-/// Builds the [`Query`](crate::Query) a rule evaluates over `facts`: its
+/// Builds the [`Query`] a rule evaluates over `facts`: its
 /// subject, every fact path `paths` reads, its optional `condition`, and the
 /// historical `past` relations when backtesting.
 pub(crate) fn prepare_query<'f>(
@@ -165,7 +187,7 @@ pub(crate) fn prepare_query<'f>(
     condition: Option<&str>,
     paths: &[String],
     past: Option<&BTreeMap<String, String>>,
-) -> Result<crate::Query<'f>, Error> {
+) -> Result<Query<'f>, Error> {
     let mut query = facts
         .query(&definition.subject)
         .map_err(|e| Invalid::new(InvalidCode::UnknownSubject, "subject", e.to_string()))?;
@@ -183,6 +205,80 @@ pub(crate) fn prepare_query<'f>(
         query = query.reading(past.clone());
     }
     Ok(query)
+}
+
+/// The moment `at`, its days those of `definition`'s time zone.
+fn moment_of(definition: &Definition, at: SystemTime) -> Result<At, Invalid> {
+    At::new(at)
+        .in_time_zone(&definition.time_zone)
+        .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))
+}
+
+/// A run on its way: what it is, and what it keeps from one page to the next.
+pub(crate) struct Course<'a> {
+    pub(crate) rule: &'a Rule,
+    pub(crate) run: RunId,
+    /// Whether it is a sweep, which holds its rule's lease.
+    pub(crate) sweep: bool,
+    /// The window of its firings' idempotency keys.
+    window: &'a str,
+    /// The facts its texts write as days.
+    days: &'a [String],
+    pub(crate) stop: &'a Stop,
+    pub(crate) decided: &'a Decided,
+    /// Its owner's turn: a sweep's, but while it waits for another.
+    turn: Option<Turn>,
+    /// Whether it read a page in this turn.
+    pub(crate) used: bool,
+    /// When its lease was last renewed.
+    renewed: Instant,
+    /// How many keys it reads at a time: fewer once a read failed for what
+    /// some row has.
+    pub(crate) size: u32,
+    /// How many reads went well since that changed.
+    good: u32,
+    /// How often each row it reads could not be read before, if it could not.
+    pub(crate) tries: HashMap<String, i32>,
+    /// How many rows could not be read for the first time.
+    pub(crate) newly: usize,
+}
+
+impl Course<'_> {
+    /// How many reads have to go well for the next to be twice as large.
+    const GOOD: u32 = 4;
+
+    /// A read of as many keys as it may went well.
+    pub(crate) fn went_well(&mut self) {
+        self.good += 1;
+        if self.good >= Self::GOOD {
+            self.good = 0;
+            self.size = (self.size * 2).min(PAGE);
+        }
+    }
+
+    /// A read of `keys` keys failed for what some of them have.
+    pub(crate) fn halve(&mut self, keys: u32) {
+        self.good = 0;
+        self.size = (keys / 2).clamp(1, PAGE);
+    }
+}
+
+/// What deciding a page came to.
+pub(crate) struct Paged {
+    pub(crate) outcome: RunOutcome,
+    /// No more rows are worth handing it in this run: its most per run was
+    /// reached, the most per hour was, or the AI is away.
+    pub(crate) full: bool,
+}
+
+impl Paged {
+    /// The run ends so.
+    fn ended(outcome: RunOutcome) -> Self {
+        Paged {
+            outcome,
+            full: true,
+        }
+    }
 }
 
 impl Engine {
@@ -207,11 +303,12 @@ impl Engine {
             owned: &owned,
             past: None,
         };
+        let _turn = self.0.named.of(self.pool(), &rule.owner).await;
         self.read_as_of(rule, definition, condition, scope, at, &around)
             .await
     }
 
-    /// The same, `around` as given.
+    /// The same, `around` as given, in the turn of whoever asks.
     pub(crate) async fn read_as_of(
         &self,
         rule: &Rule,
@@ -232,13 +329,29 @@ impl Engine {
 
     /// The transaction `rule` reads in, on `conn`, as its session sets it
     /// up. One of `run` bears its name in the database ([`reading::name`]),
-    /// and whatever is read in it is read as of one moment.
+    /// and whatever is read in it is read as of one moment. No statement of
+    /// it takes longer than [`LONGEST_READ`], nor is shared among processors.
     pub(crate) async fn opened<'c>(
         &self,
         conn: &'c mut PgConnection,
         rule: &Rule,
         run: Option<RunId>,
     ) -> Result<Transaction<'c, Postgres>, Error> {
+        let mut tx = self.begun(conn, run).await?;
+        self.0.session.begin(&mut tx, rule).await?;
+        // After the session, which may change `current_user`, and on the
+        // read's own connection: RLS applies to the role the read runs as.
+        crate::role::holds_row_security(&mut tx, None).await?;
+        limit(&mut tx, LONGEST_READ).await?;
+        Ok(tx)
+    }
+
+    /// The same, before its session: bearing the name of `run`, if it is one's.
+    pub(crate) async fn begun<'c>(
+        &self,
+        conn: &'c mut PgConnection,
+        run: Option<RunId>,
+    ) -> Result<Transaction<'c, Postgres>, sqlx::Error> {
         let mut tx = conn.begin().await?;
         if let Some(run) = run {
             // No `SELECT` before the session, which may set the
@@ -250,11 +363,21 @@ impl Engine {
                 .execute(&mut *tx)
                 .await?;
         }
-        self.0.session.begin(&mut tx, rule).await?;
-        // After the session, which may change `current_user`, and on the
-        // read's own connection: RLS applies to the role the read runs as.
-        crate::role::holds_row_security(&mut tx, None).await?;
         Ok(tx)
+    }
+
+    /// The rows of `keys` by `query`, one of `definition`'s, at `at`: in the
+    /// transaction `conn` is in.
+    pub(crate) async fn rows_of(
+        &self,
+        conn: &mut PgConnection,
+        query: &Query<'_>,
+        definition: &Definition,
+        keys: Vec<Vec<Value>>,
+        at: SystemTime,
+    ) -> Result<Vec<Row>, Error> {
+        let at = moment_of(definition, at)?;
+        Ok(query.fetch(conn, &Scope::Keys(keys), &at).await?)
     }
 
     /// The same facts of the same rows as [`Engine::read_as_of`], in the
@@ -283,9 +406,7 @@ impl Engine {
         if matches!(scope, Scope::Keys(_)) {
             query = query.unfiltered();
         }
-        let at = At::new(at)
-            .in_time_zone(&definition.time_zone)
-            .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
+        let at = moment_of(definition, at)?;
         if past.is_some() {
             sqlx::query("SELECT set_config('magic_automations.at', $1, true)")
                 .bind(crate::value::rfc3339(at.now()))
@@ -305,16 +426,20 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// The first error of a run that could not decide every row — the
-    /// database away, the AI failing — once every rule ran: hand the event
-    /// again later, and what fired does not fire again.
+    /// The error of a run that could not decide every row — the database
+    /// away, the AI failing, a row that took too long to read, though the
+    /// others were decided — once every rule ran: one of taking too long, if
+    /// there is any, else the first. Hand the event again later, and what
+    /// fired does not fire again. Rows that still take too long an hour after
+    /// the event was first handed, and five times at least, are given up:
+    /// their run ends as [`Failed`](RunOutcome::Failed), and is no error.
     pub async fn handle(&self, event: &Event) -> Result<Vec<RunId>, Error> {
         let listening = self.listening(&event.owner, &event.ty).await?;
         if listening.is_empty() || !self.runs(&event.owner).await? {
             return Ok(Vec::new());
         }
         let mut runs = Vec::new();
-        let mut failed = None;
+        let mut failed: Option<Error> = None;
         for rule in listening {
             let cause = Cause::Event {
                 id: event.id.clone(),
@@ -336,8 +461,12 @@ impl Engine {
                 .await
             {
                 Ok(run) => runs.push(run),
+                // One too slow above all: it says to wait longer, or its
+                // rows would be read again as often as for any other.
                 Err(e) => {
-                    failed.get_or_insert(e);
+                    if failed.as_ref().is_none_or(|f| !is_slow(f) && is_slow(&e)) {
+                        failed = Some(e);
+                    }
                 }
             }
         }
@@ -437,69 +566,137 @@ impl Engine {
     ///
     /// The first error of a sweep, once every due rule was swept.
     pub async fn sweep_due(&self) -> Result<Vec<RunId>, Error> {
-        self.sweep_due_until(&Stop::default()).await
+        self.sweep_due_until(&Stop::default(), false).await
     }
 
     /// The same, until `stop` is asked: the rows not decided by then are
-    /// decided at the next tick.
-    pub(crate) async fn sweep_due_until(&self, stop: &Stop) -> Result<Vec<RunId>, Error> {
-        let now = self.now();
-        let due: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, owner FROM magic_automations.rules \
-             WHERE active AND NOT halted AND next_tick <= $1 AND baseline_at IS NULL \
-               AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
-             ORDER BY next_tick",
-        )
-        .bind(clamped(now))
-        .fetch_all(self.pool())
-        .await?;
-        let mut runs = Vec::new();
-        let mut failed = None;
-        let owners = self.owners_running(&due, stop, &mut failed).await;
-        for (id, owner) in &due {
-            if stop.requested() {
-                break;
+    /// decided at the next tick. Every rule due is swept at once, each
+    /// waiting for its owner's turn before each page it reads. If `looks`
+    /// says so, those that come due meanwhile are swept beside them, and it
+    /// answers no run; if not, what changed is told to the rules first, as
+    /// no other loop may.
+    pub(crate) async fn sweep_due_until(
+        &self,
+        stop: &Stop,
+        looks: bool,
+    ) -> Result<Vec<RunId>, Error> {
+        let mut failed = match looks {
+            true => None,
+            false => self.absorb_all().await.err(),
+        };
+        // In the order the rules were due.
+        let mut runs = BTreeMap::new();
+        let mut begun = 0_usize;
+        let mut sweeping = JoinSet::new();
+        let mut flying: HashMap<RuleId, AbortHandle> = HashMap::new();
+        let mut due = self.sweeps_due(&flying, stop, &mut failed).await?;
+        let poll = self.0.settings.poll;
+        let mut look = tokio::time::Instant::now() + poll;
+        loop {
+            // The engine's own pass may last: what failed is said as it does.
+            if let Some(e) = failed.take_if(|_| looks) {
+                tracing::warn!("automations: a sweep failed, and runs again at its next tick: {e}");
             }
-            if owners.get(owner.as_str()) != Some(&true) {
-                continue;
+            while let Some((rule, owner)) = due.pop_front() {
+                if stop.requested() {
+                    break;
+                }
+                let (engine, stop, nth) = (self.clone(), stop.clone(), begun);
+                begun += 1;
+                let task = sweeping.spawn(async move {
+                    let swept = engine.sweep_tick(rule, &owner, &stop).await;
+                    (nth, swept)
+                });
+                flying.insert(rule, task);
             }
-            let rule = match self.rule(RuleId(*id)).await {
-                Ok(rule) => rule,
-                Err(e) => {
-                    failed.get_or_insert(e);
+            let swept = tokio::select! {
+                swept = sweeping.join_next() => swept,
+                () = tokio::time::sleep_until(look), if looks => {
+                    flying.retain(|_, task| !task.is_finished());
+                    match self.sweeps_due(&flying, stop, &mut failed).await {
+                        Ok(now) => due = now,
+                        Err(e) => drop(failed.get_or_insert(e)),
+                    }
+                    look = tokio::time::Instant::now() + poll;
                     continue;
                 }
             };
-            let Trigger::Sweep { schedule, .. } = &rule.definition.trigger else {
-                continue;
-            };
-            let zone = &rule.definition.time_zone;
-            let mut conn = self.pool().acquire().await?;
-            let tick = time::latest_tick(&mut conn, schedule, zone, now).await?;
-            let next = time::next_tick(&mut conn, schedule, zone, now).await?;
-            let run = next_run(&mut conn).await?;
-            drop(conn);
-            let Some(tick) = tick else { continue };
-            // The tick and the rule's sweep lease at once, by the run: a
-            // tick whose rule another sweep holds stays due.
-            let take = Take::Tick {
-                version: rule.version,
-                next: clamped(next),
-                now: clamped(now),
-            };
-            let cause = Cause::Sweep { tick };
-            match self
-                .go(&rule, run, cause, Rows::Sweep { tick }, stop, take)
-                .await
-            {
-                Ok(run) => runs.push(run),
-                Err(Error::Sweeping(_)) => {}
-                Err(e) => {
-                    failed.get_or_insert(e);
-                }
+            match swept {
+                None => break,
+                Some(Ok((nth, Ok(Some(run))))) if !looks => drop(runs.insert(nth, run)),
+                Some(Ok((_, Ok(_) | Err(Error::Sweeping(_))))) => {}
+                Some(Ok((_, Err(e)))) => drop(failed.get_or_insert(e)),
+                Some(Err(e)) => tracing::error!("automations: a sweep's task failed: {e}"),
             }
         }
-        failed.map_or(Ok(runs), Err)
+        failed.map_or_else(|| Ok(runs.into_values().collect()), Err)
+    }
+
+    /// The rules whose tick is due and that are not `flying`, of the owners
+    /// whose rules run now, the longest due first, each with its owner.
+    async fn sweeps_due(
+        &self,
+        flying: &HashMap<RuleId, AbortHandle>,
+        stop: &Stop,
+        failed: &mut Option<Error>,
+    ) -> Result<VecDeque<(RuleId, String)>, Error> {
+        let mut due: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, owner FROM magic_automations.rules \
+             WHERE active AND NOT halted AND next_tick <= $1 AND baseline_at IS NULL \
+               AND NOT (SELECT halted FROM magic_automations.engine WHERE id = 1) \
+             ORDER BY next_tick, id",
+        )
+        .bind(clamped(self.now()))
+        .fetch_all(self.pool())
+        .await?;
+        due.retain(|(id, _)| !flying.contains_key(&RuleId(*id)));
+        let owners = self.owners_running(&due, stop, failed).await;
+        let running = due
+            .iter()
+            .filter(|(_, owner)| owners.get(owner.as_str()) == Some(&true));
+        Ok(running
+            .map(|(id, owner)| (RuleId(*id), owner.clone()))
+            .collect())
+    }
+
+    /// Sweeps `rule`, one of `owner`'s, at its latest tick once it is its
+    /// turn; none when there is no tick to sweep, or `stop` was asked first.
+    async fn sweep_tick(
+        &self,
+        rule: RuleId,
+        owner: &str,
+        stop: &Stop,
+    ) -> Result<Option<RunId>, Error> {
+        // Before the tick is taken, so that it is not late by the wait.
+        let turn = tokio::select! {
+            biased;
+            () = stop.asked() => return Ok(None),
+            turn = self.0.turns.of(self.pool(), owner) => turn,
+        };
+        let rule = self.rule(rule).await?;
+        let Trigger::Sweep { schedule, .. } = &rule.definition.trigger else {
+            return Ok(None);
+        };
+        let now = self.now();
+        let zone = &rule.definition.time_zone;
+        let mut conn = self.pool().acquire().await?;
+        let tick = time::latest_tick(&mut conn, schedule, zone, now).await?;
+        let next = time::next_tick(&mut conn, schedule, zone, now).await?;
+        let run = next_run(&mut conn).await?;
+        drop(conn);
+        let Some(tick) = tick else { return Ok(None) };
+        // The tick and the rule's sweep lease at once, by the run: a tick
+        // whose rule another sweep holds stays due.
+        let take = Take::Tick {
+            version: rule.version,
+            next: clamped(next),
+            now: clamped(now),
+            turn,
+        };
+        let cause = Cause::Sweep { tick };
+        self.go(&rule, run, cause, Rows::Sweep { tick }, stop, take)
+            .await
+            .map(Some)
     }
 
     /// Whether each owner of the rules `due` has its rules run now, asked
@@ -603,15 +800,17 @@ impl Engine {
         stop: &Stop,
         take: Take,
     ) -> Result<RunId, Error> {
+        let mut turn = None;
+        let asked = matches!(take, Take::Rule);
         let taken = match take {
             Take::Nothing => true,
             Take::Rule => {
-                let mut conn = self.pool().acquire().await?;
-                let taken = lease::take(&mut conn, (rule.id, rule.version), run).await?;
+                let mut tx = self.keeping().await?;
+                let taken = lease::take(&mut tx, (rule.id, rule.version), run).await?;
                 if !taken {
                     // Archived, deactivated or edited since it was read, it
                     // is not swept.
-                    let now = self.rule_in(&mut conn, rule.id).await?;
+                    let now = self.rule_in(&mut tx, rule.id).await?;
                     if now.is_archived() {
                         return Err(Error::Archived(rule.id));
                     }
@@ -622,15 +821,32 @@ impl Engine {
                         return Err(Error::BaselinePending(rule.id));
                     }
                 }
+                tx.commit().await?;
                 taken
             }
-            Take::Tick { version, next, now } => {
-                let mut conn = self.pool().acquire().await?;
-                lease::take_tick(&mut conn, rule.id, run, version, next, now).await?
+            Take::Tick {
+                version,
+                next,
+                now,
+                turn: its,
+            } => {
+                turn = Some(its);
+                // In everybody's slot: whoever holds the rule's row for long
+                // has the tick stay due, for the next poll to take.
+                let mut tx = self.pool().begin().await?;
+                limit(&mut tx, LONGEST_READ).await?;
+                let taken = lease::take_tick(&mut tx, rule.id, run, version, next, now).await?;
+                tx.commit().await?;
+                taken
             }
         };
         if !taken {
             return Err(Error::Sweeping(rule.id));
+        }
+        if asked {
+            // Its lease lost meanwhile, it finds so before it writes.
+            let waits = self.0.turns.of(self.pool(), &rule.owner);
+            turn = self.while_held(rule, run, waits).await.ok();
         }
         let now = self.now();
         let place = place_of(run, rule, None);
@@ -651,20 +867,23 @@ impl Engine {
                     stop.clone(),
                     Arc::clone(&decided),
                 );
-                tokio::spawn(
-                    async move { engine.decide(&rule, run, &rows, now, &stop, &decided).await },
-                )
+                tokio::spawn(async move {
+                    let told = (&stop, &*decided);
+                    engine.decide(&rule, run, &rows, now, turn, told).await
+                })
                 .await
             }
             Err(e) => Ok(Err(e.into())),
         };
-        let (outcome, mut failed) = match decision {
-            Ok(Ok(outcome)) => (outcome, decided.failure().map(Error::Failure)),
+        // Its turn, if it has it, is another's once its end is written.
+        let (outcome, mut failed, _turn) = match decision {
+            Ok(Ok((outcome, turn))) => (outcome, decided.failure().map(Error::Failure), turn),
             Ok(Err(e)) => {
                 let reason = e.to_string();
                 (
                     RunOutcome::Failed { reason },
                     worth_retrying(&e).then_some(e),
+                    None,
                 )
             }
             Err(e) => {
@@ -679,119 +898,422 @@ impl Engine {
                 // What fired does not fire again: the run is worth handing
                 // again for what it had not decided.
                 let failure = Failure::transient(format!("the run {reason}"));
-                (RunOutcome::Failed { reason }, Some(Error::Failure(failure)))
+                let failed = Some(Error::Failure(failure));
+                (RunOutcome::Failed { reason }, failed, None)
             }
         };
         let ended = async {
+            // First, for whoever reads that it ended to find the rule free.
+            let freed = match rows {
+                Rows::Sweep { .. } => self.freed(rule.id, run).await,
+                Rows::Keys { .. } => Ok(()),
+            };
             let mut conn = self.pool().acquire().await?;
-            if matches!(rows, Rows::Sweep { .. }) {
-                lease::release(&mut conn, rule.id, run).await?;
-            }
             let finished = Entry::Finished {
                 evaluated: decided.evaluated.load(Ordering::Relaxed),
                 not_readable: decided.not_readable.load(Ordering::Relaxed),
                 fired: decided.fired.load(Ordering::Relaxed),
                 outcome,
             };
-            log::write(&mut conn, self.now(), place, &finished).await
+            log::write(&mut conn, self.now(), place, &finished).await?;
+            freed
         }
         .await;
         if let Err(e) = ended {
-            tracing::warn!(rule = %rule.id, %run, "automations: a run's end could not be recorded — its lease runs out by itself: {e}");
+            tracing::warn!(rule = %rule.id, %run, "automations: a run's end could not be recorded, or its rule freed — its lease runs out by itself: {e}");
             failed.get_or_insert(e.into());
         }
         failed.map_or(Ok(run), Err)
     }
 
-    /// Decides every row of a run, and says how it ended.
+    /// Frees `rule`, if `run` holds it.
+    async fn freed(&self, rule: RuleId, run: RunId) -> Result<(), sqlx::Error> {
+        let mut tx = self.keeping().await?;
+        lease::release(&mut tx, rule, run).await?;
+        tx.commit().await
+    }
+
+    /// Decides every row of a run, and says how it ended; and its turn, if
+    /// it still has it.
     async fn decide(
         &self,
         rule: &Rule,
         run: RunId,
         rows: &Rows,
         now: SystemTime,
-        stop: &Stop,
-        decided: &Decided,
-    ) -> Result<RunOutcome, Error> {
+        turn: Option<Turn>,
+        told: (&Stop, &Decided),
+    ) -> Result<(RunOutcome, Option<Turn>), Error> {
         if rule.halted || self.is_halted().await? {
-            return Ok(RunOutcome::Halted);
+            return Ok((RunOutcome::Halted, turn));
         }
-        let definition = &rule.definition;
-        let condition = definition.condition.as_deref();
-        let (candidates, window, days): (Vec<Row>, String, Vec<String>) = match rows {
+        match rows {
             Rows::Keys { keys, window } => {
-                let scope = Scope::Keys(keys.clone());
-                let (read, days) = self.read(rule, definition, condition, &scope, now).await?;
-                let mut conn = self.pool().acquire().await?;
-                let mut holding = Vec::new();
-                let mut recorded = false;
-                for key in keys {
-                    let (subject, entry, unread) =
-                        match read.iter().find(|r| same_key(r.key(), key)) {
-                            Some(row) if row.holds() => {
-                                holding.push(row.clone());
-                                continue;
-                            }
-                            Some(row) => {
-                                decided.evaluated.fetch_add(1, Ordering::Relaxed);
-                                let entry = Entry::Evaluated {
-                                    holds: false,
-                                    facts: facts_of(row),
-                                    error: row.error().map(str::to_owned),
-                                };
-                                (key_text(row.key()), entry, false)
-                            }
-                            None => {
-                                decided.not_readable.fetch_add(1, Ordering::Relaxed);
-                                (key_text(key), Entry::NotReadable, true)
-                            }
-                        };
-                    let place = place_of(run, rule, Some(&subject));
-                    let at = self.now();
-                    if unread && !recorded {
-                        // The run's first row not read is recorded with its entry.
-                        let mut tx = conn.begin().await?;
-                        log::write(&mut tx, at, place, &entry).await?;
-                        list(&mut tx, rule, run, at).await?;
-                        tx.commit().await?;
-                        recorded = true;
+                let outcome = self.named(rule, run, (keys, window), now, told).await?;
+                Ok((outcome, turn))
+            }
+            Rows::Sweep { tick } => self.swept(rule, run, *tick, turn, told).await,
+        }
+    }
+
+    /// Decides the rows of `keys`, which an event or a request names, read as
+    /// many at a time as they can be: one that cannot is logged, and the
+    /// others are decided. When none could be read, or some took too long to,
+    /// the run then fails as its read did, for the event to be handed again
+    /// if that may help.
+    async fn named(
+        &self,
+        rule: &Rule,
+        run: RunId,
+        (keys, window): (&[Vec<Value>], &str),
+        now: SystemTime,
+        (stop, decided): (&Stop, &Decided),
+    ) -> Result<RunOutcome, Error> {
+        let definition = &rule.definition;
+        let lens = self.lens(rule, definition).await?;
+        // Its condition selected rather than filtered by, so that a key it
+        // returns no row of is one the reader cannot read.
+        let query = lens.page(definition)?.unfiltered();
+        // Refuses a key that is none of the subject's, which `look` would
+        // take for that of a row that is gone.
+        query.statement(&Scope::Keys(keys.to_vec()), &moment_of(definition, now)?)?;
+        let mut course = Course {
+            rule,
+            run,
+            sweep: false,
+            window,
+            days: &lens.days,
+            stop,
+            decided,
+            turn: None,
+            used: false,
+            renewed: Instant::now(),
+            size: PAGE,
+            good: 0,
+            tries: HashMap::new(),
+            newly: 0,
+        };
+        let asked: Vec<Key> = keys.iter().map(|k| (k.clone(), key_text(k))).collect();
+        let look = match self.look(&mut course, &query, asked, now).await? {
+            Ok(look) => look,
+            // Unreached: only a sweep is stopped, or loses its rule.
+            Err(ended) => return Ok(ended),
+        };
+        let Look {
+            rows,
+            read,
+            unread: mut errors,
+            stuck,
+        } = look;
+        let unread: BTreeMap<String, String> = errors
+            .iter()
+            .map(|(subject, e)| (subject.clone(), e.to_string()))
+            .collect();
+        // Any row that took too long may be read later, whatever the others
+        // failed for.
+        let slow = errors.iter().position(|(_, e)| is_slow(e));
+        let again = slow.is_some() && !self.handed_enough(rule, window).await?;
+        let mut why = match slow {
+            Some(at) => Some(errors.swap_remove(at).1),
+            None => errors.pop().map(|(_, e)| e),
+        };
+        if read.is_empty() {
+            if let Some(e) = why.take_if(|_| again || slow.is_none()) {
+                return Err(e);
+            }
+        }
+        let given_up = why.as_ref().filter(|_| slow.is_some() && !again);
+        let failed = stuck.clone().or(given_up.map(|e| e.to_string()));
+        let read: BTreeSet<String> = read.into_iter().collect();
+
+        let mut conn = self.pool().acquire().await?;
+        let mut holding = Vec::new();
+        let mut recorded = false;
+        for key in keys {
+            let (subject, entry, gone) = match rows.iter().find(|r| same_key(r.key(), key)) {
+                Some(row) if row.holds() => {
+                    holding.push(row.clone());
+                    continue;
+                }
+                Some(row) => {
+                    decided.evaluated.fetch_add(1, Ordering::Relaxed);
+                    let entry = Entry::Evaluated {
+                        holds: false,
+                        facts: facts_of(row),
+                        error: row.error().map(str::to_owned),
+                    };
+                    (key_text(row.key()), entry, false)
+                }
+                None => {
+                    let subject = key_text(key);
+                    if read.contains(&subject) {
+                        decided.not_readable.fetch_add(1, Ordering::Relaxed);
+                        (subject, Entry::NotReadable, true)
                     } else {
-                        log::write(&mut conn, at, place, &entry).await?;
+                        decided.evaluated.fetch_add(1, Ordering::Relaxed);
+                        // Of one not tried, why none was any more.
+                        let error = unread.get(&subject).or(stuck.as_ref()).cloned();
+                        let entry = Entry::Evaluated {
+                            holds: false,
+                            facts: BTreeMap::new(),
+                            error,
+                        };
+                        (subject, entry, false)
                     }
                 }
-                (holding, window.clone(), days)
-            }
-            Rows::Sweep { tick } => {
-                let (read, days) = self
-                    .read(rule, definition, condition, &Scope::All, now)
-                    .await?;
-                let mut tx = self.pool().begin().await?;
-                // Applied only while the rule is still this sweep's.
-                if let Some(lost) = lease::fence(&mut tx, (rule.id, rule.version), run).await? {
-                    return Ok(lost);
-                }
-                let entered = transitions(&mut tx, rule, read).await?;
+            };
+            let place = place_of(run, rule, Some(&subject));
+            let at = self.now();
+            if gone && !recorded {
+                // The run's first row not read is recorded with its entry.
+                let mut tx = conn.begin().await?;
+                log::write(&mut tx, at, place, &entry).await?;
+                list(&mut tx, rule, run, at).await?;
                 tx.commit().await?;
-                let window = format!("sweep:{}", crate::value::rfc3339(*tick));
-                (entered, window, days)
+                recorded = true;
+            } else {
+                log::write(&mut conn, at, place, &entry).await?;
+            }
+        }
+        drop(conn);
+        let outcome = self.decide_rows(&mut course, &holding).await?.outcome;
+        match (outcome, why) {
+            // What fired does not fire again. One that ended before its last
+            // row — its most per run fired, the rule stopped — is over, as
+            // it is for the rows it read.
+            (RunOutcome::Completed, Some(e)) if again => Err(e),
+            (RunOutcome::Completed, _) => Ok(match failed {
+                Some(reason) => RunOutcome::Failed { reason },
+                None => RunOutcome::Completed,
+            }),
+            (outcome, _) => Ok(outcome),
+        }
+    }
+
+    /// Whether the event of `window` was handed to `rule` often and long
+    /// enough ([`given_up`]), this run among the times; never a request's,
+    /// whose caller is told it failed. Not either when its log, as long as a
+    /// busy rule's is, took too long to say: the event is then handed again.
+    async fn handed_enough(&self, rule: &Rule, window: &str) -> Result<bool, Error> {
+        let Some(event) = window.strip_prefix("event:") else {
+            return Ok(false);
+        };
+        let now = self.now();
+        let mut tx = self.pool().begin().await?;
+        limit(&mut tx, LONGEST_READ).await?;
+        // Further back, for those before it to be found though the last of
+        // them waited long.
+        let told: Result<(i64, Option<DateTime<Utc>>), sqlx::Error> = sqlx::query_as(
+            "SELECT count(*), min(at) FROM magic_automations.log \
+             WHERE rule_id = $1 AND at > $2 AND entry ->> 'kind' = 'triggered' \
+               AND entry #>> '{by,trigger}' = 'event' AND entry #>> '{by,id}' = $3",
+        )
+        .bind(rule.id.0)
+        .bind(clamped(now - LONGEST_HANDED * 3))
+        .bind(event)
+        .fetch_one(&mut *tx)
+        .await;
+        let (times, first) = match told.map_err(Error::from) {
+            Ok(told) => told,
+            Err(e) if is_slow(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        tx.rollback().await?;
+        Ok(given_up(times, first.map(Into::into), now))
+    }
+
+    /// Decides the rows that changed since the rule's last sweep or, when
+    /// that is not all there is to read, every one.
+    async fn swept(
+        &self,
+        rule: &Rule,
+        run: RunId,
+        tick: SystemTime,
+        turn: Option<Turn>,
+        (stop, decided): (&Stop, &Decided),
+    ) -> Result<(RunOutcome, Option<Turn>), Error> {
+        self.beat().await?;
+        let definition = &rule.definition;
+        let lens = self.lens(rule, definition).await?;
+        let condition = lens.condition(definition)?;
+        let revision = self.0.settings.revision.as_deref();
+        let way = plan(&condition, definition, revision);
+        let page = lens.page(definition)?;
+        // One that does not hold says when to read it again, so the database
+        // leaves none out; where data alone changes it, it does.
+        let page = match page.timing(&definition.time_zone) {
+            Timing::Dated => page.unfiltered().dated(),
+            Timing::Still | Timing::Unknown(_) => page,
+        };
+        let window = format!("sweep:{}", crate::value::rfc3339(tick));
+        let mut course = Course {
+            rule,
+            run,
+            sweep: true,
+            window: &window,
+            days: &lens.days,
+            stop,
+            decided,
+            turn,
+            used: false,
+            renewed: Instant::now(),
+            size: PAGE,
+            good: 0,
+            tries: HashMap::new(),
+            newly: 0,
+        };
+        if let Way::Noted(_) = way {
+            if let Some(ended) = self.absorb(&mut course).await? {
+                return Ok((ended, course.turn));
+            }
+            self.copy_shared(rule, run).await?;
+        }
+        let watched = match self.watched_by(&mut course, &way).await? {
+            Ok(watched) => watched,
+            Err(ended) => return Ok((ended, course.turn)),
+        };
+        let plan = match &way {
+            Way::Noted(plan) => Some(plan),
+            Way::Walked(_) => None,
+        };
+        let noted = match plan.filter(|_| watched.noted) {
+            None => false,
+            Some(plan) => match self.climb(&mut course, &condition, plan).await? {
+                Ok(whole) => !whole,
+                Err(ended) => return Ok((ended, course.turn)),
+            },
+        };
+        let outcome = if !noted {
+            let walk = Walk {
+                condition: &condition,
+                page: &page,
+                sure: watched.sure,
+                print: plan.map(|plan| plan.print.as_str()),
+            };
+            self.walk(&mut course, &walk).await?
+        } else {
+            match self.claims(&mut course, &page).await? {
+                RunOutcome::Completed if !definition.trigger.fires_on_entering() => {
+                    self.held_rows(&mut course, &page).await?
+                }
+                outcome => outcome,
             }
         };
-        let sweep = matches!(rows, Rows::Sweep { .. });
+        Ok((outcome, course.turn))
+    }
 
-        let mut outcome = RunOutcome::Completed;
-        let mut renewed = Instant::now();
-        for row in &candidates {
-            if stop.requested() {
-                outcome = RunOutcome::Stopped;
-                break;
-            }
-            if sweep && renewed.elapsed() > lease::LEASE / 4 {
-                let mut conn = self.pool().acquire().await?;
-                if let Some(lost) = lease::renew(&mut conn, (rule.id, rule.version), run).await? {
-                    outcome = lost;
-                    break;
+    /// `waits`, renewing `run`'s lease of `rule` meanwhile: why the run
+    /// ends, once it no longer holds it. It holds no connection between two
+    /// renewals, and one that fails is made again long before the lease runs
+    /// out.
+    async fn while_held<T>(
+        &self,
+        rule: &Rule,
+        run: RunId,
+        waits: impl Future<Output = T> + Send,
+    ) -> Result<T, RunOutcome> {
+        let lost = async {
+            loop {
+                tokio::time::sleep(lease::LEASE / 4).await;
+                match self.renewed(rule, run).await {
+                    Ok(None) => {}
+                    Ok(Some(lost)) => return lost,
+                    Err(e) => {
+                        tracing::warn!(rule = %rule.id, %run, "automations: the lease of a sweep could not be renewed: {e}");
+                    }
                 }
-                renewed = Instant::now();
+            }
+        };
+        tokio::select! {
+            biased;
+            done = waits => Ok(done),
+            lost = lost => Err(lost),
+        }
+    }
+
+    /// Renews `run`'s lease of `rule`: why the run ends, if it no longer
+    /// holds it.
+    async fn renewed(&self, rule: &Rule, run: RunId) -> Result<Option<RunOutcome>, sqlx::Error> {
+        let mut tx = self.keeping().await?;
+        let lost = lease::renew(&mut tx, (rule.id, rule.version), run).await?;
+        tx.commit().await?;
+        Ok(lost)
+    }
+
+    /// Renews the run's lease once a quarter of it passed: why the run ends,
+    /// if it no longer holds it.
+    pub(crate) async fn renew(
+        &self,
+        course: &mut Course<'_>,
+    ) -> Result<Option<RunOutcome>, sqlx::Error> {
+        if !course.sweep || course.renewed.elapsed() <= lease::LEASE / 4 {
+            return Ok(None);
+        }
+        let lost = self.renewed(course.rule, course.run).await?;
+        if lost.is_none() {
+            course.renewed = Instant::now();
+        }
+        Ok(lost)
+    }
+
+    /// Gives the run's turn to whoever waits for it and, `rest` later, waits
+    /// for another, before it reads a page: why the run ends, if it does. A
+    /// turn no page was read in is kept.
+    pub(crate) async fn turn_over(
+        &self,
+        course: &mut Course<'_>,
+        rest: Duration,
+    ) -> Result<Option<RunOutcome>, Error> {
+        if !std::mem::take(&mut course.used) {
+            return Ok(None);
+        }
+        course.turn = None;
+        if !rest.is_zero() {
+            tokio::select! {
+                () = course.stop.asked() => {}
+                () = tokio::time::sleep(rest) => {}
+            }
+        }
+        if course.stop.requested() {
+            return Ok(Some(RunOutcome::Stopped));
+        }
+        if let Some(lost) = self.take_turn(course).await {
+            return Ok(Some(lost));
+        }
+        Ok(self.renew(course).await?)
+    }
+
+    /// Waits for the turn of the run's owner: why the run ends, if its lease
+    /// was lost meanwhile.
+    async fn take_turn(&self, course: &mut Course<'_>) -> Option<RunOutcome> {
+        let waits = self.0.turns.of(self.pool(), &course.rule.owner);
+        match self.while_held(course.rule, course.run, waits).await {
+            Ok(turn) => {
+                course.turn = Some(turn);
+                None
+            }
+            Err(lost) => Some(lost),
+        }
+    }
+
+    /// Decides `rows`, of which the condition holds, in order: each asked
+    /// the AI about, if the rule does, held back by a guard or fired, until
+    /// the run ends or fired its most.
+    pub(crate) async fn decide_rows(
+        &self,
+        course: &mut Course<'_>,
+        rows: &[Row],
+    ) -> Result<Paged, Error> {
+        let (rule, run, sweep) = (course.rule, course.run, course.sweep);
+        let (window, decided) = (course.window, course.decided);
+        let definition = &rule.definition;
+        let mut full = false;
+        for row in rows {
+            if course.stop.requested() {
+                return Ok(Paged::ended(RunOutcome::Stopped));
+            }
+            if let Some(lost) = self.renew(course).await? {
+                return Ok(Paged::ended(lost));
             }
             let subject = key_text(row.key());
             decided.evaluated.fetch_add(1, Ordering::Relaxed);
@@ -813,32 +1335,31 @@ impl Engine {
                 .max_per_run
                 .is_some_and(|most| decided.fired.load(Ordering::Relaxed) >= u64::from(most))
             {
-                outcome = RunOutcome::LimitReached;
-                break;
+                return Ok(Paged::ended(RunOutcome::LimitReached));
             }
             let firing = Firing {
                 rule: rule.id,
                 version: rule.version,
                 subject: &subject,
-                window: &window,
+                window,
                 run,
             };
-            let mut bindings = Bindings::of(row.facts(), &days);
+            let mut bindings = Bindings::of(row.facts(), course.days);
             if let Some(ask) = &definition.ask {
                 // What fired already, or a guard holds back, is not worth
                 // the AI's time.
-                let mut tx = self.pool().begin().await?;
+                let mut tx = self.keeping().await?;
                 let lost = match sweep {
                     true => lease::fence(&mut tx, (rule.id, rule.version), run).await?,
                     false => None,
                 };
                 if let Some(lost) = lost {
-                    outcome = lost;
-                    break;
+                    return Ok(Paged::ended(lost));
                 }
                 let at = self.now();
                 if let Some(gate) = gate(&mut tx, definition, firing, at, sweep).await? {
-                    gate.log(&mut tx, place, at, sweep).await?;
+                    full |= gate.is_crowded();
+                    gate.log(&mut tx, (place, row.until()), at, sweep).await?;
                     tx.commit().await?;
                     continue;
                 }
@@ -852,21 +1373,33 @@ impl Engine {
                     idempotency_key: format!("{}:{}:{subject}:{window}", rule.id, rule.version),
                     reference: None,
                 };
-                match self
-                    .decision(ask, &definition.time_zone, origin, firing, &bindings)
-                    .await?
-                {
+                let asks = self.decision(ask, &definition.time_zone, origin, firing, &bindings);
+                let asked = if sweep {
+                    // However long it takes to answer, it keeps nobody
+                    // waiting for the turn.
+                    course.turn = None;
+                    let asked = match self.while_held(rule, run, asks).await {
+                        Ok(asked) => asked?,
+                        Err(lost) => return Ok(Paged::ended(lost)),
+                    };
+                    if let Some(lost) = self.take_turn(course).await {
+                        return Ok(Paged::ended(lost));
+                    }
+                    asked
+                } else {
+                    asks.await?
+                };
+                match asked {
                     Ok((holds, fields)) => {
                         if !holds {
                             if sweep {
-                                let mut tx = self.pool().begin().await?;
+                                let mut tx = self.keeping().await?;
                                 if let Some(lost) =
                                     lease::fence(&mut tx, (rule.id, rule.version), run).await?
                                 {
-                                    outcome = lost;
-                                    break;
+                                    return Ok(Paged::ended(lost));
                                 }
-                                hold(&mut tx, rule.id, &subject).await?;
+                                hold(&mut tx, rule.id, &subject, row.until()).await?;
                                 tx.commit().await?;
                             }
                             continue;
@@ -878,26 +1411,34 @@ impl Engine {
                     Err(failure) => {
                         if failure.is_transient() {
                             decided.fail(failure);
+                            full = true;
                         }
                         continue;
                     }
                 }
             }
             match self
-                .fire(definition, (firing, rule.renames), &bindings, sweep)
+                .fire(
+                    definition,
+                    (firing, rule.renames),
+                    &bindings,
+                    sweep,
+                    row.until(),
+                )
                 .await?
             {
                 Fate::Fired => {
                     decided.fired.fetch_add(1, Ordering::Relaxed);
                 }
                 Fate::Passed => {}
-                Fate::Stopped(stopped) => {
-                    outcome = stopped;
-                    break;
-                }
+                Fate::Crowded => full = true,
+                Fate::Stopped(stopped) => return Ok(Paged::ended(stopped)),
             }
         }
-        Ok(outcome)
+        Ok(Paged {
+            outcome: RunOutcome::Completed,
+            full,
+        })
     }
 
     /// The AI condition's decision of a row in a window: asked once, and the
@@ -1021,13 +1562,15 @@ impl Engine {
     /// Fires `definition` for a row, one firing of a rule at a time, at the
     /// moment it is decided: its actions become jobs — unless the rule
     /// stopped since the run began, the row fired in this window already,
-    /// entered the state in another sweep, or a guard holds it back.
+    /// entered the state in another sweep, or a guard holds it back. A row a
+    /// sweep fires for is read again at `next`, if at any moment.
     async fn fire(
         &self,
         definition: &Definition,
         (firing, renames): (Firing<'_>, i32),
         bindings: &Bindings,
         sweep: bool,
+        next: Option<SystemTime>,
     ) -> Result<Fate, Error> {
         let place = Place {
             run: firing.run,
@@ -1035,7 +1578,7 @@ impl Engine {
             version: firing.version,
             subject: Some(firing.subject),
         };
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.keeping().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1, ($2 % 2147483647)::int)")
             .bind(FIRING_LOCK)
             .bind(firing.rule.0)
@@ -1072,9 +1615,13 @@ impl Engine {
             return Ok(Fate::Stopped(stopped));
         }
         if let Some(gate) = gate(&mut tx, definition, firing, now, sweep).await? {
-            gate.log(&mut tx, place, now, sweep).await?;
+            let fate = match gate.is_crowded() {
+                true => Fate::Crowded,
+                false => Fate::Passed,
+            };
+            gate.log(&mut tx, (place, next), now, sweep).await?;
             tx.commit().await?;
-            return Ok(Fate::Passed);
+            return Ok(fate);
         }
         sqlx::query(
             "INSERT INTO magic_automations.fired (rule_id, version, subject, window_key, run, at) \
@@ -1089,7 +1636,7 @@ impl Engine {
         .execute(&mut *tx)
         .await?;
         if sweep {
-            hold(&mut tx, firing.rule, firing.subject).await?;
+            hold(&mut tx, firing.rule, firing.subject, next).await?;
         }
         let to = jobs::Enqueue {
             definition,
@@ -1111,17 +1658,19 @@ impl Engine {
 }
 
 /// What a run takes before it runs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) enum Take {
     /// Nothing: an event's run, a request's.
     Nothing,
     /// Its rule's sweep lease: a sweep asked for.
     Rule,
-    /// Its rule's sweep lease and its due tick, moved to `next`.
+    /// Its rule's sweep lease and its due tick, moved to `next`, in the
+    /// owner's turn it has already.
     Tick {
         version: i32,
         next: DateTime<Utc>,
         now: DateTime<Utc>,
+        turn: Turn,
     },
 }
 
@@ -1131,6 +1680,8 @@ enum Fate {
     Fired,
     /// It did not fire, for a reason the log says.
     Passed,
+    /// The same, the rule having fired its most per hour.
+    Crowded,
     /// The rule stopped since the run began: no more rows fire.
     Stopped(RunOutcome),
 }
@@ -1146,13 +1697,18 @@ enum Gate {
 }
 
 impl Gate {
-    /// Logs it, and records a row a sweep found as holding unless what held
-    /// it back passes — the most per hour — so that it enters at the next
-    /// sweep.
+    /// Whether it holds back any row, not this one alone.
+    fn is_crowded(&self) -> bool {
+        matches!(self, Gate::Held(Guard::MaxPerHour { .. }))
+    }
+
+    /// Logs it, and records a row a sweep found as holding, read again at
+    /// `next`, unless what held it back passes — the most per hour — so that
+    /// it enters at the next sweep.
     async fn log(
         self,
         conn: &mut PgConnection,
-        place: Place<'_>,
+        (place, next): (Place<'_>, Option<SystemTime>),
         now: SystemTime,
         sweep: bool,
     ) -> Result<(), sqlx::Error> {
@@ -1165,7 +1721,8 @@ impl Gate {
             }
         };
         if sweep && keeps {
-            hold(conn, place.rule, place.subject.unwrap_or_default()).await?;
+            let subject = place.subject.unwrap_or_default();
+            hold(&mut *conn, place.rule, subject, next).await?;
         }
         log::write(conn, now, place, &entry).await
     }
@@ -1257,53 +1814,6 @@ pub(crate) fn worth_retrying(error: &Error) -> bool {
     }
 }
 
-/// What a sweep fires for: the rows that entered the state since the last
-/// sweep, or, for one that fires at every run, every row in it. Those that
-/// left it are no longer held either way. One that fires at every run holds
-/// every row in it from here on, whichever of them its limits let fire, so
-/// that an edit to firing on entering finds which rows are in the state.
-async fn transitions(
-    conn: &mut PgConnection,
-    rule: &Rule,
-    read: Vec<Row>,
-) -> Result<Vec<Row>, sqlx::Error> {
-    let before: Vec<String> =
-        sqlx::query_scalar("SELECT subject FROM magic_automations.holding WHERE rule_id = $1")
-            .bind(rule.id.0)
-            .fetch_all(&mut *conn)
-            .await?;
-    let before: BTreeSet<String> = before.into_iter().collect();
-    let holds: Vec<Row> = read.into_iter().filter(Row::holds).collect();
-    let now: BTreeSet<String> = holds.iter().map(|r| key_text(r.key())).collect();
-    let left: Vec<&String> = before.difference(&now).collect();
-    if !left.is_empty() {
-        sqlx::query(
-            "DELETE FROM magic_automations.holding WHERE rule_id = $1 AND subject = ANY ($2)",
-        )
-        .bind(rule.id.0)
-        .bind(left)
-        .execute(&mut *conn)
-        .await?;
-    }
-    if !rule.definition.trigger.fires_on_entering() {
-        hold_all(&mut *conn, rule.id, now.difference(&before)).await?;
-        // Of the version there is now, though a text of it was edited since
-        // it was read: an edit of its condition takes the lease.
-        sqlx::query(
-            "UPDATE magic_automations.rules SET holding_of = NULL \
-             WHERE id = $1 AND holding_of IS NOT NULL",
-        )
-        .bind(rule.id.0)
-        .execute(&mut *conn)
-        .await?;
-        return Ok(holds);
-    }
-    Ok(holds
-        .into_iter()
-        .filter(|r| !before.contains(&key_text(r.key())))
-        .collect())
-}
-
 /// Lists `run` among those of `rule` ([`Engine::rule_runs`]) though it
 /// fired nothing, once however often: kept beside the firings and pruned
 /// with them.
@@ -1339,8 +1849,8 @@ pub(crate) fn place_of<'a>(run: RunId, rule: &Rule, subject: Option<&'a str>) ->
 /// What a run decided, as it goes: kept apart from the task that decides,
 /// so that a run that panics still says what it did.
 #[derive(Default)]
-struct Decided {
-    evaluated: AtomicU64,
+pub(crate) struct Decided {
+    pub(crate) evaluated: AtomicU64,
     not_readable: AtomicU64,
     fired: AtomicU64,
     failure: Mutex<Option<Failure>>,
@@ -1389,17 +1899,23 @@ pub(crate) async fn hold_all(
     .map(drop)
 }
 
-/// Records that a sweep rule's condition holds of a row.
-async fn hold(conn: &mut PgConnection, rule: RuleId, subject: &str) -> Result<(), sqlx::Error> {
+/// Records that a sweep rule's condition holds of a row, which is read again
+/// at `next`, or once something changes of it.
+pub(crate) async fn hold(
+    conn: &mut PgConnection,
+    rule: RuleId,
+    subject: &str,
+    next: Option<SystemTime>,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO magic_automations.holding (rule_id, subject) VALUES ($1, $2) \
          ON CONFLICT DO NOTHING",
     )
     .bind(rule.0)
     .bind(subject)
-    .execute(conn)
-    .await
-    .map(drop)
+    .execute(&mut *conn)
+    .await?;
+    file(conn, rule, &[(subject.to_owned(), next.map(Filed::at))]).await
 }
 
 /// A new run's id.
@@ -1453,6 +1969,17 @@ mod tests {
             held(&Guards::default(), Some(at(DAY)), 1_000, at(DAY)),
             None
         );
+    }
+
+    #[test]
+    fn an_event_is_given_up_once_handed_often_and_for_long() {
+        let hour = 60 * 60;
+        let now = at(DAY);
+        assert!(!given_up(1, None, now));
+        assert!(!given_up(10, Some(at(DAY - 300)), now), "a lock may last");
+        assert!(!given_up(4, Some(at(DAY - 2 * hour)), now), "seldom handed");
+        assert!(!given_up(5, Some(at(DAY - hour + 1)), now));
+        assert!(given_up(5, Some(at(DAY - hour)), now));
     }
 
     #[test]

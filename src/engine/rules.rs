@@ -360,6 +360,23 @@ impl Engine {
         .bind(tick_waits)
         .execute(&mut *conn)
         .await?;
+        // Nothing is noted for a rule that no longer sweeps. One that still
+        // does is watched anew by its next sweep, if it reads anything else.
+        if previous.definition.trigger.sweeps() && !definition.trigger.sweeps() {
+            sqlx::query(
+                "UPDATE magic_automations.rules \
+                 SET plan = NULL, watch_since = NULL, watch_on = false, noted = false, \
+                     walked_at = NULL, walk = NULL \
+                 WHERE id = $1",
+            )
+            .bind(rule.0)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query("DELETE FROM magic_automations.watching WHERE rule_id = $1")
+                .bind(rule.0)
+                .execute(&mut *conn)
+                .await?;
+        }
         // What a sweep found held of another subject holds of no row of this one.
         if previous.definition.subject != definition.subject {
             sqlx::query("DELETE FROM magic_automations.holding WHERE rule_id = $1")
@@ -663,8 +680,9 @@ impl Engine {
     /// facts is read in `conn` — in its next pass, whatever the schedule
     /// ([`Engine::take_baselines`]), and no sweep of the rule runs before.
     /// A row that enters the state between that and the first tick fires at
-    /// it; one that enters it in the moment between this commit and that
-    /// pass is taken for one that was in it already. [`Existing::Include`]
+    /// it; one that enters it between this commit and the moment that pass
+    /// reads it, a page of rows at a time, is taken for one that was in it
+    /// already. [`Existing::Include`]
     /// fires for every row in the state at the first tick, those an earlier
     /// activation of the rule fired for included, within its cooldown and
     /// its other limits. A rule of another trigger, or a sweep that fires

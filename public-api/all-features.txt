@@ -1131,6 +1131,7 @@ impl core::fmt::Debug for magic_automations::engine::AsRole
 pub fn magic_automations::engine::AsRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl magic_automations::engine::Session for magic_automations::engine::AsRole
 pub fn magic_automations::engine::AsRole::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn magic_automations::engine::AsRole::begin_keys<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl core::marker::Freeze for magic_automations::engine::AsRole
 impl core::marker::Send for magic_automations::engine::AsRole
 impl core::marker::Sync for magic_automations::engine::AsRole
@@ -1178,12 +1179,15 @@ pub fn magic_automations::engine::Builder::executor(self, impl magic_automations
 pub fn magic_automations::engine::Builder::formatter(self, impl magic_automations::engine::Formatter + 'static) -> Self
 pub fn magic_automations::engine::Builder::history(self, impl magic_automations::engine::History + 'static) -> Self
 pub fn magic_automations::engine::Builder::lease(self, core::time::Duration) -> Self
+pub fn magic_automations::engine::Builder::most_backtest_rows(self, u64) -> Self
 pub fn magic_automations::engine::Builder::most_moments(self, usize) -> Self
 pub fn magic_automations::engine::Builder::notifier(self, impl magic_automations::engine::Notifier + 'static) -> Self
 pub fn magic_automations::engine::Builder::owner_facts(self, impl magic_automations::engine::OwnerFacts + 'static) -> Self
 pub fn magic_automations::engine::Builder::owners(self, impl magic_automations::engine::Owners + 'static) -> Self
 pub fn magic_automations::engine::Builder::poll(self, core::time::Duration) -> Self
 pub fn magic_automations::engine::Builder::retries(self, u16, core::time::Duration, core::time::Duration) -> Self
+pub fn magic_automations::engine::Builder::review_every(self, core::time::Duration) -> Self
+pub fn magic_automations::engine::Builder::revision(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn magic_automations::engine::Builder::session(self, impl magic_automations::engine::Session + 'static) -> Self
 pub fn magic_automations::engine::Builder::shared_facts(self, impl magic_automations::engine::SharedFacts + 'static) -> Self
 pub fn magic_automations::engine::Builder::thresholds(self, core::ops::range::RangeInclusive<f64>) -> Self
@@ -1520,6 +1524,9 @@ pub async fn magic_automations::engine::Engine::retry(&self, magic_automations::
 pub async fn magic_automations::engine::Engine::waiting(&self, magic_automations::engine::RuleId) -> core::result::Result<magic_automations::engine::Waiting, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::waiting_approvals(&self, &str, core::option::Option<magic_automations::engine::JobId>, u32) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::WaitingApproval>, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::work(&self) -> core::result::Result<usize, magic_automations::engine::Error>
+impl magic_automations::engine::Engine
+pub async fn magic_automations::engine::Engine::backlog(&self) -> core::result::Result<u64, magic_automations::engine::Error>
+pub async fn magic_automations::engine::Engine::recheck_in(&self, &mut sqlx_postgres::connection::PgConnection, &str) -> core::result::Result<(), magic_automations::engine::Error>
 impl magic_automations::engine::Engine
 pub async fn magic_automations::engine::Engine::backtest(&self, magic_automations::engine::RuleId, std::time::SystemTime, std::time::SystemTime) -> core::result::Result<magic_automations::engine::Backtest, magic_automations::engine::Error>
 pub async fn magic_automations::engine::Engine::explain(&self, magic_automations::engine::RuleId, std::time::SystemTime, core::time::Duration) -> core::result::Result<magic_automations::engine::Explain, magic_automations::engine::Error>
@@ -3174,8 +3181,10 @@ pub trait magic_automations::engine::Owners: core::marker::Send + core::marker::
 pub fn magic_automations::engine::Owners::run<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub trait magic_automations::engine::Session: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::Session::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn magic_automations::engine::Session::begin_keys<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl magic_automations::engine::Session for magic_automations::engine::AsRole
 pub fn magic_automations::engine::AsRole::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn magic_automations::engine::AsRole::begin_keys<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub trait magic_automations::engine::SharedFacts: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::SharedFacts::shared<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub async fn magic_automations::engine::install(&sqlx_postgres::PgPool) -> core::result::Result<(), magic_automations::engine::Error>
@@ -3310,12 +3319,15 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::openapi::Operat
 pub const magic_automations::openapi::BODY: &str
 pub mod magic_automations::testkit
 pub async fn magic_automations::testkit::age_jobs(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, core::time::Duration) -> core::result::Result<(), magic_automations::engine::Error>
+pub fn magic_automations::testkit::blocks(&serde_json::value::Value) -> u64
 pub async fn magic_automations::testkit::fired(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, i32, &[magic_automations::Value], &str, magic_automations::engine::RunId, std::time::SystemTime) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::testkit::hold(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, &[magic_automations::Value]) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::testkit::holds(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, &[magic_automations::Value]) -> core::result::Result<bool, magic_automations::engine::Error>
 pub async fn magic_automations::testkit::jobs_about(&mut sqlx_postgres::connection::PgConnection, &[magic_automations::Value]) -> core::result::Result<alloc::vec::Vec<magic_automations::engine::Job>, magic_automations::engine::Error>
 pub async fn magic_automations::testkit::log(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, i32, magic_automations::engine::RunId, core::option::Option<&[magic_automations::Value]>, std::time::SystemTime, &magic_automations::engine::Entry) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::testkit::next_tick(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId) -> core::result::Result<core::option::Option<std::time::SystemTime>, magic_automations::engine::Error>
+pub async fn magic_automations::testkit::noted(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId) -> core::result::Result<bool, sqlx_core::error::Error>
+pub async fn magic_automations::testkit::plans(&mut sqlx_postgres::connection::PgConnection, &magic_automations::Facts, &str, &str, core::option::Option<&str>, &[magic_automations::Value], &magic_automations::At) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, serde_json::value::Value)>, magic_automations::engine::Error>
 pub async fn magic_automations::testkit::release(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, &[magic_automations::Value]) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::testkit::run(&mut sqlx_postgres::connection::PgConnection) -> core::result::Result<magic_automations::engine::RunId, magic_automations::engine::Error>
 pub async fn magic_automations::testkit::snapshot(&mut sqlx_postgres::connection::PgConnection) -> core::result::Result<serde_json::value::Value, magic_automations::engine::Error>
@@ -3610,9 +3622,20 @@ pub magic_automations::Finding::UnindexedForeignKey::columns: alloc::vec::Vec<al
 pub magic_automations::Finding::UnindexedForeignKey::constraint: alloc::string::String
 pub magic_automations::Finding::UnindexedForeignKey::schema: alloc::string::String
 pub magic_automations::Finding::UnindexedForeignKey::table: alloc::string::String
+pub magic_automations::Finding::UnindexedWalk
+pub magic_automations::Finding::UnindexedWalk::columns: alloc::vec::Vec<alloc::string::String>
+pub magic_automations::Finding::UnindexedWalk::schema: alloc::string::String
+pub magic_automations::Finding::UnindexedWalk::table: alloc::string::String
 pub magic_automations::Finding::UnreachableEmitter
 pub magic_automations::Finding::UnreachableEmitter::schema: alloc::string::String
 pub magic_automations::Finding::UnreachableEmitter::table: alloc::string::String
+pub magic_automations::Finding::UntoldVisibility
+pub magic_automations::Finding::UntoldVisibility::schema: alloc::string::String
+pub magic_automations::Finding::UntoldVisibility::table: alloc::string::String
+pub magic_automations::Finding::UntoldVisibility::why: alloc::string::String
+pub magic_automations::Finding::UnwatchedTable
+pub magic_automations::Finding::UnwatchedTable::schema: alloc::string::String
+pub magic_automations::Finding::UnwatchedTable::table: alloc::string::String
 impl magic_automations::Finding
 pub fn magic_automations::Finding::key(&self) -> alloc::string::String
 impl core::clone::Clone for magic_automations::Finding
@@ -4133,6 +4156,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for magic_automations::Field
 impl core::panic::unwind_safe::UnwindSafe for magic_automations::Field
 pub struct magic_automations::Introspection
 impl magic_automations::Introspection
+pub fn magic_automations::Introspection::announces(self, &[&str]) -> Self
 pub fn magic_automations::Introspection::new() -> Self
 pub fn magic_automations::Introspection::schemas(self, &[&str]) -> Self
 pub fn magic_automations::Introspection::tenant_column(self, &str) -> Self
@@ -4480,6 +4504,7 @@ impl magic_automations::Table
 pub fn magic_automations::Table::description(&self) -> core::option::Option<&str>
 pub fn magic_automations::Table::is_subject(&self) -> bool
 pub fn magic_automations::Table::is_view(&self) -> bool
+pub fn magic_automations::Table::is_watched(&self) -> bool
 pub fn magic_automations::Table::name(&self) -> &str
 pub fn magic_automations::Table::schema(&self) -> &str
 pub fn magic_automations::Table::triggers(&self) -> &[magic_automations::Trigger]
@@ -4571,8 +4596,10 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::Trigger
 pub struct magic_automations::View
 impl magic_automations::View
 pub fn magic_automations::View::new(&str) -> Self
+pub fn magic_automations::View::over(self, &str, &str, &[(&str, &str)]) -> Self
 pub fn magic_automations::View::primary_key(self, &[&str]) -> Self
 pub fn magic_automations::View::references(self, &[&str], &str, &[&str]) -> Self
+pub fn magic_automations::View::walked_by(self, &[&str]) -> Self
 impl core::clone::Clone for magic_automations::View
 pub fn magic_automations::View::clone(&self) -> Self
 impl core::cmp::Eq for magic_automations::View
@@ -4632,3 +4659,4 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::WindowError
 pub trait magic_automations::Conventions
 pub fn magic_automations::Conventions::emits(&self, &magic_automations::Table) -> bool
 pub fn magic_automations::Conventions::is_audited(&self, &magic_automations::Table) -> bool
+pub fn magic_automations::Conventions::is_swept(&self, &magic_automations::Table) -> bool

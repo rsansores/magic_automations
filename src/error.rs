@@ -42,12 +42,17 @@ pub enum Error {
         /// How many values the key has.
         got: usize,
     },
-    /// A view's keys were declared ([`View`](crate::View)) so that they
-    /// cannot be: no view of the schemas introspected is so named, or the
-    /// role cannot read it; a column is repeated, or not one the role can
-    /// read; the subject referenced is not there, or the columns referenced
-    /// are no key of it; or the view is declared twice, or two of its
-    /// references are from the same columns.
+    /// What was declared of a view ([`View`](crate::View)) cannot be: no
+    /// view of the schemas introspected is so named, or the role cannot
+    /// read it; a column is repeated, or not one the role can read; the
+    /// subject referenced is not there, or the columns referenced are no
+    /// key of it; the view is declared twice, or two of its references are
+    /// from the same columns; the table it is said to be over
+    /// ([`View::over`](crate::View::over)) is not there, or has not the
+    /// columns said, or a column of the view's primary key is none of its
+    /// columns; or the order it is walked by
+    /// ([`View::walked_by`](crate::View::walked_by)) is not of its primary
+    /// key's columns.
     #[error("the keys declared of the view `{view}`: {reason}")]
     InvalidView {
         /// The view, as declared.

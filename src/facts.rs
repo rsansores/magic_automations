@@ -46,7 +46,7 @@ impl fmt::Debug for Registered {
 enum Defined {
     Calculated(Calculated),
     Registered(Registered),
-    Keyed(Keyed),
+    Keyed(Box<Keyed>),
 }
 
 /// What a fact path ends on.
@@ -336,7 +336,7 @@ impl Facts {
             self.defined
                 .get(&(subject.to_owned(), name.to_owned()))
                 .map(|d| &**d),
-            Some(Defined::Keyed(Keyed { owned: true, .. }))
+            Some(Defined::Keyed(k)) if k.owned
         )
     }
 
@@ -520,7 +520,9 @@ impl Facts {
         }
         self.defined.insert(
             (subject.to_owned(), name.to_owned()),
-            Arc::new(Defined::Keyed(Keyed::new(name, value, key_type, owned))),
+            Arc::new(Defined::Keyed(Box::new(Keyed::new(
+                name, value, key_type, owned,
+            )))),
         );
         Ok(())
     }
@@ -716,6 +718,13 @@ impl Facts {
     /// the same query as every other fact, and the function runs in memory
     /// for each row, so a condition over the fact is never computed in the
     /// database.
+    ///
+    /// It is a pure function of its inputs: no clock, and nothing else
+    /// read. A sweep reads a row again when one of them may have changed,
+    /// and cannot know of anything else. Nor can it know that the function
+    /// itself changed: say so with
+    /// [`Builder::revision`](crate::engine::Builder::revision), or a rule
+    /// that reads the fact reads every row at each tick.
     ///
     /// # Errors
     ///

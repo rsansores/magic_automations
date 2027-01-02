@@ -21,6 +21,7 @@
 //!
 //! [magic_events]: https://github.com/rsansores/magic_events
 
+use super::walk::is_slow;
 use super::{Engine, Error, Event, OwnerAt};
 use async_nats::jetstream::consumer::{pull, AckPolicy, Consumer};
 use async_nats::jetstream::context::GetStreamErrorKind;
@@ -50,6 +51,23 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 
 /// The longest wait before an event the engine failed on is delivered again.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// The same of an event whose rows took too long to read: each delivery reads
+/// them again, as long as a read may take, while every other event waits. A
+/// few of them, and the engine gives it up an hour after the first.
+const FIRST_SLOW_WAIT: Duration = Duration::from_secs(60);
+const LONGEST_SLOW_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// How long an event the engine failed on, delivered again `redelivered`
+/// times already, waits to be once more: `slow` if its rows took too long to
+/// read.
+fn wait_before(redelivered: u32, slow: bool) -> Duration {
+    let (first, longest) = match slow {
+        true => (FIRST_SLOW_WAIT, LONGEST_SLOW_WAIT),
+        false => (FIRST_WAIT, LONGEST_WAIT),
+    };
+    first.saturating_mul(1 << redelivered.min(16)).min(longest)
+}
 
 /// The engine's stream, the streams it sources and its consumer.
 ///
@@ -204,16 +222,17 @@ impl Listener {
 
     /// Hands every event to [`Engine::handle`], one at a time, in order:
     /// acknowledged once handled, delivered again after a backoff (1 s,
-    /// doubling, up to a minute) when the engine failed on it — what fired
-    /// for it does not fire again. While the engine works, the broker is
-    /// told so every 10 seconds. A message that is no event (no `ce-id`, no
-    /// `ce-type`, a body that is not JSON) is logged and never delivered
-    /// again; one with no owner (where its registered type says, else
-    /// [`OWNER_HEADER`] or what [`Listener::owner`] reads; empty or absent)
-    /// is logged, acknowledged, and handed to no rule — never to every
+    /// doubling, up to a minute; 1 minute, doubling, up to 30, when a row
+    /// took too long to read, until the engine gives it up) when the engine
+    /// failed on it — what fired for it does not fire again. While the engine
+    /// works, the broker is told so every 10 seconds. A message that is no
+    /// event (no `ce-id`, no `ce-type`, a body that is not JSON) is logged
+    /// and never delivered again; one with no owner (where its registered type
+    /// says, else [`OWNER_HEADER`] or what [`Listener::owner`] reads; empty or
+    /// absent) is logged, acknowledged, and handed to no rule — never to every
     /// owner's. The stream and the consumer are made, or brought to these
-    /// settings, first. Runs until the broker ends the consumer; spawn it,
-    /// and abort it to stop.
+    /// settings, first. Runs until the broker ends the consumer; spawn it, and
+    /// abort it to stop.
     ///
     /// # Errors
     ///
@@ -390,9 +409,7 @@ impl Listener {
                     .info()
                     .map(|i| u32::try_from(i.delivered.saturating_sub(1)).unwrap_or(u32::MAX))
                     .unwrap_or(0);
-                let wait = FIRST_WAIT
-                    .saturating_mul(1 << redelivered.min(16))
-                    .min(LONGEST_WAIT);
+                let wait = wait_before(redelivered, is_slow(&e));
                 tracing::warn!(id = %event.id, redelivered, "automations: an event the engine failed on — delivered again in {wait:?}: {e}");
                 self.answer(message, AckKind::Nak(Some(wait))).await;
             }
@@ -494,6 +511,17 @@ fn decoded(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_whose_rows_are_slow_is_delivered_few_times_in_an_hour() {
+        let waits = |slow: bool| (0..8).map(move |n| wait_before(n, slow).as_secs());
+        assert!(waits(false).eq([1, 2, 4, 8, 16, 32, 60, 60]));
+        let minutes = waits(true).map(|secs| secs / 60);
+        assert!(minutes.eq([1, 2, 4, 8, 16, 30, 30, 30]));
+        // The seventh delivery is past the hour the engine gives it up after.
+        assert!(waits(true).take(6).sum::<u64>() > 60 * 60);
+        assert_eq!(wait_before(u32::MAX, true), LONGEST_SLOW_WAIT);
+    }
 
     #[test]
     fn a_header_is_percent_decoded() {

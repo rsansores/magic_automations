@@ -603,6 +603,21 @@ describe('the views', () => {
     expect(delivered).toContain('Entregado')
     expect(delivered).not.toContain('Leído')
     expect(text(await render(RunLog, { entries: [] }))).toContain('Nothing logged.')
+    const [set] = baselineLog
+    const slow: LogEntry[] = [
+      set!,
+      {
+        ...set!,
+        id: set!.id + 1,
+        key: null,
+        entry: { kind: 'evaluated', holds: false, facts: {}, error: 'it took over 5 seconds' },
+      },
+      { ...set!, id: set!.id + 2, key: null, entry: { kind: 'evaluated', holds: false, facts: {} } },
+    ]
+    const unnamed = text(await render(RunLog, { entries: slow }))
+    expect(unnamed).toContain('The condition could not be evaluated: it took over 5 seconds')
+    expect(unnamed).toContain('1 row evaluated')
+    expect(unnamed).not.toContain('{n}')
     const late = text(await render(RunLog, { entries: log.filter((e) => e.entry.kind === 'delivery') }))
     expect(late).toContain('Read.')
     expect(late).toContain('the run is further back')

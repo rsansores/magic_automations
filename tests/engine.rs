@@ -7902,10 +7902,10 @@ async fn a_sweep_from_before_a_pause_fires_nothing_after_it(pool: PgPool) {
     let shop = shop(pool).await;
     let rule = active(&shop, "Overdue", overdue()).await;
     shop.owes("Ann", 5).await;
-    let release = Arc::new(tokio::sync::Notify::new());
-    let slow = slow(&shop, &release).await;
+    let gate = Gate::of("");
+    let slow = gated(&shop, &gate, 1_000).await;
     let behind = tokio::spawn(async move { slow.sweep(rule.id).await });
-    swept(&shop.pool, rule.id).await;
+    gate.began(1).await;
     shop.engine.deactivate(rule.id).await.unwrap();
     shop.engine.activate(rule.id, Existing::Skip).await.unwrap();
     assert_eq!(
@@ -7913,7 +7913,7 @@ async fn a_sweep_from_before_a_pause_fires_nothing_after_it(pool: PgPool) {
         (None, 1, rows(1)),
         "it does not wait"
     );
-    release.notify_one();
+    gate.open();
     let run = behind.await.unwrap().unwrap();
     assert_eq!(
         outcome(&shop.engine.log(run).await.unwrap()),
@@ -8312,6 +8312,9 @@ async fn a_baseline_is_not_applied_to_a_rule_that_changed_as_it_was_read(pool: P
         }
         release.notify_one();
         assert_eq!(reading.await.unwrap().unwrap(), None, "{change}");
+        // One that saw the change before its read did not wait to be released:
+        // the next is not to find itself so.
+        let _ = tokio::time::timeout(Duration::ZERO, release.notified()).await;
         assert_eq!(held_of(&shop.pool, rule.id).await, [""; 0], "{change}");
         assert!(shop
             .engine
@@ -8689,10 +8692,12 @@ async fn lock(shop: &Shop, table: &str) -> sqlx::Transaction<'static, sqlx::Post
     tx
 }
 
-/// Waits until a statement waits for a lock.
+/// Waits until a statement of a client waits for a lock: the server's own
+/// workers may wait for one too.
 async fn locked(shop: &Shop) {
     let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock')";
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' \
+                   AND backend_type = 'client backend')";
     for _ in 0..250 {
         if sqlx::query_scalar(waits)
             .fetch_one(&shop.pool)
