@@ -139,17 +139,18 @@ $$;
 
 -- Notes what a statement changed. Arguments: the table's name, always the
 -- same for it (a row trigger of a hypertable is told the chunk's), and the
--- column of its owner, '' for none.
+-- column of its owner, '' for none. It never sorts: the planner takes a
+-- statement's rows for a few, and would sort a hundred thousand of them where
+-- a hash costs a sixth.
 CREATE FUNCTION magic_automations.note_changes() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp SET timezone = 'UTC' SET datestyle = 'ISO, YMD' AS $$
+SET search_path = pg_catalog, pg_temp SET timezone = 'UTC' SET datestyle = 'ISO, YMD'
+SET enable_sort = off AS $$
 DECLARE
-    v_owner   text := CASE TG_ARGV[1] WHEN '' THEN ''''''
-                      ELSE format('coalesce(r.%I::text, '''')', TG_ARGV[1]) END;
-    v_watched record;
-    v_side    text;
-    v_changed text;
-    v_any     boolean;
+    v_side  text;
+    v_links text;
+    v_gone  boolean;
+    v_any   boolean;
 BEGIN
     IF current_setting('transaction_isolation') IN ('repeatable read', 'serializable') THEN
         EXECUTE format('SELECT EXISTS (SELECT FROM %I)',
@@ -161,46 +162,53 @@ BEGIN
     IF NOT magic_automations.is_heard() THEN
         RETURN NULL;
     END IF;
-    FOR v_watched IN
-        SELECT k.id, k.columns, k.compared FROM magic_automations.links k
-         WHERE k.source = TG_ARGV[0]
-           AND EXISTS (SELECT FROM magic_automations.watching w WHERE w.link_id = k.id)
-    LOOP
-        -- A column dropped since, its owner's too: the application's write
-        -- goes on, and the rules that read the table are walked.
-        IF EXISTS (SELECT FROM unnest(array_append(v_watched.columns || v_watched.compared,
-                                                   TG_ARGV[1])) u (c)
-                    WHERE u.c <> ''
-                      AND NOT EXISTS (SELECT FROM pg_attribute a
-                                       WHERE a.attrelid = TG_RELID AND a.attname = u.c::name
-                                         AND a.attnum > 0 AND NOT a.attisdropped)) THEN
-            INSERT INTO magic_automations.pending (owner, source) VALUES ('', TG_ARGV[0]);
-            RETURN NULL;
-        END IF;
-        -- One collation for all: columns of two would have none to compare by.
-        v_side := format('SELECT %s AS o, ARRAY[%s] AS v', v_owner,
-            (SELECT string_agg(format('r.%I::text COLLATE "C"', u.c), ', ' ORDER BY u.n)
-               FROM unnest(v_watched.columns) WITH ORDINALITY u (c, n)));
-        IF TG_OP = 'UPDATE' THEN
-            -- Multisets: (c, 10), (c, 20), (c, 20) is not (c, 10), (c, 10), (c, 20).
-            v_side := v_side || format(', ARRAY[%s]::text[] AS s',
-                (SELECT string_agg(format('r.%I::text COLLATE "C"', u.c), ', ' ORDER BY u.n)
-                   FROM unnest(v_watched.compared) WITH ORDINALITY u (c, n)));
-            v_changed := format(
-                '(%1$s FROM old_rows r EXCEPT ALL %1$s FROM new_rows r) UNION ALL '
-                '(%1$s FROM new_rows r EXCEPT ALL %1$s FROM old_rows r)', v_side);
-        ELSE
-            v_changed := v_side || CASE TG_OP WHEN 'DELETE' THEN ' FROM old_rows r'
-                                              ELSE ' FROM new_rows r' END;
-        END IF;
-        EXECUTE format(
-            'INSERT INTO magic_automations.pending (owner, source, link_id, link) '
-            'SELECT DISTINCT x.o, $1, $2, x.v FROM (%s) x '
+    -- Every link watched is a row of one list, for one statement to note them
+    -- all: to plan one is most of what a write of one row costs. One
+    -- collation for all: columns of two would have none to compare by.
+    SELECT string_agg(format('(%s, ARRAY[%s], ARRAY[%s]::text[])', k.id,
+               (SELECT string_agg(format('r.%I::text COLLATE "C"', u.c), ', ' ORDER BY u.n)
+                  FROM unnest(k.columns) WITH ORDINALITY u (c, n)),
+               CASE TG_OP WHEN 'UPDATE' THEN
+                   (SELECT string_agg(format('r.%I::text COLLATE "C"', u.c), ', ' ORDER BY u.n)
+                      FROM unnest(k.compared) WITH ORDINALITY u (c, n)) END), ', '),
+           bool_or(EXISTS (
+               SELECT FROM unnest(array_append(k.columns || k.compared, TG_ARGV[1])) u (c)
+                WHERE u.c <> ''
+                  AND NOT EXISTS (SELECT FROM pg_attribute a
+                                   WHERE a.attrelid = TG_RELID AND a.attname = u.c::name
+                                     AND a.attnum > 0 AND NOT a.attisdropped)))
+      INTO v_links, v_gone
+      FROM magic_automations.links k
+     WHERE k.source = TG_ARGV[0]
+       AND EXISTS (SELECT FROM magic_automations.watching w WHERE w.link_id = k.id);
+    IF v_links IS NULL THEN
+        RETURN NULL;
+    END IF;
+    -- A column dropped since, its owner's too: the application's write goes
+    -- on, and the rules that read the table are walked.
+    IF v_gone THEN
+        INSERT INTO magic_automations.pending (owner, source) VALUES ('', TG_ARGV[0]);
+        RETURN NULL;
+    END IF;
+    v_side := 'SELECT ' || CASE TG_ARGV[1] WHEN '' THEN '''''::text'
+                                ELSE format('coalesce(r.%I::text, '''')', TG_ARGV[1]) END
+        || ' AS o, l.id, l.v, l.s FROM new_rows r CROSS JOIN LATERAL (VALUES '
+        || v_links || ') l (id, v, s)';
+    IF TG_OP = 'DELETE' THEN
+        v_side := replace(v_side, ' FROM new_rows r ', ' FROM old_rows r ');
+    ELSIF TG_OP = 'UPDATE' THEN
+        -- What there were not as many of before as after: of multisets,
+        -- (c, 10), (c, 20), (c, 20) is not (c, 10), (c, 10), (c, 20).
+        v_side := 'SELECT e.o, e.id, e.v FROM (SELECT a.*, 1 AS n FROM (' || v_side
+            || ') a UNION ALL SELECT b.*, -1 FROM ('
+            || replace(v_side, ' FROM new_rows r ', ' FROM old_rows r ')
+            || ') b) e GROUP BY e.o, e.id, e.v, e.s HAVING sum(e.n) <> 0';
+    END IF;
+    EXECUTE 'INSERT INTO magic_automations.pending (owner, source, link_id, link) '
+            'SELECT DISTINCT x.o, $1, x.id, x.v FROM (' || v_side || ') x '
             'WHERE array_position(x.v, NULL) IS NULL AND (x.o = '''' OR EXISTS ('
-            'SELECT FROM magic_automations.watching w WHERE w.link_id = $2 AND w.owner = x.o))',
-            v_changed)
-        USING TG_ARGV[0], v_watched.id;
-    END LOOP;
+            'SELECT FROM magic_automations.watching w WHERE w.link_id = x.id AND w.owner = x.o))'
+    USING TG_ARGV[0];
     RETURN NULL;
 END
 $$;

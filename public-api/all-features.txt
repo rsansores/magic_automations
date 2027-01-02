@@ -1131,6 +1131,7 @@ impl core::fmt::Debug for magic_automations::engine::AsRole
 pub fn magic_automations::engine::AsRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl magic_automations::engine::Session for magic_automations::engine::AsRole
 pub fn magic_automations::engine::AsRole::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn magic_automations::engine::AsRole::begin_keys<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl core::marker::Freeze for magic_automations::engine::AsRole
 impl core::marker::Send for magic_automations::engine::AsRole
 impl core::marker::Sync for magic_automations::engine::AsRole
@@ -3183,6 +3184,7 @@ pub fn magic_automations::engine::Session::begin<'life0, 'life1, 'life2, 'async_
 pub fn magic_automations::engine::Session::begin_keys<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 impl magic_automations::engine::Session for magic_automations::engine::AsRole
 pub fn magic_automations::engine::AsRole::begin<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn magic_automations::engine::AsRole::begin_keys<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 magic_automations::engine::Rule) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<bool, sqlx_core::error::Error>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub trait magic_automations::engine::SharedFacts: core::marker::Send + core::marker::Sync
 pub fn magic_automations::engine::SharedFacts::shared<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 mut sqlx_postgres::connection::PgConnection, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<magic_automations::engine::SharedFact>, magic_automations::engine::Failure>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub async fn magic_automations::engine::install(&sqlx_postgres::PgPool) -> core::result::Result<(), magic_automations::engine::Error>
@@ -3317,6 +3319,7 @@ impl core::panic::unwind_safe::UnwindSafe for magic_automations::openapi::Operat
 pub const magic_automations::openapi::BODY: &str
 pub mod magic_automations::testkit
 pub async fn magic_automations::testkit::age_jobs(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, core::time::Duration) -> core::result::Result<(), magic_automations::engine::Error>
+pub fn magic_automations::testkit::blocks(&serde_json::value::Value) -> u64
 pub async fn magic_automations::testkit::fired(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, i32, &[magic_automations::Value], &str, magic_automations::engine::RunId, std::time::SystemTime) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::testkit::hold(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, &[magic_automations::Value]) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::testkit::holds(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, &[magic_automations::Value]) -> core::result::Result<bool, magic_automations::engine::Error>
@@ -3328,7 +3331,6 @@ pub async fn magic_automations::testkit::plans(&mut sqlx_postgres::connection::P
 pub async fn magic_automations::testkit::release(&mut sqlx_postgres::connection::PgConnection, magic_automations::engine::RuleId, &[magic_automations::Value]) -> core::result::Result<(), magic_automations::engine::Error>
 pub async fn magic_automations::testkit::run(&mut sqlx_postgres::connection::PgConnection) -> core::result::Result<magic_automations::engine::RunId, magic_automations::engine::Error>
 pub async fn magic_automations::testkit::snapshot(&mut sqlx_postgres::connection::PgConnection) -> core::result::Result<serde_json::value::Value, magic_automations::engine::Error>
-pub fn magic_automations::testkit::blocks(&serde_json::value::Value) -> u64
 pub enum magic_automations::Cardinality
 pub magic_automations::Cardinality::ManyToOne
 pub magic_automations::Cardinality::OneToMany
