@@ -68,6 +68,9 @@ pub struct Statement {
     pub(crate) binds: Vec<Bind>,
     /// The type of each column, in order.
     pub(crate) columns: Vec<ValueType>,
+    /// The facts of the query, by their index in it, that the last columns
+    /// say until when they stand, in order: of a dated one.
+    pub(crate) dated: Vec<usize>,
 }
 
 impl Statement {

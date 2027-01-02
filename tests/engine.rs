@@ -8312,6 +8312,9 @@ async fn a_baseline_is_not_applied_to_a_rule_that_changed_as_it_was_read(pool: P
         }
         release.notify_one();
         assert_eq!(reading.await.unwrap().unwrap(), None, "{change}");
+        // One that saw the change before its read did not wait to be released:
+        // the next is not to find itself so.
+        let _ = tokio::time::timeout(Duration::ZERO, release.notified()).await;
         assert_eq!(held_of(&shop.pool, rule.id).await, [""; 0], "{change}");
         assert!(shop
             .engine

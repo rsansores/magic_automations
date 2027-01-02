@@ -1,3 +1,6 @@
+use crate::Finding;
+use std::collections::{BTreeMap, BTreeSet};
+
 /// A table or view of the introspected schemas, whether the role can read
 /// it or not: what [`Conventions`](crate::Conventions) are asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,6 +11,9 @@ pub struct Table {
     pub(crate) triggers: Vec<Trigger>,
     pub(crate) subject: bool,
     pub(crate) view: bool,
+    pub(crate) watched: bool,
+    /// What the linter says of it where automations sweep it.
+    pub(crate) unswept: Vec<Finding>,
 }
 
 impl Table {
@@ -42,6 +48,13 @@ impl Table {
     pub fn is_subject(&self) -> bool {
         self.subject
     }
+
+    /// Whether its changes are noted for the sweeps that read it
+    /// (`magic_automations.watch_table`): a view's, when the table under it
+    /// ([`View::over`](crate::View::over)) does.
+    pub fn is_watched(&self) -> bool {
+        self.watched
+    }
 }
 
 /// A trigger on a [`Table`], and the function it runs.
@@ -69,6 +82,44 @@ impl Trigger {
     }
 }
 
+/// How a subject's changes are noted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Watch {
+    /// What its triggers call the table: their first argument.
+    pub(crate) source: String,
+    /// The table itself, for a read of its keys.
+    pub(crate) schema: String,
+    pub(crate) table: String,
+    /// The table's column of its rows' owner, the triggers' second argument,
+    /// and its type as a cast names it: whether the role may or not, for the
+    /// keys of an owner may be another role's to read.
+    pub(crate) owner: Option<(String, String)>,
+    /// The table's column of each of the subject's that is not named the
+    /// same, empty for one the view makes itself; empty when they all are.
+    pub(crate) columns: BTreeMap<String, String>,
+}
+
+impl Watch {
+    /// The table's column that the subject's column `subject` is. An empty
+    /// name, which no column has, when the view makes it itself: it is no
+    /// link, and the columns it is made of are among [`Visible::columns`].
+    pub(crate) fn column<'a>(&'a self, subject: &'a str) -> &'a str {
+        self.columns.get(subject).map_or(subject, String::as_str)
+    }
+}
+
+/// What decides which of a subject's rows the role sees, besides the
+/// session's own settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Visible {
+    /// Columns of the watched table its policies and its view read.
+    pub(crate) columns: BTreeSet<String>,
+    /// The text of each, for the plan's fingerprint.
+    pub(crate) rules: Vec<String>,
+    /// Why a change of what is visible cannot be told, if it cannot.
+    pub(crate) untold: Option<String>,
+}
+
 /// A table or view the role can read: what a condition can be about, and
 /// what a fact path starts from or walks through.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +130,11 @@ pub struct Subject {
     pub(crate) primary_key: Option<Vec<String>>,
     pub(crate) fields: Vec<Field>,
     pub(crate) relations: Vec<Relation>,
+    /// How its changes are noted, when they are.
+    pub(crate) watch: Option<Watch>,
+    /// The order its keys are walked in, when it is not the key's own.
+    pub(crate) walk: Option<Vec<String>>,
+    pub(crate) visible: Visible,
 }
 
 impl Subject {
@@ -138,6 +194,10 @@ pub struct Field {
     pub(crate) naive: bool,
     /// The column compares as its value does in a condition.
     pub(crate) plain: bool,
+    /// The column's type as a cast names it — `"schema"."type"`, with no
+    /// modifier, for a cast to `varchar(3)` would cut a value — when the
+    /// role may use its schema.
+    pub(crate) declared: Option<String>,
 }
 
 impl Field {

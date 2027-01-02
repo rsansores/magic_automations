@@ -5,15 +5,18 @@ use crate::facts::{Calculated, Registered, Resolved, Target};
 use crate::keyed::{self, Keyed};
 use crate::model::Field;
 use crate::model::{FieldType, Relation, Subject};
+use crate::sources::bound;
 use crate::sql::{self, ident, table, Bind, Binds, FactSql, Render, Statement};
+use crate::until::{self, Timing};
 use crate::value::{clamped, from_micros, micros};
 use crate::window::Time;
 use crate::{
     window, Aggregation, Error, Facts, Formula, Function, KeyedType, PathError, Value, ValueType,
+    Window,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{PgExecutor, Row as _};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -140,6 +143,9 @@ pub struct Row {
     facts: BTreeMap<String, Value>,
     faults: BTreeMap<String, String>,
     verdict: Result<bool, String>,
+    /// Until when [`Row::holds`] stands if no data changes, in microseconds
+    /// from the Unix epoch.
+    until: i64,
 }
 
 impl Row {
@@ -178,6 +184,14 @@ impl Row {
     pub fn fault(&self, path: &str) -> Option<&str> {
         self.faults.get(path).map(String::as_str)
     }
+
+    /// Until when what [`Row::holds`] says stands if no data changes: a
+    /// moment after the one it was read at, perhaps early and never late.
+    /// None when nothing but data changes it, and of a query that is not
+    /// dated ([`Query::dated`]).
+    pub(crate) fn until(&self) -> Option<SystemTime> {
+        (self.until != until::NEVER).then(|| from_micros(self.until))
+    }
 }
 
 /// A read of facts about rows of one subject, in one SQL statement: the
@@ -191,15 +205,17 @@ impl Row {
 /// statement returns ([`Query::in_database`], [`Query::in_memory`]).
 #[derive(Debug, Clone)]
 pub struct Query<'f> {
-    facts: &'f Facts,
-    root: &'f Subject,
-    uses: Vec<FactUse>,
+    pub(crate) facts: &'f Facts,
+    pub(crate) root: &'f Subject,
+    pub(crate) uses: Vec<FactUse>,
     /// The uses a row shows: the rest are a registered fact's inputs.
     shown: Vec<bool>,
     conjuncts: Vec<Conjunct>,
     /// The relation each subject's rows are read from instead of its table,
     /// by subject: a backtest's rows as they were.
-    tables: BTreeMap<String, String>,
+    pub(crate) tables: BTreeMap<String, String>,
+    /// Whether each row says until when its verdict stands.
+    dated: bool,
 }
 
 impl Facts {
@@ -220,6 +236,7 @@ impl Facts {
             shown: Vec::new(),
             conjuncts: Vec::new(),
             tables: BTreeMap::new(),
+            dated: false,
         })
     }
 
@@ -387,6 +404,96 @@ impl<'f> Query<'f> {
         self
     }
 
+    /// The query, each of its rows saying until when its verdict stands if
+    /// no data changes ([`Row::until`]). What the database filters out is
+    /// not read, and says nothing: for the rows the condition does not hold
+    /// of too, ask it of an [`unfiltered`](Query::unfiltered) one.
+    pub(crate) fn dated(mut self) -> Self {
+        self.dated = true;
+        self
+    }
+
+    /// How its condition depends on time, its days counted in `time_zone`
+    /// ([`At::in_time_zone`]): whether data alone changes it, each row can
+    /// say when to read it again ([`Query::dated`]), or nobody can.
+    pub(crate) fn timing(&self, time_zone: &str) -> Timing {
+        // A local clock set back says a time twice, and goes back: a row of
+        // such a time leaves a window, comes back and leaves again.
+        let steady =
+            time_zone == "UTC" || self::time_zone(time_zone).is_ok_and(|(_, offset)| offset);
+        let mut dated = false;
+        for conjunct in &self.conjuncts {
+            if !until::known(conjunct) {
+                return Timing::Unknown(format!(
+                    "`{}` reads `now` other than in comparing moments, or the time between two",
+                    conjunct.text
+                ));
+            }
+            dated |= conjunct.node.now;
+        }
+        for i in self.decides() {
+            let path = &self.uses[i].path;
+            let names: Vec<&str> = path.split('.').collect();
+            let resolved = self
+                .facts
+                .resolve_fact(self.root, &names, false)
+                .expect("a use resolves");
+            let Target::Calculated(calculated) = resolved.target else {
+                continue;
+            };
+            let aggregations = calculated.formula.aggregations();
+            for (aggregation, filter) in aggregations.iter().zip(&calculated.filters) {
+                if filter
+                    .iter()
+                    .any(|f| f.conjuncts.iter().any(|c| c.node.now))
+                {
+                    return Timing::Unknown(format!("`{path}` keeps its rows by `now`"));
+                }
+                let Some(time) = aggregation.time() else {
+                    continue;
+                };
+                dated = true;
+                let list = self
+                    .facts
+                    .catalog()
+                    .walk(resolved.subject.name(), aggregation.list())
+                    .expect("a checked list");
+                let names: Vec<&str> = time.split('.').collect();
+                let naive = self
+                    .facts
+                    .resolve_fact(list.subject(), &names, true)
+                    .expect("a checked fact")
+                    .target
+                    .field()
+                    .is_some_and(|f| f.naive);
+                let weekdays = matches!(aggregation.window(), Some(Window::SameWeekday(_)));
+                if naive && !steady && !weekdays {
+                    return Timing::Unknown(format!(
+                        "`{path}` goes by `{time}`, a time of `{time_zone}` that does not say which when its clock is set back"
+                    ));
+                }
+            }
+        }
+        if dated {
+            Timing::Dated
+        } else {
+            Timing::Still
+        }
+    }
+
+    /// The uses its condition reads, and the inputs of the registered ones.
+    fn decides(&self) -> BTreeSet<usize> {
+        let mut found: BTreeSet<usize> =
+            self.conjuncts.iter().flat_map(|c| reads(&c.node)).collect();
+        let inputs: Vec<usize> = found
+            .iter()
+            .filter(|&&i| self.uses[i].kind == UseKind::Registered)
+            .flat_map(|&i| self.registered(i).1)
+            .collect();
+        found.extend(inputs);
+        found
+    }
+
     /// Reads the rows of `scope` at `at`, in one statement, and evaluates
     /// in memory what of the condition the database did not: a row the
     /// database part does not hold of is not read, so every row returned
@@ -412,8 +519,9 @@ impl<'f> Query<'f> {
             .await?;
         let mut context = cel::Context::default();
         context.add_variable_from_value("now", at.cel_now());
+        let now = micros(at.now);
         rows.iter()
-            .map(|row| self.row(row, &statement, &context))
+            .map(|row| self.row(row, &statement, &context, now))
             .collect::<Result<_, sqlx::Error>>()
             .map_err(Error::from)
     }
@@ -459,6 +567,7 @@ impl<'f> Query<'f> {
         row: &PgRow,
         statement: &Statement,
         context: &cel::Context,
+        now: i64,
     ) -> Result<Row, sqlx::Error> {
         let keys = self.key_types().len();
         let mut values = Vec::with_capacity(self.uses.len());
@@ -474,12 +583,31 @@ impl<'f> Query<'f> {
         let key = (0..keys)
             .map(|i| decode(row, i, statement.columns[i]))
             .collect::<Result<_, _>>()?;
-        Ok(self.evaluate(key, values, context))
+        if !self.dated {
+            return Ok(self.evaluate(key, values, context));
+        }
+        let mut facts = vec![until::NEVER; self.uses.len()];
+        for (i, &use_) in statement.dated.iter().enumerate() {
+            let moment: Option<i64> = row.try_get(column + i)?;
+            facts[use_] = moment.unwrap_or(until::NEVER);
+        }
+        Ok(self.judge(key, values, context, Some(Stands { facts, now })))
     }
 
     /// The row of `key` whose facts read `values`, the registered ones
     /// null: those computed, and the conditions left to memory evaluated.
-    fn evaluate(&self, key: Vec<Value>, mut values: Vec<Value>, context: &cel::Context) -> Row {
+    fn evaluate(&self, key: Vec<Value>, values: Vec<Value>, context: &cel::Context) -> Row {
+        self.judge(key, values, context, None)
+    }
+
+    /// The same, and until when its verdict stands, when `stands` is given.
+    fn judge(
+        &self,
+        key: Vec<Value>,
+        mut values: Vec<Value>,
+        context: &cel::Context,
+        mut stands: Option<Stands>,
+    ) -> Row {
         let mut errors: Vec<Option<String>> = vec![None; self.uses.len()];
         for (i, use_) in self.uses.iter().enumerate() {
             if use_.kind != UseKind::Registered {
@@ -488,6 +616,11 @@ impl<'f> Query<'f> {
             let (registered, inputs) = self.registered(i);
             let args: Vec<Value> = inputs.iter().map(|&j| values[j].clone()).collect();
             let value = (registered.function)(&args);
+            if let Some(stands) = &mut stands {
+                // A pure function of its inputs.
+                let inputs = inputs.iter().map(|&j| stands.facts[j]);
+                stands.facts[i] = inputs.min().unwrap_or(until::NEVER);
+            }
             match value.ty() {
                 Some(ty) if ty != registered.ty => {
                     errors[i] = Some(format!(
@@ -504,7 +637,7 @@ impl<'f> Query<'f> {
         for (name, value) in tree(&self.uses, &values) {
             scope.add_variable_from_value(name, value);
         }
-        let verdict = verdict_of(self.conjuncts.iter().filter(|c| !c.node.sql).map(|c| {
+        let judged = |c: &Conjunct| {
             let result = match reads(&c.node).iter().find_map(|&i| errors[i].clone()) {
                 Some(error) => Err(error),
                 None => expr::evaluate(&c.expr, &scope).map_err(|e| e.to_string()),
@@ -514,7 +647,28 @@ impl<'f> Query<'f> {
                 _ if c.error_does_not_hold => Ok(cel::Value::Bool(false)),
                 result => result,
             }
-        }));
+        };
+        let in_memory = self.conjuncts.iter().filter(|c| !c.node.sql);
+        let (verdict, until) = match &stands {
+            None => (verdict_of(in_memory.map(judged)), until::NEVER),
+            Some(stands) => {
+                // All of them, for each has its date: one the database
+                // computed holds, or the row would not have been read.
+                let results: Vec<_> = self
+                    .conjuncts
+                    .iter()
+                    .map(|c| {
+                        if c.node.sql {
+                            Ok(cel::Value::Bool(true))
+                        } else {
+                            judged(c)
+                        }
+                    })
+                    .collect();
+                let until = self.until(&values, stands, &results);
+                (verdict_of(results.into_iter()), until)
+            }
+        };
 
         let faults = self
             .uses
@@ -536,7 +690,31 @@ impl<'f> Query<'f> {
             facts,
             faults,
             verdict,
+            until,
         }
+    }
+
+    /// Until when a row of `values`, each of whose conditions came to its
+    /// one of `results`, goes on holding, or not: while all hold, the first
+    /// that may turn ends it; while some do not, the last of those to turn.
+    fn until(
+        &self,
+        values: &[Value],
+        stands: &Stands,
+        results: &[Result<cel::Value, String>],
+    ) -> i64 {
+        let (mut holding, mut refusing) = (until::NEVER, None::<i64>);
+        for (conjunct, result) in self.conjuncts.iter().zip(results) {
+            let until = until::until(conjunct, values, &stands.facts, stands.now);
+            if matches!(result, Ok(cel::Value::Bool(true))) {
+                holding = holding.min(until);
+            } else {
+                refusing = refusing.max(Some(until));
+            }
+        }
+        refusing
+            .unwrap_or(holding)
+            .max(stands.now.saturating_add(1))
     }
 
     /// The registered fact of use `i`, and the uses of its inputs.
@@ -568,8 +746,43 @@ impl<'f> Query<'f> {
         (registered, inputs)
     }
 
+    /// The value of each column of the primary key, in the key's order, as
+    /// it is read whatever the zone: `column` is the SQL of the column of a
+    /// name.
+    pub(crate) fn key_columns(&self, column: impl Fn(&str) -> String) -> Vec<String> {
+        self.root
+            .primary_key()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| {
+                let column = column(c);
+                let field = self.root.field(c).expect("a key column");
+                match field.ty() {
+                    FieldType::Decimal => format!("{column}::text"),
+                    _ => read_as(&column, field, "'UTC'"),
+                }
+            })
+            .collect()
+    }
+
+    /// The keys a statement of [`Query::keys_of_links`] or
+    /// [`Query::keys_after`] answers, as [`Row::key`] has them.
+    pub(crate) fn keys(&self, rows: &[PgRow]) -> Result<Vec<Vec<Value>>, Error> {
+        let types = self.key_types();
+        rows.iter()
+            .map(|row| {
+                types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| decode(row, i, *ty))
+                    .collect::<Result<Vec<Value>, _>>()
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(Error::from)
+    }
+
     /// The types of the primary key's columns.
-    fn key_types(&self) -> Vec<ValueType> {
+    pub(crate) fn key_types(&self) -> Vec<ValueType> {
         self.root
             .primary_key()
             .unwrap_or_default()
@@ -580,6 +793,14 @@ impl<'f> Query<'f> {
             })
             .collect()
     }
+}
+
+/// Until when the facts of a row stand, read at a moment.
+struct Stands {
+    /// Each use's, in microseconds from the Unix epoch.
+    facts: Vec<i64>,
+    /// The moment.
+    now: i64,
 }
 
 /// The verdict of the conditions evaluated in memory, as CEL's `&&` has
@@ -713,7 +934,7 @@ impl<'a> Joins<'a> {
 
 /// Where the rows of `subject` are read from: its table, or the relation
 /// that stands for it.
-fn source(tables: &BTreeMap<String, String>, subject: &Subject) -> String {
+pub(crate) fn source(tables: &BTreeMap<String, String>, subject: &Subject) -> String {
     match tables.get(subject.name()) {
         Some(sql) => format!("({sql})"),
         None => table(subject),
@@ -730,6 +951,21 @@ fn on(a: &str, a_columns: &[String], b: &str, b_columns: &[String]) -> String {
         .join(" AND ")
 }
 
+/// `column`, a `field`, as its [`ValueType`] reads it: a decimal NaN is
+/// null, a timestamp without time zone is a time in `zone`, a date a
+/// timestamp at midnight UTC, and a field of no such type text.
+fn read_as(column: &str, field: &Field, zone: &str) -> String {
+    match field.ty() {
+        FieldType::Integer => format!("{column}::int8"),
+        FieldType::Decimal => format!("NULLIF({column}::float8, 'NaN'::float8)"),
+        FieldType::Boolean => column.to_owned(),
+        FieldType::Timestamp if field.naive => format!("({column} AT TIME ZONE {zone})"),
+        FieldType::Timestamp => format!("{column}::timestamptz"),
+        FieldType::Date => format!("({column}::timestamp AT TIME ZONE 'UTC')"),
+        _ => format!("{column}::text"),
+    }
+}
+
 /// A fact's SQL, in each part of the statement.
 #[derive(Debug, Clone)]
 enum Plan {
@@ -741,6 +977,11 @@ enum Plan {
     Registered,
 }
 
+/// Of how many keys a read is, at most, for what it reads to be looked up
+/// by the list of them: one the database goes through whole for each row it
+/// has no index to find by.
+const FEW: usize = 1000;
+
 /// The statement being written.
 struct Writer<'q, 'f> {
     query: &'q Query<'f>,
@@ -748,11 +989,19 @@ struct Writer<'q, 'f> {
     binds: Binds,
     now: Option<String>,
     zone: Option<String>,
+    /// Whether it reads the rows of given keys alone, [`FEW`] at most.
+    few: bool,
     ctes: Vec<String>,
     aggregation_joins: String,
     anchors: Vec<String>,
     /// The keyed values read so far: each subquery's aliases are its own.
     keyed: usize,
+    /// The aggregations written so far: the same.
+    aggregations: usize,
+    /// Whether the aggregations being written say until when they stand too.
+    dating: bool,
+    /// What those of the fact being written say it by.
+    dates: Vec<String>,
 }
 
 impl<'q, 'f> Writer<'q, 'f> {
@@ -763,10 +1012,14 @@ impl<'q, 'f> Writer<'q, 'f> {
             binds: Binds::default(),
             now: None,
             zone: None,
+            few: false,
             ctes: Vec::new(),
             aggregation_joins: String::new(),
             anchors: Vec::new(),
             keyed: 0,
+            aggregations: 0,
+            dating: false,
+            dates: Vec::new(),
         }
     }
 
@@ -790,25 +1043,17 @@ impl<'q, 'f> Writer<'q, 'f> {
         self.zone.clone().expect("bound")
     }
 
-    /// A field of the row `alias`, as its [`ValueType`] reads it: a decimal
-    /// NaN is null, a timestamp without time zone is a time in the read's
-    /// zone, a date a timestamp at midnight UTC, and a field of no such
-    /// type text.
+    /// A field of the row `alias`, as its [`ValueType`] reads it
+    /// ([`read_as`]), the time zone the read's.
     fn field(&mut self, alias: &str, field: &Field) -> FactSql {
         let column = format!("{alias}.{}", ident(field.name()));
-        let value = match field.ty() {
-            FieldType::Integer => format!("{column}::int8"),
-            FieldType::Decimal => format!("NULLIF({column}::float8, 'NaN'::float8)"),
-            FieldType::Boolean => column.clone(),
-            FieldType::Timestamp if field.naive => {
-                format!("({column} AT TIME ZONE {})", self.zone())
-            }
-            FieldType::Timestamp => format!("{column}::timestamptz"),
-            FieldType::Date => format!("({column}::timestamp AT TIME ZONE 'UTC')"),
-            _ => format!("{column}::text"),
+        // Bound only by a field that reads it.
+        let zone = match field.ty() {
+            FieldType::Timestamp if field.naive => self.zone(),
+            _ => String::new(),
         };
         FactSql {
-            value,
+            value: read_as(&column, field, &zone),
             column: field.plain.then_some(column),
         }
     }
@@ -891,6 +1136,7 @@ impl<'q, 'f> Writer<'q, 'f> {
 
     fn statement(mut self, scope: &Scope) -> Result<Statement, Error> {
         let query = self.query;
+        self.few = matches!(scope, Scope::Keys(keys) if keys.len() <= FEW);
         let catalog = query.facts.catalog();
         let mut context = cel::Context::default();
         context.add_variable_from_value("now", self.at.cel_now());
@@ -898,22 +1144,9 @@ impl<'q, 'f> Writer<'q, 'f> {
         let mut joins = Joins::new(catalog, &query.tables, "\"r\"", "j");
         let key_types = query.key_types();
         let mut base_columns = Vec::new();
-        for (i, c) in query
-            .root
-            .primary_key()
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
-            let field = query.root.field(c).expect("a key column");
-            let value = match field.ty() {
-                FieldType::Decimal => format!("\"r\".{}::text", ident(c)),
-                // A key is the same whatever the zone of the read.
-                FieldType::Timestamp if field.naive => {
-                    format!("(\"r\".{} AT TIME ZONE 'UTC')", ident(c))
-                }
-                _ => self.field("\"r\"", field).value,
-            };
+        let keys = query.key_columns(|c| format!("\"r\".{}", ident(c)));
+        let primary = query.root.primary_key().unwrap_or_default();
+        for (i, (c, value)) in primary.iter().zip(keys).enumerate() {
             base_columns.push(format!("{value} AS \"k{i}\""));
             base_columns.push(format!("\"r\".{} AS \"o{i}\"", ident(c)));
         }
@@ -928,6 +1161,12 @@ impl<'q, 'f> Writer<'q, 'f> {
             .map(|(i, ty)| read(format!("\"b\".\"k{i}\""), *ty))
             .collect();
 
+        let decides = if query.dated {
+            query.decides()
+        } else {
+            BTreeSet::new()
+        };
+        let mut dates: Vec<(usize, Vec<String>)> = Vec::new();
         let mut plans = Vec::with_capacity(query.uses.len());
         for (i, use_) in query.uses.iter().enumerate() {
             let names: Vec<&str> = use_.path.split('.').collect();
@@ -947,12 +1186,12 @@ impl<'q, 'f> Writer<'q, 'f> {
                 }
                 Target::Calculated(calculated) => {
                     let alias = joins.alias(&resolved.hops);
-                    Plan::Calculated(self.calculated(
-                        &alias,
-                        resolved.subject,
-                        calculated,
-                        &context,
-                    ))
+                    self.dating = decides.contains(&i);
+                    let sql = self.calculated(&alias, resolved.subject, calculated, &context);
+                    if !self.dates.is_empty() {
+                        dates.push((i, std::mem::take(&mut self.dates)));
+                    }
+                    Plan::Calculated(sql)
                 }
                 Target::Registered(_) => Plan::Registered,
             };
@@ -964,6 +1203,13 @@ impl<'q, 'f> Writer<'q, 'f> {
                 Plan::Registered => {}
             }
             plans.push(plan);
+        }
+        // After every fact, until when the calculated ones stand.
+        let mut dated = Vec::with_capacity(dates.len());
+        for (i, moments) in dates {
+            select.push(sql::micros(&format!("LEAST({})", moments.join(", "))));
+            columns.push(ValueType::Timestamp);
+            dated.push(i);
         }
         base_columns.extend(self.anchors.iter().cloned());
         if base_columns.is_empty() {
@@ -1031,6 +1277,7 @@ impl<'q, 'f> Writer<'q, 'f> {
             sql,
             binds: self.binds.binds,
             columns,
+            dated,
         })
     }
 
@@ -1052,22 +1299,30 @@ impl<'q, 'f> Writer<'q, 'f> {
         }
         let mut columns = Vec::with_capacity(primary.len());
         let mut arrays = Vec::with_capacity(primary.len());
+        let mut conditions = Vec::new();
         for (i, name) in primary.iter().enumerate() {
             let field = root.field(name).expect("a key column");
             if matches!(field.ty(), FieldType::Timestamp | FieldType::Date) {
                 // A moment is bound in microseconds, as it is read: no text
                 // of it is one PostgreSQL might not read back.
-                let values = keys
-                    .iter()
-                    .map(|k| match k[i] {
-                        Value::Timestamp(t) => Some(micros(t)),
-                        _ => None,
-                    })
-                    .collect();
+                let values: Vec<Option<i64>> =
+                    keys.iter().map(|k| k[i].moment().map(micros)).collect();
+                let least = values.iter().flatten().min().copied();
+                let most = values.iter().flatten().max().copied();
                 // The column bare, an index's, and the moments turned into
                 // its type.
                 let moments = sql::moments(&self.binds.bind(Bind::Micros(values)));
-                columns.push(format!("\"r\".{}", ident(name)));
+                let column = format!("\"r\".{}", ident(name));
+                if primary.len() > 1 {
+                    // What the parts of a table kept by time are left out by.
+                    for (compared, end) in [(">=", least), ("<=", most)] {
+                        let Some(end) = end else { continue };
+                        let end = Value::Timestamp(from_micros(end));
+                        let end = bound(&mut self.binds, &end, Some(field), "timestamptz");
+                        conditions.push(format!("{column} {compared} {end}"));
+                    }
+                }
+                columns.push(column);
                 arrays.push(match field.ty() {
                     FieldType::Date => format!(
                         "ARRAY(SELECT (m AT TIME ZONE 'UTC')::date FROM unnest({moments}) WITH ORDINALITY u(m, o) ORDER BY o)"
@@ -1082,26 +1337,35 @@ impl<'q, 'f> Writer<'q, 'f> {
             let values = keys.iter().map(|k| k[i].key_text()).collect();
             let array = self.binds.bind(Bind::Texts(values));
             let column = format!("\"r\".{}", ident(name));
-            let (column, ty) = match field.ty() {
-                FieldType::Integer => (column, "int8"),
-                FieldType::Decimal => (column, "numeric"),
-                FieldType::Boolean => (column, "bool"),
-                FieldType::Uuid => (column, "uuid"),
-                FieldType::Text => (column, "text"),
+            let (column, ty) = match (field.ty(), &field.declared) {
+                (FieldType::Integer, _) => (column, "int8"),
+                (FieldType::Decimal, _) => (column, "numeric"),
+                (FieldType::Boolean, _) => (column, "bool"),
+                (FieldType::Uuid, _) => (column, "uuid"),
+                (FieldType::Text, _) => (column, "text"),
+                // The column bare, as its index has it.
+                (FieldType::Enum { .. }, Some(ty)) => (column, ty.as_str()),
                 _ => (format!("{column}::text"), "text"),
             };
             columns.push(column);
             arrays.push(format!("{array}::{ty}[]"));
         }
-        Ok(if columns.len() == 1 {
-            format!("{} = ANY({})", columns[0], arrays[0])
-        } else {
-            format!(
+        // Column by column, which the database looks up inside a view that is
+        // a security barrier too, where no join reaches; and then the keys
+        // themselves, which the values of several may be crossed in.
+        if columns.len() == 1 || self.few {
+            for (column, array) in columns.iter().zip(&arrays) {
+                conditions.push(format!("{column} = ANY({array})"));
+            }
+        }
+        if columns.len() != 1 {
+            conditions.push(format!(
                 "({}) IN (SELECT * FROM unnest({}))",
                 columns.join(", "),
                 arrays.join(", ")
-            )
-        })
+            ));
+        }
+        Ok(and(&conditions))
     }
 
     /// The SQL of a calculated fact of the row `alias`, a `subject`: each
@@ -1171,7 +1435,8 @@ impl<'q, 'f> Writer<'q, 'f> {
     ) -> String {
         let facts = self.query.facts;
         let catalog = facts.catalog();
-        let n = self.ctes.len();
+        let n = self.aggregations;
+        self.aggregations += 1;
         let walk = catalog
             .walk(subject.name(), aggregation.list())
             .expect("a checked list");
@@ -1234,21 +1499,44 @@ impl<'q, 'f> Writer<'q, 'f> {
             .iter()
             .map(|c| format!("{}.{}", ident(&format!("a{n}h0")), ident(c)))
             .collect();
-        let mut conditions = vec![format!(
-            "({}) IN (SELECT {} FROM \"base\")",
-            group.join(", "),
-            anchors.join(", ")
-        )];
+        let mut conditions = Vec::new();
+        if self.few {
+            // As the rows of the keys are looked up ([`Writer::scope`]): an
+            // array is read once, and then is a parameter.
+            for (column, anchor) in group.iter().zip(&anchors) {
+                let found = format!("ARRAY(SELECT {anchor} FROM \"base\")");
+                conditions.push(format!("{column} = ANY({found})"));
+            }
+        }
+        if !self.few || group.len() != 1 {
+            conditions.push(format!(
+                "({}) IN (SELECT {} FROM \"base\")",
+                group.join(", "),
+                anchors.join(", ")
+            ));
+        }
 
+        // What the rows that may come in or leave by time alone hold, and
+        // the first moment one does.
+        let mut dated = None;
         if let Some((t, kind)) = &time {
             let (now, zone) = (self.now(), self.zone());
-            conditions.push(match aggregation.window() {
-                Some(window) => {
-                    let count = self.binds.bind(Bind::Int4(
-                        i32::try_from(window.count()).expect("a window fits an int4"),
-                    ));
-                    window::condition(window, t, *kind, &now, &zone, &count)
-                }
+            let window = aggregation.window();
+            let count = window.map(|window| {
+                self.binds.bind(Bind::Int4(
+                    i32::try_from(window.count()).expect("a window fits an int4"),
+                ))
+            });
+            let count = count.unwrap_or_default();
+            if self.dating {
+                // Nothing comes in so late, and no date is past the last.
+                let since = window::since(window, t, *kind, &now, &zone, &count);
+                let since = format!("{since} AND {t} < '9999-12-31'");
+                let turns = window::turns(window, t, *kind, &now, &zone, &count);
+                dated = Some((conditions.len(), since, turns));
+            }
+            conditions.push(match window {
+                Some(window) => window::condition(window, t, *kind, &now, &zone, &count),
                 None => window::until(t, *kind, &now, &zone),
             });
         }
@@ -1308,8 +1596,8 @@ impl<'q, 'f> Writer<'q, 'f> {
                 String::new()
             }
         };
+        let by: Vec<String> = (1..=group.len()).map(|j| j.to_string()).collect();
         if aggregation.function() != Function::Last {
-            let by: Vec<String> = (1..=group.len()).map(|j| j.to_string()).collect();
             self.ctes.push(format!(
                 "{name} AS (SELECT {}, {aggregate} AS \"v\" FROM {from}{} WHERE {} GROUP BY {})",
                 keys.join(", "),
@@ -1318,13 +1606,29 @@ impl<'q, 'f> Writer<'q, 'f> {
                 by.join(", "),
             ));
         }
-        let join: Vec<String> = anchors
-            .iter()
-            .enumerate()
-            .map(|(j, a)| format!("{name}.\"k{j}\" = \"b\".{a}"))
-            .collect();
-        self.aggregation_joins
-            .push_str(&format!(" LEFT JOIN {name} ON {}", join.join(" AND ")));
+        let join = |name: &str| {
+            let on: Vec<String> = anchors
+                .iter()
+                .enumerate()
+                .map(|(j, a)| format!("{name}.\"k{j}\" = \"b\".{a}"))
+                .collect();
+            format!(" LEFT JOIN {name} ON {}", on.join(" AND "))
+        };
+        self.aggregation_joins.push_str(&join(&name));
+        if let Some((place, since, turns)) = dated {
+            // The same rows, but for those their time keeps out for now.
+            let name = ident(&format!("u{n}"));
+            conditions[place] = since;
+            self.ctes.push(format!(
+                "{name} AS (SELECT {}, {turns} AS \"v\" FROM {from}{} WHERE {} GROUP BY {})",
+                keys.join(", "),
+                joins.text,
+                and(&conditions),
+                by.join(", "),
+            ));
+            self.aggregation_joins.push_str(&join(&name));
+            self.dates.push(format!("{name}.\"v\""));
+        }
         match aggregation.function() {
             // None for no rows, unless there is no row to aggregate for: a
             // relation that leads nowhere.
@@ -1360,7 +1664,7 @@ fn element_fact<'a>(
 }
 
 /// The facts a node reads.
-fn reads(node: &Node) -> Vec<usize> {
+pub(crate) fn reads(node: &Node) -> Vec<usize> {
     let mut found = Vec::new();
     fn walk(node: &Node, found: &mut Vec<usize>) {
         match &node.kind {
@@ -1384,8 +1688,8 @@ fn and(conditions: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::tests::sample;
-    use crate::Window;
+    use crate::catalog::tests::{sample, swept};
+    use crate::catalog::RawDetail;
     use chrono::{TimeZone, Utc};
 
     fn at() -> At {
@@ -1587,6 +1891,266 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_key_of_several_columns_is_looked_up_by_each_within_its_moments() {
+        let mut catalog = sample();
+        let orders = catalog.subjects.iter_mut().find(|s| s.name == "orders");
+        orders.unwrap().primary_key = Some(vec!["placed_at".into(), "id".into()]);
+        let facts = Facts::new(catalog);
+        let query = facts.query("orders").unwrap();
+        let noon = micros(at().now());
+        let key = |at: i64, id: &str| vec![Value::Timestamp(from_micros(at)), Value::from(id)];
+        let scope = |keys| query.statement(&Scope::Keys(keys), &at()).unwrap();
+
+        let some = scope(vec![key(noon, "a"), key(noon - 5, "b"), key(noon - 2, "c")]);
+        let moments = sql::moments("$1::int8[]");
+        let expected = format!(
+            "WHERE \"r\".\"placed_at\" >= $2::timestamptz AND \"r\".\"placed_at\" <= $3::timestamptz \
+             AND \"r\".\"placed_at\" = ANY({moments}) AND \"r\".\"id\" = ANY($4::text[]::uuid[]) \
+             AND (\"r\".\"placed_at\", \"r\".\"id\") IN (SELECT * FROM unnest({moments}, $4::text[]::uuid[])))"
+        );
+        assert!(some.sql().contains(&expected), "{}", some.sql());
+        assert_eq!(
+            some.binds[1..3],
+            [
+                Bind::Timestamp(clamped(from_micros(noon - 5))),
+                Bind::Timestamp(clamped(from_micros(noon))),
+            ]
+        );
+
+        // Many are no list to go through for each row.
+        let many = scope(vec![key(noon, "a"); FEW + 1]);
+        assert!(!many.sql().contains("= ANY("), "{}", many.sql());
+        assert!(
+            many.sql().contains(") IN (SELECT * FROM unnest("),
+            "{}",
+            many.sql()
+        );
+    }
+
+    #[test]
+    fn the_rows_of_some_keys_aggregate_what_a_list_of_them_finds() {
+        let facts = facts();
+        let query = facts.query("customers").unwrap();
+        let query = query.select("spent_30d").unwrap();
+        let sql = |scope: Scope| query.statement(&scope, &at()).unwrap().sql;
+        let some = sql(Scope::keys([1_i64, 2]));
+        assert!(
+            some.contains(
+                " WHERE \"a0h0\".\"customer_id\" = ANY(ARRAY(SELECT \"n0_0\" FROM \"base\")) AND "
+            ),
+            "{some}"
+        );
+        assert!(!some.contains(" IN (SELECT "), "{some}");
+        let many = sql(Scope::keys(vec![1_i64; FEW + 1]));
+        assert!(!many.contains("= ANY(ARRAY("), "{many}");
+        assert!(
+            many.contains("(\"a0h0\".\"customer_id\") IN (SELECT \"n0_0\" FROM \"base\")"),
+            "{many}"
+        );
+    }
+
+    /// The facts of a table `a` whose key `id` is of the type `ty`, which a
+    /// cast names `declared`.
+    fn keyed_by(ty: FieldType, declared: Option<&str>) -> Facts {
+        let mut catalog = swept(RawDetail::default());
+        let fields = &mut catalog.subjects[0].fields;
+        let id = fields.iter_mut().find(|f| f.name == "id").unwrap();
+        id.ty = ty;
+        id.declared = declared.map(str::to_owned);
+        Facts::new(catalog)
+    }
+
+    #[test]
+    fn a_stored_moment_names_the_row_it_was_read_of() {
+        let facts = keyed_by(FieldType::Timestamp, None);
+        let query = facts.query("a").unwrap();
+        let scope = |key: Value| {
+            let scope = Scope::Keys(vec![vec![key]]);
+            query.statement(&scope, &at()).unwrap().binds.remove(0)
+        };
+        let noon = Bind::Micros(vec![Some(micros(at().now()))]);
+        assert_eq!(scope(Value::Timestamp(at().now())), noon);
+        assert_eq!(scope(Value::from("2026-12-02T12:00:00Z")), noon);
+        assert_eq!(scope(Value::from("noon")), Bind::Micros(vec![None]));
+    }
+
+    #[test]
+    fn an_enum_key_is_cast_and_its_column_is_not_if_the_role_may_name_its_type() {
+        let sql = |declared| {
+            let kind = FieldType::Enum {
+                name: "kind".into(),
+                values: vec!["x".into()],
+            };
+            let facts = keyed_by(kind, declared);
+            let query = facts.query("a").unwrap();
+            let statement = query.statement(&Scope::keys(["x"]), &at()).unwrap();
+            statement.sql
+        };
+        let named = sql(Some("\"app\".\"kind\""));
+        assert!(
+            named.contains("\"r\".\"id\" = ANY($1::text[]::\"app\".\"kind\"[])"),
+            "{named}"
+        );
+        let unnamed = sql(None);
+        assert!(
+            unnamed.contains("\"r\".\"id\"::text = ANY($1::text[]::text[])"),
+            "{unnamed}"
+        );
+    }
+
+    /// [`sample`], with the facts of its orders' time, a `timestamp`
+    /// without time zone when `naive`.
+    fn timed(naive: bool) -> Facts {
+        let mut catalog = sample();
+        for field in catalog.subjects.iter_mut().flat_map(|s| &mut s.fields) {
+            field.naive = naive && field.name == "placed_at";
+        }
+        let mut facts = Facts::new(catalog);
+        let orders = || Aggregation::count("orders_by_customer");
+        for (name, fact) in [
+            ("ever", orders()),
+            ("so_far", orders().by("placed_at")),
+            ("day", orders().within(Window::Hours(24)).by("placed_at")),
+            (
+                "weekday",
+                orders().within(Window::SameWeekday(4)).by("placed_at"),
+            ),
+            ("fresh", orders().filter("placed_at > now - duration('1h')")),
+        ] {
+            facts.define("customers", name, fact.into()).unwrap();
+        }
+        facts
+            .register_fact("customers", "busy", ValueType::Bool, &["day"], |args| {
+                Value::Bool(matches!(args[0], Value::Int(n) if n > 3))
+            })
+            .unwrap();
+        facts
+    }
+
+    #[test]
+    fn a_condition_is_still_or_dated_or_nobody_knows() {
+        let timing = |naive: bool, zone: &str, condition: &str| {
+            let facts = timed(naive);
+            let query = facts.query("customers").unwrap().filter(condition).unwrap();
+            query.timing(zone)
+        };
+        let mexico = "America/Mexico_City";
+        assert_eq!(timing(false, mexico, "vip && ever > 3"), Timing::Still);
+        for dated in [
+            "birthday < now",
+            "so_far > 3",
+            "day > 3",
+            "weekday > 3",
+            "busy",
+        ] {
+            assert_eq!(timing(false, mexico, dated), Timing::Dated, "{dated}");
+            // Its local clock never goes back.
+            for zone in ["UTC", "-06:00"] {
+                assert_eq!(timing(true, zone, dated), Timing::Dated, "{dated}");
+            }
+        }
+        assert_eq!(timing(true, mexico, "weekday > 3"), Timing::Dated);
+        for (naive, unknown) in [
+            (false, "fresh > 3"),
+            (false, "vip && int(now) > 3"),
+            (true, "day > 3"),
+            (true, "so_far > 3"),
+            (true, "vip && busy"),
+        ] {
+            let timing = timing(naive, mexico, unknown);
+            assert!(matches!(timing, Timing::Unknown(_)), "{unknown}");
+        }
+        // A fact selected alone decides nothing.
+        let facts = timed(true);
+        let query = facts.query("customers").unwrap().filter("vip").unwrap();
+        let query = query.select("day").unwrap();
+        assert_eq!(query.timing(mexico), Timing::Still);
+    }
+
+    #[test]
+    fn a_dated_read_says_when_each_calculated_fact_of_its_condition_turns() {
+        let facts = timed(false);
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .select("so_far")
+            .unwrap()
+            .filter("day > 3 && ever > 1 && busy")
+            .unwrap();
+        let plain = query.statement(&Scope::All, &at()).unwrap();
+        assert!(!plain.sql.contains("\"u"), "{}", plain.sql);
+        assert!(plain.dated.is_empty());
+
+        let query = query.unfiltered().dated();
+        let statement = query.statement(&Scope::All, &at()).unwrap();
+        let day = query.uses.iter().position(|u| u.path == "day").unwrap();
+        assert_eq!(statement.dated, [day]);
+        // The key, the three facts computed there, and the one date.
+        assert_eq!(statement.columns.len(), 5);
+        let sql = statement.sql();
+        assert_eq!(sql.matches("\"u1\" AS (").count(), 1, "{sql}");
+        assert_eq!(sql.matches(" LEFT JOIN \"u").count(), 1, "{sql}");
+        assert!(
+            sql.contains("LEFT JOIN \"u1\" ON \"u1\".\"k0\" = \"b\".\"n1_0\""),
+            "{sql}"
+        );
+        let (_, dates) = sql.split_once("\"u1\" AS (").unwrap();
+        let (_, condition) = dates.split_once(" WHERE (\"a1h0\".").unwrap();
+        // What its time keeps out for now is not left out.
+        assert!(
+            condition.starts_with(
+                "\"customer_id\") IN (SELECT \"n1_0\" FROM \"base\") AND \"a1h0\".\"placed_at\" >= "
+            ),
+            "{sql}"
+        );
+        assert!(
+            condition.contains("AND \"a1h0\".\"placed_at\" < '9999-12-31' GROUP BY 1)"),
+            "{sql}"
+        );
+        assert!(sql.contains("isfinite(LEAST(\"u1\".\"v\"))"), "{sql}");
+    }
+
+    #[test]
+    fn a_row_stands_until_what_decides_it_may_turn() {
+        let facts = timed(false);
+        let now = micros(at().now());
+        let hour = 3_600_000_000;
+        let query = facts
+            .query("customers")
+            .unwrap()
+            .filter("vip && birthday < now && busy")
+            .unwrap()
+            .unfiltered()
+            .dated();
+        let paths: Vec<&str> = query.uses.iter().map(|u| u.path.as_str()).collect();
+        assert_eq!(paths, ["vip", "birthday", "busy", "day"]);
+        let mut context = cel::Context::default();
+        context.add_variable_from_value("now", at().cel_now());
+        let until = |vip: bool, birthday: i64, day: i64| {
+            let values = vec![
+                Value::Bool(vip),
+                Value::Timestamp(from_micros(now + birthday)),
+                Value::Null,
+                Value::Int(day),
+            ];
+            let never = until::NEVER;
+            let facts = vec![never, never, never, now + 5 * hour];
+            let row = query.judge(vec![], values, &context, Some(Stands { facts, now }));
+            (row.holds(), row.until().map(|t| (micros(t) - now) / hour))
+        };
+        // All hold: the first to turn.
+        assert_eq!(until(true, -hour, 9), (true, Some(5)));
+        // Only data brings back what data keeps out.
+        assert_eq!(until(false, 3 * hour + 2, 9), (false, None));
+        // The last to turn, of those that do not hold.
+        assert_eq!(until(true, 3 * hour + 2, 9), (false, Some(3)));
+        assert_eq!(until(true, 3 * hour + 2, 1), (false, Some(5)));
+        // Not dated, it does not say.
+        let row = query.evaluate(vec![], vec![Value::Null; 4], &context);
+        assert_eq!(row.until(), None);
     }
 
     #[test]

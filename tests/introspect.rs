@@ -2,7 +2,7 @@
 //! that `#[sqlx::test]` makes from `DATABASE_URL`.
 
 use magic_automations::{
-    Cardinality, Catalog, Conventions, Error, FieldType, Finding, RlsBypass, Table,
+    engine, Cardinality, Catalog, Conventions, Error, FieldType, Finding, RlsBypass, Table,
 };
 use sqlx::PgPool;
 
@@ -430,6 +430,103 @@ async fn the_linter_finds_each_of_its_four_findings(pool: PgPool) {
             "unindexed-foreign-key:public.order_lines.order_lines_product_id_fkey",
         ])
         .assert_clean();
+}
+
+/// Automations sweep the customers, the orders and the payouts, which the
+/// role cannot read.
+struct Swept;
+
+impl Conventions for Swept {
+    fn is_audited(&self, _: &Table) -> bool {
+        false
+    }
+    fn emits(&self, _: &Table) -> bool {
+        false
+    }
+    fn is_swept(&self, table: &Table) -> bool {
+        ["customers", "orders", "payouts"].contains(&table.name())
+    }
+}
+
+/// The tables whose changes are noted, and the ones swept that the linter
+/// says do not.
+async fn watched(pool: &PgPool) -> (Vec<String>, Vec<String>) {
+    let catalog = Catalog::introspect(pool, ROLE).await.unwrap();
+    let watched = catalog
+        .tables()
+        .iter()
+        .filter(|t| t.is_watched())
+        .map(|t| t.name().to_owned())
+        .collect();
+    let report = catalog.lint(&Swept);
+    let unwatched = report
+        .findings()
+        .iter()
+        .filter_map(|f| match f {
+            Finding::UnwatchedTable { table, .. } => Some(table.clone()),
+            _ => None,
+        })
+        .collect();
+    (watched, unwatched)
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_table_is_watched_while_its_four_triggers_run(pool: PgPool) {
+    shop(&pool).await;
+    engine::install(&pool).await.unwrap();
+    let run = |sql: &'static str| sqlx::raw_sql(sql).execute(&pool);
+    let none: [&str; 0] = [];
+
+    let (noting, unwatched) = watched(&pool).await;
+    assert_eq!(noting, none);
+    assert_eq!(unwatched, ["customers", "orders"]);
+
+    run(
+        "SELECT magic_automations.watch_table('customers', 'district_id');
+         SELECT magic_automations.watch_table('orders');",
+    )
+    .await
+    .unwrap();
+    let (noting, unwatched) = watched(&pool).await;
+    assert_eq!(noting, ["customers", "orders"]);
+    assert_eq!(unwatched, none);
+
+    // One that does not run as the application writes notes nothing.
+    for off in ["DISABLE", "ENABLE REPLICA"] {
+        run("SELECT magic_automations.watch_table('orders')")
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "ALTER TABLE orders {off} TRIGGER magic_automations_delete"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(watched(&pool).await.1, ["orders"], "{off}");
+    }
+    run("ALTER TABLE orders ENABLE ALWAYS TRIGGER magic_automations_delete")
+        .await
+        .unwrap();
+    assert_eq!(watched(&pool).await.1, none);
+
+    // Nor does a table with one of the four missing, or that says another
+    // name in it.
+    run("DROP TRIGGER magic_automations_truncate ON orders")
+        .await
+        .unwrap();
+    assert_eq!(watched(&pool).await.1, ["orders"]);
+    run(
+        "CREATE TRIGGER magic_automations_truncate AFTER TRUNCATE ON orders
+            FOR EACH STATEMENT
+            EXECUTE FUNCTION magic_automations.note_truncated('public.order', '')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(watched(&pool).await.1, ["orders"]);
+    run("SELECT magic_automations.unwatch_table('customers')")
+        .await
+        .unwrap();
+    assert_eq!(watched(&pool).await.1, ["customers", "orders"]);
 }
 
 #[sqlx::test(migrations = false)]

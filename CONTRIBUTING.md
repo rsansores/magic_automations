@@ -19,6 +19,12 @@ holds of the rows memory would have it hold of. `tests/views.rs` loads a
 schema of its own instead: devices behind row-level security, and their
 reports in a table without it read through a view that filters by tenant.
 `tests/engine.rs` runs the engine, the application played by recorders;
+`tests/growth.rs` and `tests/incremental.rs` (the `testkit` feature: a plain
+`cargo test` leaves them out) hold what a sweep reads to the same figure in
+a small database and in one ten times larger, and a sweep that reads what
+changed to fire what one that reads every row does; they make one more
+role that stays in the server, `automations_lister`, as `automations_reader`
+is made.
 `tests/jetstream.rs` (the `jetstream` feature) relays events through
 [magic_events](https://github.com/rsansores/magic_events) to streams of its
 own on the server at `NATS_URL`.

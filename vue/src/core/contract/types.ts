@@ -827,7 +827,8 @@ rule: RuleId,
 version: number, 
 /**
  * The row it is about, by its primary key; none for what is about the
- * whole run.
+ * whole run, nor for a row that took a sweep too long to read and that
+ * this version of the rule never fired for, which the rule may not see.
  */
 key: Array<unknown> | null, 
 /**

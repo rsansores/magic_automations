@@ -1,5 +1,6 @@
-//! Defines a calculated fact, checks a condition over it, and sweeps every
-//! customer in one statement.
+//! Defines a calculated fact, checks a condition over it, and reads every
+//! customer in one statement: a read by hand, of a small table. The engine's
+//! own sweeps read a page of rows at a time, or only those that changed.
 //!
 //! ```sh
 //! createdb shop

@@ -19,6 +19,13 @@ pub trait Conventions {
     /// Whether changes to `table` emit an event an automation can be
     /// triggered by.
     fn emits(&self, table: &Table) -> bool;
+
+    /// Whether an automation may sweep `table`, or read it from a sweep: it
+    /// must then note its changes, or a rule that reads it reads every row.
+    /// None, unless told.
+    fn is_swept(&self, _table: &Table) -> bool {
+        false
+    }
 }
 
 /// One thing the linter found that keeps the schema from serving its
@@ -103,6 +110,43 @@ pub enum Finding {
         /// The view.
         view: String,
     },
+    /// Automations sweep the table, and nothing notes its changes: a rule
+    /// that reads it reads all its rows, a page at a time.
+    /// `magic_automations.watch_table` makes a table note them, and
+    /// [`View::over`](crate::View::over) says which table a view's are.
+    UnwatchedTable {
+        /// The table's schema.
+        schema: String,
+        /// The table, or the view.
+        table: String,
+    },
+    /// Automations sweep the table, and no index leads with its owner's
+    /// column and its key, in the order it is walked in
+    /// ([`View::walked_by`](crate::View::walked_by)): a page of a small
+    /// owner's rows reads the others'.
+    UnindexedWalk {
+        /// The table's schema.
+        schema: String,
+        /// The table, or the view.
+        table: String,
+        /// The columns an index would lead with, in order; a view's, as the
+        /// table under it names them.
+        columns: Vec<String>,
+    },
+    /// Automations sweep the table, and which of its rows they see cannot be
+    /// told from the rows themselves, for what a policy of it, or the view
+    /// itself, asks: another table, the time, or a function the application
+    /// did not say it tells of
+    /// ([`Introspection::announces`](crate::Introspection::announces)). A
+    /// rule that reads it reads all its rows.
+    UntoldVisibility {
+        /// The table's schema.
+        schema: String,
+        /// The table, or the view.
+        table: String,
+        /// What is asked.
+        why: String,
+    },
 }
 
 impl Finding {
@@ -113,7 +157,10 @@ impl Finding {
     /// `unindexed-foreign-key:<schema>.<table>.<constraint>`,
     /// `invalid-name:<schema>.<table>.<name>`,
     /// `name-taken:<schema>.<table>.<name>`,
-    /// `unguarded-view:<schema>.<view>`.
+    /// `unguarded-view:<schema>.<view>`,
+    /// `unwatched-table:<schema>.<table>`,
+    /// `unindexed-walk:<schema>.<table>`,
+    /// `untold-visibility:<schema>.<table>`.
     pub fn key(&self) -> String {
         match self {
             Finding::AuditedWithoutEvent { schema, table } => {
@@ -151,6 +198,15 @@ impl Finding {
             }
             Finding::UnguardedView { schema, view } => {
                 format!("unguarded-view:{schema}.{view}")
+            }
+            Finding::UnwatchedTable { schema, table } => {
+                format!("unwatched-table:{schema}.{table}")
+            }
+            Finding::UnindexedWalk { schema, table, .. } => {
+                format!("unindexed-walk:{schema}.{table}")
+            }
+            Finding::UntoldVisibility { schema, table, .. } => {
+                format!("untold-visibility:{schema}.{table}")
             }
         }
     }
@@ -203,6 +259,23 @@ impl fmt::Display for Finding {
             Finding::UnguardedView { schema, view } => write!(
                 f,
                 "{schema}.{view} is a view neither security_barrier nor security_invoker"
+            ),
+            Finding::UnwatchedTable { schema, table } => {
+                write!(f, "{schema}.{table} is swept and nothing notes its changes")
+            }
+            Finding::UnindexedWalk {
+                schema,
+                table,
+                columns,
+            } => write!(
+                f,
+                "{schema}.{table} is swept and has no index that leads with ({})",
+                columns.join(", ")
+            ),
+            Finding::UntoldVisibility { schema, table, why } => write!(
+                f,
+                "{schema}.{table} is swept and which of its rows are seen cannot be told: \
+                 {why}"
             ),
         }
     }
@@ -287,7 +360,7 @@ impl fmt::Display for Report {
 
 impl Catalog {
     /// Lints the schema for its automations, with what `conventions` say is
-    /// audited and what emits:
+    /// audited, what emits and what is swept:
     ///
     /// - [`Finding::AuditedWithoutEvent`]: a table audited that emits
     ///   nothing;
@@ -300,12 +373,20 @@ impl Catalog {
     /// - [`Finding::InvalidName`] and [`Finding::NameTaken`]: what the
     ///   catalogue left out, or named after its constraint, for its name;
     /// - [`Finding::UnguardedView`]: a view of the subjects that is neither
-    ///   `security_barrier` nor `security_invoker`.
+    ///   `security_barrier` nor `security_invoker`;
+    /// - [`Finding::UnwatchedTable`]: a subject swept whose changes nothing
+    ///   notes;
+    /// - [`Finding::UnindexedWalk`] and [`Finding::UntoldVisibility`]: one
+    ///   whose changes are noted, and that no index serves the walk of, or
+    ///   that is seen by more than its own rows say.
     ///
     /// Reads nothing: what it lints is what the catalogue read.
     pub fn lint(&self, conventions: &dyn Conventions) -> Report {
         let mut findings = self.findings.clone();
         for t in &self.tables {
+            if t.subject && conventions.is_swept(t) {
+                findings.extend(t.unswept.iter().cloned());
+            }
             let (schema, table) = (t.schema.clone(), t.name.clone());
             let emits = conventions.emits(t);
             if conventions.is_audited(t) && !emits {
@@ -330,7 +411,9 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::tests::sample;
+    use crate::catalog::tests::{sample, swept, watch};
+    use crate::catalog::RawDetail;
+    use crate::model::Visible;
 
     struct Named {
         audited: &'static [&'static str],
@@ -395,6 +478,70 @@ mod tests {
             stale.to_string(),
             "- accepted and not found: undescribed-column:public.orders.x\n"
         );
+    }
+
+    /// Automations sweep every table there is.
+    struct Swept;
+
+    impl Conventions for Swept {
+        fn is_audited(&self, _: &Table) -> bool {
+            false
+        }
+        fn emits(&self, _: &Table) -> bool {
+            false
+        }
+        fn is_swept(&self, _: &Table) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_subject_swept_must_note_its_changes() {
+        let keys = |catalog: &Catalog, conventions: &dyn Conventions| -> Vec<String> {
+            let report = catalog.lint(conventions);
+            report.findings().iter().map(Finding::key).collect()
+        };
+        // The payouts are no subject: no automation reads them.
+        assert_eq!(
+            keys(&sample(), &Swept),
+            [
+                "unwatched-table:public.customers",
+                "unwatched-table:public.districts",
+                "unwatched-table:public.orders",
+                "unwatched-table:public.transfers",
+            ]
+        );
+        // Nothing is swept unless the application says so.
+        let quiet = Named {
+            audited: &[],
+            emitting: &[],
+        };
+        assert!(keys(&sample(), &quiet).is_empty());
+    }
+
+    #[test]
+    fn a_subject_watched_is_linted_for_its_walk_and_for_who_sees_it() {
+        let detail = RawDetail {
+            watch: Some(watch()),
+            visible: Visible {
+                untold: Some("a policy reads public.b".into()),
+                ..Visible::default()
+            },
+            ..RawDetail::default()
+        };
+        assert_eq!(
+            swept(detail).lint(&Swept).to_string(),
+            "- public.a is swept and has no index that leads with (tenant_id, id) \
+             [unindexed-walk:public.a]\n\
+             - public.a is swept and which of its rows are seen cannot be told: \
+             a policy reads public.b [untold-visibility:public.a]\n"
+        );
+        let detail = RawDetail {
+            watch: Some(watch()),
+            indexes: vec![vec!["tenant_id".into(), "id".into()]],
+            ..RawDetail::default()
+        };
+        swept(detail).lint(&Swept).assert_clean();
     }
 
     #[test]

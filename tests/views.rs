@@ -6,8 +6,8 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use magic_automations::{
-    Aggregation, At, Catalog, Conventions, Error, Facts, Finding, Introspection, Scope, Table,
-    Value, View, Window,
+    engine, Aggregation, At, Catalog, Conventions, Error, Facts, Finding, Introspection, Scope,
+    Table, Value, View, Window,
 };
 use sqlx::{Connection, PgConnection, PgPool};
 
@@ -555,6 +555,218 @@ impl Conventions for Nothing {
     }
     fn emits(&self, _: &Table) -> bool {
         false
+    }
+}
+
+/// Automations sweep everything.
+struct Swept;
+
+impl Conventions for Swept {
+    fn is_audited(&self, _: &Table) -> bool {
+        false
+    }
+    fn emits(&self, _: &Table) -> bool {
+        false
+    }
+    fn is_swept(&self, _: &Table) -> bool {
+        true
+    }
+}
+
+/// What the linter says of `table` for the sweeps that read it.
+async fn swept(pool: &PgPool, options: &Introspection, table: &str) -> Vec<Finding> {
+    let catalog = Catalog::introspect_with(pool, ROLE, options).await.unwrap();
+    let keys = ["unwatched-table", "unindexed-walk", "untold-visibility"]
+        .map(|k| format!("{k}:public.{table}"));
+    let report = catalog.lint(&Swept);
+    report
+        .findings()
+        .iter()
+        .filter(|f| keys.contains(&f.key()))
+        .cloned()
+        .collect()
+}
+
+/// The functions and the policies of a test, made once the sample is there.
+async fn run(pool: &PgPool, sql: &str) {
+    sqlx::raw_sql(sql).execute(pool).await.unwrap();
+}
+
+fn untold(table: &str, why: &str) -> Vec<Finding> {
+    vec![Finding::UntoldVisibility {
+        schema: "public".into(),
+        table: table.into(),
+        why: why.into(),
+    }]
+}
+
+#[sqlx::test(migrations = false)]
+async fn what_a_policy_asks_is_told_by_its_rows_or_by_the_application(pool: PgPool) {
+    telemetry(&pool).await;
+    engine::install(&pool).await.unwrap();
+    let plain = Introspection::new();
+    run(
+        &pool,
+        "SELECT magic_automations.watch_table('devices', 'tenant_id');
+         CREATE FUNCTION held(site int) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true';",
+    )
+    .await;
+    // The tenant is the session's, and the key serves the walk.
+    assert!(swept(&pool, &plain, "devices").await.is_empty());
+
+    // A function is, when the application tells of it.
+    run(
+        &pool,
+        "CREATE POLICY asked ON devices AS RESTRICTIVE FOR SELECT USING ((SELECT held(site_id)))",
+    )
+    .await;
+    assert_eq!(
+        swept(&pool, &plain, "devices").await,
+        untold(
+            "devices",
+            "a policy asks public.held, which is not announced"
+        )
+    );
+    let announced = Introspection::new().announces(&["public.held"]);
+    assert!(swept(&pool, &announced, "devices").await.is_empty());
+
+    // Another table, the table's own other rows, the time: never.
+    for (policy, why) in [
+        (
+            "EXISTS (SELECT 1 FROM sites s WHERE s.id = site_id)",
+            "a policy reads public.sites",
+        ),
+        ("name <> now()::text", "a policy asks now()"),
+        ("length(devices::text) > 0", "a policy takes a whole row"),
+    ] {
+        run(
+            &pool,
+            &format!("CREATE POLICY other ON devices AS RESTRICTIVE USING ({policy})"),
+        )
+        .await;
+        assert_eq!(
+            swept(&pool, &announced, "devices").await,
+            untold("devices", why)
+        );
+        run(&pool, "DROP POLICY other ON devices").await;
+    }
+
+    // A policy that is not for this role, or for no read, decides nothing.
+    run(
+        &pool,
+        "CREATE POLICY writes ON devices FOR UPDATE USING (name <> now()::text);
+         CREATE POLICY others ON devices FOR SELECT TO pg_monitor USING (name <> now()::text);",
+    )
+    .await;
+    assert!(swept(&pool, &announced, "devices").await.is_empty());
+    // Nor does any, with row-level security off.
+    run(&pool, "ALTER TABLE devices DISABLE ROW LEVEL SECURITY").await;
+    assert!(swept(&pool, &plain, "devices").await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_view_is_watched_when_the_table_it_is_over_is(pool: PgPool) {
+    telemetry(&pool).await;
+    engine::install(&pool).await.unwrap();
+    let events = || View::new("device_events").primary_key(&["device_id", "reported_at"]);
+    let over = || events().over("public", "device_reports", &[]);
+    let with = |view: View| Introspection::new().view(view);
+    let unwatched = [Finding::UnwatchedTable {
+        schema: "public".into(),
+        table: "device_events".into(),
+    }];
+    let viewed = with(over());
+    assert_eq!(swept(&pool, &viewed, "device_events").await, unwatched);
+
+    run(
+        &pool,
+        "SELECT magic_automations.watch_table('device_reports', 'tenant_id')",
+    )
+    .await;
+    assert!(swept(&pool, &viewed, "device_events").await.is_empty());
+    // One that does not say which table it is over is read whole.
+    assert_eq!(
+        swept(&pool, &with(events()), "device_events").await,
+        unwatched
+    );
+    let catalog = Catalog::introspect_with(&pool, ROLE, &viewed)
+        .await
+        .unwrap();
+    let watched = |name: &str| {
+        let table = catalog.tables().iter().find(|t| t.name() == name).unwrap();
+        table.is_watched()
+    };
+    assert!(watched("device_events") && watched("device_reports"));
+    assert!(!watched("devices"));
+
+    // Walked in another order, no index serves it until there is one.
+    let walked = with(over().walked_by(&["reported_at", "device_id"]));
+    assert_eq!(
+        swept(&pool, &walked, "device_events").await,
+        [Finding::UnindexedWalk {
+            schema: "public".into(),
+            table: "device_events".into(),
+            columns: ["tenant_id", "reported_at", "device_id"]
+                .map(str::to_owned)
+                .to_vec(),
+        }]
+    );
+    run(
+        &pool,
+        "CREATE INDEX ON device_reports (tenant_id, reported_at DESC, device_id)",
+    )
+    .await;
+    assert_eq!(swept(&pool, &walked, "device_events").await.len(), 1);
+    run(
+        &pool,
+        "CREATE INDEX ON device_reports (tenant_id, reported_at DESC, device_id DESC)",
+    )
+    .await;
+    assert!(swept(&pool, &walked, "device_events").await.is_empty());
+
+    // The table's columns are found by the names the view says they have,
+    // and what the view itself asks is its too.
+    run(
+        &pool,
+        "CREATE VIEW alarms WITH (security_barrier) AS
+         SELECT tenant_id, device_id AS device, reported_at AS at, upper(event_type_id) AS kind
+           FROM device_reports WHERE reported_at > now() - interval '1 day';
+         GRANT SELECT ON alarms TO automations_reader;",
+    )
+    .await;
+    let alarms = |columns: &[(&str, &str)]| {
+        with(View::new("alarms").primary_key(&["device", "at"]).over(
+            "public",
+            "device_reports",
+            columns,
+        ))
+    };
+    let named = alarms(&[("device", "device_id"), ("at", "reported_at")]);
+    assert_eq!(
+        swept(&pool, &named, "alarms").await,
+        untold("alarms", "the view asks now()")
+    );
+    for (options, reason) in [
+        (
+            alarms(&[("device", "device_id")]),
+            "`at`, of its primary key, is not said to be any column of `public.device_reports`",
+        ),
+        (
+            alarms(&[("device", "serial")]),
+            "it is over `public.device_reports`, which has no column `serial`",
+        ),
+        (
+            with(events().over("public", "alarms", &[])),
+            "it is over `public.alarms`, which is no table",
+        ),
+    ] {
+        let err = Catalog::introspect_with(&pool, ROLE, &options)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidView { reason: ref r, .. } if r == reason),
+            "{err}"
+        );
     }
 }
 

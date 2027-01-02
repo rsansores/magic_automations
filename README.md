@@ -80,7 +80,9 @@ The two are released together, at one version.
    from NATS JetStream, with the `jetstream` feature), a schedule
    (`daily 09:00`, `every 15m`), or a request from your app.
 2. **It reads the facts** of the rows concerned, in one SQL statement, as
-   the automations' role.
+   the automations' role. On a schedule, those are the rows that changed
+   since the last time and those whose time came, where your tables say what
+   changes in them ([What a sweep reads](#what-a-sweep-reads)).
 3. **The condition decides.** On a schedule, a rule fires by default when
    its condition *becomes* true of a row, not at every sweep it stays true;
    one that fires at every run (`fires: EveryRun`) fires at every sweep the
@@ -142,7 +144,8 @@ magic_automations = "0.5"
 - **A schema linter** says what keeps the schema from serving its
   automations: an audited table that emits no event, a table that emits and
   that no subject reaches, a column without a comment, a foreign key without
-  an index, a view that does not keep the tenant boundary — and a name a
+  an index, a view that does not keep the tenant boundary, a table swept
+  that does not say what changes in it — and a name a
   fact path cannot say. It runs as a test of the
   application's own suite.
 - **The engine** runs rules kept as data, each edit a version: on events
@@ -324,6 +327,25 @@ view's key must name one row, as a constraint would make it. The index a
 walk to the view's rows uses is its table's, which the linter cannot see
 through the view.
 
+PostgreSQL runs no trigger for a view's rows, so a rule that reads one reads
+every row at every tick, unless the view says which table its rows are
+([What a sweep reads](#what-a-sweep-reads)):
+
+```rust
+use magic_automations::View;
+
+let device_events = View::new("device_events")
+    .primary_key(&["tenant_id", "event_id"])
+    // One row for one of `device_reports`; `happened_at` is its `reported_at`.
+    .over("public", "device_reports", &[("happened_at", "reported_at")])
+    // The table's index is (event_id, tenant_id).
+    .walked_by(&["event_id", "tenant_id"]);
+```
+
+`View::over` is for a view that shows rows of one table, leaving some out:
+one that joins or groups is over no table, and says nothing. A column named
+as the table's is that column, and the key is of the table's columns.
+
 A view keeps the tenant boundary itself ([Security](#security)). A
 materialized view is never a subject: no row-level security applies to
 one, and it cannot filter by the session that reads it. A TimescaleDB
@@ -333,8 +355,9 @@ and is read as one, and reported (`unguarded-view`): grant the role a
 
 ## The linter
 
-Two of its findings need what the database cannot tell: which tables the
-application audits, and which emit events. The application says, by
+Some of its findings need what the database cannot tell: which tables the
+application audits, which emit events, and which its automations sweep. The
+application says, by
 implementing `Conventions` — a table's triggers are on hand, for a
 convention a trigger declares. An event raised from code, such as
 [magic_events](https://github.com/rsansores/magic_events)' `emit` in the
@@ -354,6 +377,11 @@ impl Conventions for Shop {
 
     fn emits(&self, table: &Table) -> bool {
         [("public", "orders"), ("public", "payouts")].contains(&(table.schema(), table.name()))
+    }
+
+    // None, unless told: here every table and view a rule may be about.
+    fn is_swept(&self, table: &Table) -> bool {
+        table.is_subject()
     }
 }
 
@@ -379,6 +407,9 @@ async fn the_schema_serves_its_automations(pool: sqlx::PgPool) {
 | `InvalidName` | `invalid-name:<schema>.<table>.<name>` | a readable table, column or relation whose name a fact path cannot say: the catalogue leaves it out, or names the relation after its constraint |
 | `NameTaken` | `name-taken:<schema>.<table>.<name>` | two fields or relations of a subject share a name: the catalogue names the relations after their constraints, or leaves out one whose constraint's name is taken too |
 | `UnguardedView` | `unguarded-view:<schema>.<view>` | a view the role can read is neither `security_barrier` nor `security_invoker`: the rows it hides may not be hidden from an automation ([Security](#security)) |
+| `UnwatchedTable` | `unwatched-table:<schema>.<table>` | a subject automations sweep does not note its changes: a rule that reads it reads every row at every tick ([What a sweep reads](#what-a-sweep-reads)) |
+| `UnindexedWalk` | `unindexed-walk:<schema>.<table>` | it notes them, and no index leads with its owner's column and its key: a page of a small owner's rows reads the others' |
+| `UntoldVisibility` | `untold-visibility:<schema>.<table>` | it notes them, and a policy of it, or the view itself, reads another table, the time, or a function the application did not announce: a rule that reads it reads every row at every tick |
 
 A finding the application lives with is accepted by its key. An accepted
 key that no longer names a finding is reported too — the thing was fixed,
@@ -1027,7 +1058,9 @@ engine the events of a stream — CloudEvents in binary mode, as a
 [magic_events](https://github.com/rsansores/magic_events) relay publishes
 them — through a stream of its own that sources it: interest retention, so a
 message stays until the engine has handled it, and a `max_age`. An event the
-engine failed on comes again; what fired for it does not fire again. Each
+engine failed on comes again, unless it is given up for rows that always take
+too long ([what a sweep reads](#what-a-sweep-reads)); what fired for it does
+not fire again. Each
 event names its owner in the extension attribute `owner`, the header
 `ce-owner` (`jetstream::OWNER_HEADER`), or where `Listener::owner` reads
 it — a token of the subject, for a magic_events relay, which writes no
@@ -1045,6 +1078,149 @@ key it stored, and the listener its owner there (`OwnerAt::Attribute` is
 `ce-owner`); a rule about another subject is refused when saved and, saved
 before the type was registered, each such event, in its log. `Engine::events` lists them, for an editor's catalogue, whose event
 types take the same `key` and `owner`; the AI is told neither.
+
+### What a sweep reads
+
+A sweep asks which rows are in a state now. Reading them all to answer costs
+what the table holds, at every tick of every rule. So a table can say what
+changes in it, and a sweep then reads the rows that changed, those related
+to one that did, and those whose time came. In a migration of the
+application, after the engine's own:
+
+```sql
+-- The column that holds what the application gives as a rule's owner.
+SELECT magic_automations.watch_table('customers', 'tenant_id');
+SELECT magic_automations.watch_table('orders', 'tenant_id');
+-- None: a catalogue every owner's rules share.
+SELECT magic_automations.watch_table('districts');
+```
+
+It is run by the table's owner, who needs `USAGE` on the schema
+`magic_automations` and `EXECUTE` on its functions, which are granted to
+nobody. The triggers it makes write a note of each changed row in the
+transaction that changes it: only of the columns an active sweep reads, and
+nothing at all when no rule reads the table or no engine has run for an hour.
+There are two exceptions, whether or not a rule reads the table or an engine
+runs: a `TRUNCATE`, and a transaction under `REPEATABLE READ` or
+`SERIALIZABLE`, whose snapshot may be too old to tell. Each leaves one note of
+each table it changes, and they stay until an engine runs: where none will
+again, take the triggers off. A write waits for no engine.
+`magic_automations.unwatch_table` takes them off; a table renamed is watched
+again.
+
+A rule is read by its changes once every table it reads says them: the
+subject, those its facts walk to, and the lists its calculated facts run over.
+Until the engine is certain that no change can be missed, and whenever that is
+in doubt, it reads every row of the subject instead: a page of 500 keys at a
+time, each page a transaction of its own, resting between them, and going on
+at the next run where one stopped. Nothing is decided differently: what
+fires is what would have with every row read at every tick.
+
+| What | A sweep reads |
+|---|---|
+| a column of the row or of a related one, a calculated fact over a list, an owner's fact | the rows a change reached |
+| a comparison of a date with `now`, moved by a constant; a window of hours, days or weeks | those, and each row at the moment its answer may change |
+| a registered fact | the rows a change of its inputs reached, with `Builder::revision`; every row at every tick without |
+| `now` in an aggregation's filter, or in another form than those | every row, at every tick |
+| a window of hours or days, or a time and no window, over a `timestamp` without time zone in a named zone | every row, at every tick |
+| a view that joins, groups or says no table ([Views](#views)), a continuous aggregate, a table not watched | every row, at every tick |
+| an activation, an edit of the condition or the subject, a shared or owner's fact it reads defined anew, a `TRUNCATE` | every row, once |
+| a related row that over 50,000 hang from, or over 50,000 changes waiting for the rule | every row, once |
+| half an hour or more with no engine running | every row, once |
+
+Reading a row costs what its facts do: a count over its whole history reads
+that history each time the row is read.
+
+**What a rule may see** can change with no change to any row it reads. A
+column its row-level security policies compare is noted as its own are. What
+a function decides is not, so a rule over a table whose policy asks one is
+read whole at every tick — unless the application announces the function, and
+so undertakes to tell the engine whenever its answer changes:
+
+```rust,no_run
+use magic_automations::{engine::{Engine, Error}, Introspection};
+
+// The policies ask `app.may_see(node_id)`.
+fn options() -> Introspection {
+    Introspection::new().announces(&["app.may_see"])
+}
+
+// In the transaction that changes a permission, or who a rule reads as.
+async fn permissions_changed(
+    engine: &Engine,
+    tx: &mut sqlx::PgConnection,
+    owner: &str,
+) -> Result<(), Error> {
+    engine.recheck_in(tx, owner).await
+}
+```
+
+Or the table that decides it says so, by a statement trigger for each event,
+naming the owner's column and, for an update, the columns that count:
+
+```sql
+CREATE TRIGGER permissions_given AFTER INSERT ON permissions
+    REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT
+    EXECUTE FUNCTION magic_automations.note_recheck('tenant_id');
+CREATE TRIGGER permissions_changed AFTER UPDATE ON permissions
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT
+    EXECUTE FUNCTION magic_automations.note_recheck('tenant_id', 'user_id', 'action');
+CREATE TRIGGER permissions_taken AFTER DELETE ON permissions
+    REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT
+    EXECUTE FUNCTION magic_automations.note_recheck('tenant_id');
+```
+
+Either has each sweep of that owner read every row once, by pages, at its
+next tick. A function announced whose change is not told leaves rules that
+miss it.
+
+The rest is for an application to set up as it needs:
+
+- **`Builder::revision(text)`** is what the application's own code that
+  decides rows is at — a registered fact's function, a function a policy
+  asks. Another one has every rule read whole once. The same in every
+  process of a release.
+- **`Builder::review_every(duration)`** has each sweep read every row once
+  that passed since it last did. Triggers do not see TimescaleDB's
+  `drop_chunks`, a session in replica mode, a disabled trigger, nor a
+  statement on a partition rather than its table: this finds what they
+  missed, or `Engine::recheck_in` right after.
+- **`Session::begin_keys`** sets the transaction up to list the keys of an
+  owner's rows, seen by the rule or not, for a rule that sees few rows of many:
+  listed as the rule reads, a page of them reads far. Rows whose owner's column
+  is null are every owner's, and are listed too: the role it sets must see
+  them as well, or those a rule may see are never walked. They are only keys:
+  each row is then read as `Session::begin` says, and one the rule does not see
+  is never told of. It is asked of a subject watched with an owner's column.
+- **An index** that leads with the owner's column and the key serves the
+  pages, and one that leads with each foreign key a list is walked by; the
+  [linter](#the-linter) names those missing.
+- **`Engine::backlog`** counts the changes that wait to be told to the
+  rules, up to 100,000: near none while an engine runs.
+
+`Engine::start` sweeps the rules side by side, a page of each owner's at a
+time, on half of the pool's connections and four of them at most. A statement
+that reads a rule's rows is given 5 seconds; one that takes longer, or fails
+for a value of some row, is made again of fewer rows until the row is found.
+That one is logged with its error (`Entry::Evaluated`) and read again later,
+after a wait that grows up to an hour, and the rest are decided. A run that
+finds 20 such ends there. A sweep logs a row that took too long with no key
+(`LogEntry::key` is `None`), unless this version of the rule fired for it: a
+read may be slow whatever the row, and the rule may not see that one. Its key
+is in a warning of `tracing`.
+
+The rows an event names, or a request (`Engine::run`), are read the same way,
+and one that cannot be read is always logged by its key, which whoever named
+it knows. The others are decided; when there is none, the run ends
+`RunOutcome::Failed`. `Engine::handle` fails, for the event to be handed
+again, while any of its rows took too long: what fired does not fire again. An
+event handed 5 times or more, over an hour or more, whose rows still take too
+long is given up, so that it does not hold back those after it:
+`Engine::handle` answers `Ok`, and its run ends `RunOutcome::Failed` with the
+reason. The `jetstream` listener hands such an event again after a minute,
+then after twice the wait each time, up to half an hour: about seven times in
+all. One that failed for anything else waits from a second to a minute, as
+ever.
 
 ### A sweep's baseline
 
@@ -1080,18 +1256,22 @@ does.
 
 `Engine::start` records what waits at every poll, apart from its sweeps, in
 one process however many run: a second or so after the activation, never at
-the schedule's next tick. What enters the state between the commit of the
-activation and that read is recorded with the rest, and does not fire; what
+the schedule's next tick. It reads the rows a page at a time, as a sweep
+does, so a row that enters the state between the commit of the activation and
+the moment its page is read is recorded with the rest, and does not fire; what
 enters after it, before the first tick, fires at the first tick. Four are
 read at once at most, on half the pool's connections at most — the pool
 needs two or more, for one to be renewed as it is read —, and a slow one
-delays the others only when all of them are. While a rule waits
+delays the others only when all of them are. A row whose condition cannot be
+computed is recorded as in the state, so that it does not fire for having
+been unreadable, and is read again later; a baseline that finds 20 such, or
+could read no other row, fails. While a rule waits
 (`Rule::awaits_baseline`), no sweep of it runs: a tick that comes due runs
 once it is recorded, and `Engine::sweep` is refused with
 `Error::BaselinePending`. A baseline that fails is logged and tried again,
-each time after twice the wait, up to five minutes, and so is one whose rows
-take over 30 minutes to read: a rule whose condition always takes longer is
-never swept, and its log says why. One that is long to read renews its
+each time after twice the wait, up to five minutes: a rule whose condition
+can never be read is never swept, and its log says why. One that is long to
+read renews its
 lease, and one its process did not finish is taken by another once the lease
 runs out, in two minutes at most. None ever fires.
 An edit, a deactivation or an archive meanwhile cuts the read short, and an
@@ -1150,7 +1330,9 @@ waits rather than goes. A firing whose every job died told nobody: the
 cooldown and the most per hour do not count it — until one of its jobs is
 retried by hand — though its event, handed again, still fires once. One sweep of a rule runs at a time, start to end
 (another is refused, `Error::Sweeping`, and a due tick waits for it), and
-a row is decided under its rule's lock, so an entry fires once; a rule
+a row is decided under its rule's lock, so an entry fires once; sweeps of
+other rules, the same owner's among them, go on meanwhile, be it the AI that
+one waits for; a rule
 deactivated, archived or edited while it runs fires no more of that run. `Engine::halt` turns a rule's kill switch on, `Engine::halt_all`
 every rule's: nothing fires and no job runs until it is off.
 
@@ -1480,7 +1662,10 @@ the rows its condition held of then fire nothing, a related subject the
 history has no past of being read as it is now. Without the subject's past
 which rows those were is not known, and the first tick fires for every row
 the condition holds of now (`Backtest::as_of` is false; the Vue package's
-panel says so).
+panel says so). It reads every row at each moment, whatever its tables note:
+a period that reads over `Builder::most_backtest_rows` of them, 500,000
+unless told, or whose rows take too long to read at one moment, is refused
+(`Error::Period`), and a shorter one tested instead.
 
 `Engine::rule_runs(rule, before, limit)` lists the runs of a rule that
 fired, could not read a row they were set off for or recorded a baseline,
@@ -1514,7 +1699,9 @@ rule's `Session` (verifying row-level security) with a clamped
 `statement_timeout`, returning an `Explain` carrying PostgreSQL's JSON plan (or
 `timed_out: true` on cancellation) alongside any conjuncts evaluated in memory;
 `Explain::summary` reads the plan's execution time, its rows and the rows
-it scanned sequentially.
+it scanned sequentially. It is a read of every row at once: what the rule
+would cost read whole, not what a sweep that reads only
+[what changed](#what-a-sweep-reads) does.
 
 ### A front end
 
@@ -1663,7 +1850,16 @@ and `testkit::jobs_about` read what the engine scheduled, and
 compare before and after. A sweep just activated, or its condition edited,
 is not swept before [its baseline](#a-sweeps-baseline) is recorded, which
 says anew what holds: a test calls `Engine::take_baseline(rule)` first, and
-holds or releases a row after.
+holds or releases a row after; the next sweep reads that row, changed or not.
+
+What a sweep costs is the application's to hold too, as its indexes, its
+policies and its views decide it. `testkit::plans` runs each statement one
+changed row has a sweep run — to read the row, to list a page of keys and to
+find the rows a related one leads to — and answers their plans, and
+`testkit::blocks` how many blocks one read. A test asks both of a small
+database and of one ten times as large: what reads more in the second grows
+with the table. `testkit::noted` says whether a rule is read by its changes
+yet.
 
 Enable `testkit` under `[dev-dependencies]` only — never under
 `[dependencies]`, nor in a crate a production build depends on, where a
@@ -1673,7 +1869,7 @@ every owner's rules and jobs.
 
 ```toml
 [dev-dependencies]
-magic_automations = { version = "0.27", features = ["testkit"] }
+magic_automations = { version = "0.28", features = ["testkit"] }
 ```
 
 ## Security
@@ -1732,7 +1928,7 @@ GRANT automations_reader TO app;             -- the pool's role may SET ROLE to 
 - [`examples/lint_schema.rs`](examples/lint_schema.rs): the linter, with
   conventions and an accepted finding.
 - [`examples/sweep.rs`](examples/sweep.rs): a calculated fact, a condition
-  over it, and a sweep of every customer.
+  over it, and a read of every customer by hand.
 
 They run against [`examples/schema.sql`](examples/schema.sql):
 
@@ -1749,6 +1945,8 @@ DATABASE_URL=postgres:///shop cargo run --example sweep -- "spent_30d > 100.0"
 PostgreSQL 14 or later, [sqlx](https://docs.rs/sqlx) 0.8, and Rust 1.88 or
 later; NATS 2.10 or later with JetStream for the `jetstream` feature.
 Introspection reads only the system catalogues, which every role can.
+Tables that note their changes do so with triggers in PL/pgSQL, TimescaleDB's
+hypertables among them.
 
 ## License
 

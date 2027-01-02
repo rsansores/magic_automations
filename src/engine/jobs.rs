@@ -5,6 +5,7 @@
 use super::log::{self, key_of, plain, Place};
 use super::run::sends;
 use super::template::{self, Bindings};
+use super::walk::code_of;
 use super::{
     time, Action, CancelCause, Channel, Content, Definition, Delivery, Document, DocumentRequest,
     Engine, Entry, Error, Execution, Failure, JobId, Notice, Origin, Outcome, Question, RuleId,
@@ -19,6 +20,12 @@ use serde::Serialize;
 use sqlx::types::Json;
 use sqlx::PgConnection;
 use std::time::{Duration, SystemTime};
+
+/// How many rows of what is kept for the sweeps one transaction takes away.
+const BATCH: i64 = 10_000;
+
+/// The rules `r` nothing is swept for: inactive, or with no schedule.
+const IDLE: &str = "(NOT r.active OR r.next_tick IS NULL)";
 
 /// Where a job is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1224,6 +1231,10 @@ impl Engine {
     /// than the longest cooldown and than an event is kept to be delivered
     /// again.
     ///
+    /// What is kept to find the rows of sweeps that no longer run goes too,
+    /// whatever `before`, a batch at a time: it is not among the rows
+    /// counted.
+    ///
     /// # Errors
     ///
     /// [`Error::Database`].
@@ -1253,7 +1264,83 @@ impl Engine {
             .await?
             .rows_affected();
         tx.commit().await?;
+        self.prune_sweeps().await?;
         Ok(jobs + fired + listed + decisions)
+    }
+
+    /// Takes away what the sweeps no longer read: the links no rule watches,
+    /// the changes that wait at a place there is no more, and all that waits
+    /// for a rule that is not swept.
+    async fn prune_sweeps(&self) -> Result<(), Error> {
+        for gone in [
+            "DELETE FROM magic_automations.links WHERE ctid = ANY (ARRAY( \
+                 SELECT k.ctid FROM magic_automations.links k \
+                  WHERE NOT EXISTS (SELECT 1 FROM magic_automations.watching w \
+                                     WHERE w.link_id = k.id) LIMIT $1))",
+            "DELETE FROM magic_automations.spread WHERE ctid = ANY (ARRAY( \
+                 SELECT s.ctid FROM magic_automations.spread s \
+                  WHERE s.place <> 0 \
+                    AND NOT EXISTS (SELECT 1 FROM magic_automations.watching w \
+                                     WHERE w.id = s.place) LIMIT $1))",
+        ] {
+            match self.take_away_all(gone, None).await {
+                // A rule watched a link meanwhile, or a run was at the same
+                // rows: the next time will do.
+                Err(e) if matches!(code_of(&e).as_deref(), Some("23503" | "40P01")) => {}
+                taken => taken?,
+            }
+        }
+        let idle: Vec<i64> = sqlx::query_scalar(&format!(
+            "SELECT r.id FROM magic_automations.rules r \
+             WHERE {IDLE} \
+               AND (EXISTS (SELECT 1 FROM magic_automations.spread s WHERE s.rule_id = r.id) \
+                    OR EXISTS (SELECT 1 FROM magic_automations.due d WHERE d.rule_id = r.id)) \
+             ORDER BY r.id"
+        ))
+        .fetch_all(self.pool())
+        .await?;
+        for rule in idle {
+            for table in ["spread", "due"] {
+                let gone = format!(
+                    "DELETE FROM magic_automations.{table} WHERE ctid = ANY (ARRAY( \
+                         SELECT ctid FROM magic_automations.{table} WHERE rule_id = $2 LIMIT $1))"
+                );
+                self.take_away_all(&gone, Some(rule)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `gone`, which deletes up to `$1` rows — of `rule`, `$2`, if one
+    /// is said — until there are no more, each time in a transaction of its
+    /// own; of a rule, only while nothing is swept for it, its row held
+    /// against whoever activates it.
+    async fn take_away_all(&self, gone: &str, rule: Option<i64>) -> Result<(), Error> {
+        loop {
+            let mut tx = self.keeping().await?;
+            if let Some(rule) = rule {
+                let idle = sqlx::query(&format!(
+                    "SELECT r.id FROM magic_automations.rules r \
+                     WHERE r.id = $1 AND {IDLE} FOR SHARE"
+                ))
+                .bind(rule)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if idle.is_none() {
+                    return Ok(());
+                }
+            }
+            let query = sqlx::query(gone).bind(BATCH);
+            let query = match rule {
+                Some(rule) => query.bind(rule),
+                None => query,
+            };
+            let deleted = query.execute(&mut *tx).await?.rows_affected();
+            tx.commit().await?;
+            if deleted < BATCH.unsigned_abs() {
+                return Ok(());
+            }
+        }
     }
 
     /// The jobs of `rule` in `state` — every state when none — the latest

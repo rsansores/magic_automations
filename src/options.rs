@@ -1,11 +1,12 @@
 use crate::catalog::{Raw, RawForeignKey, RawTable};
 use crate::Error;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// What [`Catalog::introspect_with`](crate::Catalog::introspect_with)
 /// reads: the schemas, `public` unless told; the keys of the views among
-/// them, which the database does not hold; and the column that names a
-/// row's tenant, for the names of relations.
+/// them, which the database does not hold; the column that names a row's
+/// tenant, for the names of relations; and the functions whose answers the
+/// application tells of.
 ///
 /// ```
 /// use magic_automations::{Introspection, View};
@@ -21,6 +22,7 @@ pub struct Introspection {
     pub(crate) schemas: Vec<String>,
     pub(crate) views: Vec<View>,
     pub(crate) tenant: Option<String>,
+    pub(crate) announced: Vec<String>,
 }
 
 impl Default for Introspection {
@@ -30,12 +32,14 @@ impl Default for Introspection {
 }
 
 impl Introspection {
-    /// The schema `public`, no view declared and no tenant's column said.
+    /// The schema `public`, no view declared, no tenant's column said and
+    /// no function announced.
     pub fn new() -> Self {
         Introspection {
             schemas: vec!["public".to_owned()],
             views: Vec::new(),
             tenant: None,
+            announced: Vec::new(),
         }
     }
 
@@ -64,6 +68,19 @@ impl Introspection {
         self.tenant = Some(column.to_owned());
         self
     }
+
+    /// The functions, as `schema.name`, that row-level security policies and
+    /// views ask, and whose answer changes only when the application says so
+    /// ([`Engine::recheck_in`](crate::engine::Engine::recheck_in), or a
+    /// table's `magic_automations.note_recheck` trigger): a permission, say.
+    /// A rule over a table whose policy asks any other reads every row at
+    /// each tick ([`Finding::UntoldVisibility`](crate::Finding::UntoldVisibility)).
+    /// Said again, it adds to those said before.
+    #[must_use]
+    pub fn announces(mut self, functions: &[&str]) -> Self {
+        self.announced.extend(owned(functions));
+        self
+    }
 }
 
 /// The keys of a view, declared: a view has no constraint of its own, so
@@ -86,6 +103,17 @@ pub struct View {
     pub(crate) name: String,
     pub(crate) primary_key: Vec<String>,
     pub(crate) references: Vec<Reference>,
+    pub(crate) over: Option<Over>,
+    pub(crate) walk: Option<Vec<String>>,
+}
+
+/// The table a view's rows are of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Over {
+    pub(crate) schema: String,
+    pub(crate) table: String,
+    /// A column of the view, and the table's it is.
+    pub(crate) columns: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,10 +134,13 @@ impl View {
             name: name.to_owned(),
             primary_key: Vec::new(),
             references: Vec::new(),
+            over: None,
+            walk: None,
         }
     }
 
-    /// Its primary key's columns, in the key's order.
+    /// Its primary key's columns, in the key's order. A row with a null in
+    /// any of them has no key: no sweep reads it.
     #[must_use]
     pub fn primary_key(mut self, columns: &[&str]) -> Self {
         self.primary_key = owned(columns);
@@ -131,6 +162,75 @@ impl View {
             target_columns: owned(target_columns),
         });
         self
+    }
+
+    /// Its rows are those of the table `schema.table`, one each, some left
+    /// out: what notes the table's changes notes the view's. `columns` pairs
+    /// a column of the view with the table's, where their names differ; one
+    /// named as a column of the table is that column. The view's primary key
+    /// is of the table's columns. A view that joins or groups is over no one
+    /// table: say nothing, and a rule that reads it reads every row at each
+    /// tick.
+    #[must_use]
+    pub fn over(mut self, schema: &str, table: &str, columns: &[(&str, &str)]) -> Self {
+        self.over = Some(Over {
+            schema: schema.to_owned(),
+            table: table.to_owned(),
+            columns: columns
+                .iter()
+                .map(|(column, under)| ((*column).to_owned(), (*under).to_owned()))
+                .collect(),
+        });
+        self
+    }
+
+    /// The order a read of every row walks it in: the columns of its primary
+    /// key, as an index of the table under it has them. The key's own order,
+    /// unless said.
+    #[must_use]
+    pub fn walked_by(mut self, columns: &[&str]) -> Self {
+        self.walk = Some(owned(columns));
+        self
+    }
+
+    /// Why its declaration is refused.
+    pub(crate) fn invalid(&self, reason: String) -> Error {
+        Error::InvalidView {
+            view: self.name.clone(),
+            reason,
+        }
+    }
+
+    /// The column of the table `over` each of `columns`, the view's, is,
+    /// where it is not named the same: an empty name for one the view makes
+    /// itself, which its key may have none of. `is_under` says whether the
+    /// table has a column.
+    pub(crate) fn under(
+        &self,
+        over: &Over,
+        columns: &[&str],
+        is_under: impl Fn(&str) -> bool,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let table = format!("{}.{}", over.schema, over.table);
+        if let Some((_, c)) = over.columns.iter().find(|(_, under)| !is_under(under)) {
+            return Err(format!("it is over `{table}`, which has no column `{c}`"));
+        }
+        let mut named = BTreeMap::new();
+        for column in columns {
+            let said = over.columns.iter().find(|(c, _)| c == column);
+            let under = said.map_or(*column, |(_, under)| under.as_str());
+            if !is_under(under) {
+                if self.primary_key.iter().any(|c| c == column) {
+                    return Err(format!(
+                        "`{column}`, of its primary key, is not said to be any column of `{table}`"
+                    ));
+                }
+                named.insert((*column).to_owned(), String::new());
+            } else if under != *column {
+                named.insert((*column).to_owned(), under.to_owned());
+            }
+        }
+        Ok(named)
     }
 }
 
@@ -167,6 +267,23 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
             ));
         }
         readable(raw, table, &view.primary_key).map_err(invalid)?;
+        if let Some(over) = &view.over {
+            let said: Vec<String> = over.columns.iter().map(|(c, _)| c.clone()).collect();
+            readable(raw, table, &said).map_err(invalid)?;
+        }
+        if let Some(walk) = &view.walk {
+            let sorted = |columns: &[String]| {
+                let mut columns = columns.to_vec();
+                columns.sort();
+                columns
+            };
+            if sorted(walk) != sorted(&view.primary_key) {
+                return Err(invalid(format!(
+                    "it is walked by ({}), which are not the columns of its primary key",
+                    walk.join(", ")
+                )));
+            }
+        }
         let id = table.id;
         ids.push(id);
         let table = raw
@@ -175,6 +292,7 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
             .find(|t| t.id == id)
             .expect("the view found");
         table.primary_key = view.primary_key.clone();
+        raw.details.entry(id).or_default().walk = view.walk.clone();
     }
     for (view, id) in views.iter().zip(ids) {
         let invalid = |reason: String| Error::InvalidView {
@@ -236,7 +354,7 @@ pub(crate) fn declare(raw: &mut Raw, views: &[View]) -> Result<(), Error> {
 }
 
 /// The table or view named `name`, when the role can read it.
-fn subject<'a>(raw: &'a Raw, name: &str) -> Result<&'a RawTable, String> {
+pub(crate) fn subject<'a>(raw: &'a Raw, name: &str) -> Result<&'a RawTable, String> {
     match named(&raw.tables, name) {
         Some(t) if t.readable => Ok(t),
         Some(_) => Err(format!("the role cannot read `{name}`")),
@@ -415,6 +533,43 @@ mod tests {
     }
 
     #[test]
+    fn a_view_is_walked_by_its_key_in_the_order_it_says() {
+        let mut raw = raw();
+        declare(&mut raw, &[events().walked_by(&["id", "tenant_id"])]).unwrap();
+        let catalog = build("r", raw).unwrap();
+        let view = catalog.subject("device_events").unwrap();
+        assert_eq!(view.walk, Some(vec!["id".to_owned(), "tenant_id".into()]));
+        assert_eq!(catalog.subject("devices").unwrap().walk, None);
+    }
+
+    #[test]
+    fn a_views_columns_are_the_tables_it_is_over() {
+        let columns = ["tenant_id", "id", "at", "total"];
+        let under = |view: &View, table: &[&str]| {
+            let over = view.over.as_ref().unwrap();
+            view.under(over, &columns, |c| table.contains(&c))
+        };
+        let view = View::new("v").primary_key(&["id"]);
+        // As named, or as said, or made by the view itself.
+        let renamed = view.clone().over("base", "t", &[("at", "event_at")]);
+        assert_eq!(
+            under(&renamed, &["tenant_id", "id", "event_at"]).unwrap(),
+            BTreeMap::from([
+                ("at".to_owned(), "event_at".to_owned()),
+                ("total".to_owned(), String::new()),
+            ])
+        );
+        assert_eq!(
+            under(&renamed, &["tenant_id", "id"]).unwrap_err(),
+            "it is over `base.t`, which has no column `event_at`"
+        );
+        assert_eq!(
+            under(&view.over("base", "t", &[]), &["tenant_id", "uid"]).unwrap_err(),
+            "`id`, of its primary key, is not said to be any column of `base.t`"
+        );
+    }
+
+    #[test]
     fn a_declaration_of_what_is_not_there_or_not_a_key_is_refused() {
         let events = || View::new("device_events");
         let cases = [
@@ -468,6 +623,24 @@ mod tests {
                     .references(&["tenant_id", "device_id"], "devices", &["tenant_id", "id"])
                     .references(&["device_id", "tenant_id"], "devices", &["id", "tenant_id"]),
                 "two of its references are from (device_id, tenant_id)",
+            ),
+            (
+                events().over("base", "events", &[("uid", "id")]),
+                "`device_events` has no column `uid` the role can read",
+            ),
+            (
+                events().over("base", "events", &[("id", "a"), ("id", "b")]),
+                "`id` is named twice",
+            ),
+            (
+                events()
+                    .primary_key(&["tenant_id", "id"])
+                    .walked_by(&["id"]),
+                "it is walked by (id), which are not the columns of its primary key",
+            ),
+            (
+                events().walked_by(&["id"]),
+                "it is walked by (id), which are not the columns of its primary key",
             ),
             (
                 events().references(&["device_id", "device_id"], "devices", &["tenant_id", "id"]),

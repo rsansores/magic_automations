@@ -5,7 +5,10 @@
 //! when a trigger runs `audit_row`, and the tables that emit are the ones
 //! the application's events are about — events raised from code leave no
 //! trace in the schema, so the application lists them, next to the events
-//! themselves.
+//! themselves. And the tables its automations sweep: each notes its changes
+//! for them, by a migration that ran
+//! `SELECT magic_automations.watch_table('orders')`, or the lint says it does
+//! not.
 //!
 //! ```sh
 //! DATABASE_URL=postgres:///shop cargo run --example lint_schema
@@ -17,6 +20,9 @@ use sqlx::PgPool;
 /// The tables the application's events are about, as `(schema, table)`.
 const EMITTING: &[(&str, &str)] = &[("public", "orders"), ("public", "payouts")];
 
+/// The tables its automations read on a schedule, as `(schema, table)`.
+const SWEPT: &[(&str, &str)] = &[("public", "customers"), ("public", "orders")];
+
 struct Shop;
 
 impl Conventions for Shop {
@@ -26,6 +32,10 @@ impl Conventions for Shop {
 
     fn emits(&self, table: &Table) -> bool {
         EMITTING.contains(&(table.schema(), table.name()))
+    }
+
+    fn is_swept(&self, table: &Table) -> bool {
+        SWEPT.contains(&(table.schema(), table.name()))
     }
 }
 

@@ -89,6 +89,10 @@ export function useRunLog(entries: MaybeRefOrGetter<LogEntry[] | null | undefine
   /** An entry about no row nor the run's start or end, said. */
   const sayEntry = (entry: Entry): string => {
     switch (entry.kind) {
+      case 'evaluated':
+        // A row whose key the log does not say: one that took too long to
+        // read, of which its rule may see nothing.
+        return entry.error ? t('log.error', { error: entry.error }) : t('log.evaluated', { n: 1 })
       case 'held':
         return sayGuard(entry.guard)
       case 'ask_failed':

@@ -127,6 +127,15 @@ impl Value {
             Value::Timestamp(t) => Some(rfc3339(*t)),
         }
     }
+
+    /// The moment it is: a timestamp, or the text one is stored as in a key.
+    pub(crate) fn moment(&self) -> Option<SystemTime> {
+        match self {
+            Value::Timestamp(t) => Some(*t),
+            Value::String(text) => parsed(text).ok(),
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Double(_) => None,
+        }
+    }
 }
 
 impl From<bool> for Value {
@@ -175,6 +184,23 @@ pub(crate) fn rfc3339(time: SystemTime) -> String {
         None if m < 0 => "-infinity".to_owned(),
         None => "infinity".to_owned(),
     }
+}
+
+/// The moment [`rfc3339()`] wrote as `text`.
+fn parsed(text: &str) -> Result<SystemTime, chrono::ParseError> {
+    match text {
+        "infinity" => return Ok(from_micros(i64::MAX)),
+        "-infinity" => return Ok(from_micros(i64::MIN)),
+        _ => {}
+    }
+    // RFC 3339 holds years 1 to 9999; PostgreSQL holds more, which chrono
+    // writes with a sign: `+10000-01-01T00:00:00Z`.
+    DateTime::parse_from_rfc3339(text)
+        .or_else(|_| {
+            let zoned = text.strip_suffix('Z').map(|t| format!("{t}+00:00"));
+            DateTime::parse_from_str(zoned.as_deref().unwrap_or(text), "%Y-%m-%dT%H:%M:%S%.f%:z")
+        })
+        .map(|t| from_micros(t.with_timezone(&Utc).timestamp_micros()))
 }
 
 /// Microseconds from the Unix epoch, saturating.
@@ -232,7 +258,6 @@ pub(crate) fn clamped(time: SystemTime) -> DateTime<Utc> {
 
 /// A moment stored as the function `rfc3339` writes it: `#[serde(with = …)]`.
 pub(crate) mod rfc3339 {
-    use chrono::{DateTime, Utc};
     use serde::{Deserialize, Deserializer, Serializer};
     use std::time::SystemTime;
 
@@ -261,24 +286,7 @@ pub(crate) mod rfc3339 {
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
-        let text = String::deserialize(d)?;
-        match text.as_str() {
-            "infinity" => return Ok(super::from_micros(i64::MAX)),
-            "-infinity" => return Ok(super::from_micros(i64::MIN)),
-            _ => {}
-        }
-        // RFC 3339 holds years 1 to 9999; PostgreSQL holds more, which
-        // chrono writes with a sign: `+10000-01-01T00:00:00Z`.
-        DateTime::parse_from_rfc3339(&text)
-            .or_else(|_| {
-                let zoned = text.strip_suffix('Z').map(|t| format!("{t}+00:00"));
-                DateTime::parse_from_str(
-                    zoned.as_deref().unwrap_or(&text),
-                    "%Y-%m-%dT%H:%M:%S%.f%:z",
-                )
-            })
-            .map(|t| super::from_micros(t.with_timezone(&Utc).timestamp_micros()))
-            .map_err(serde::de::Error::custom)
+        super::parsed(&String::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -329,6 +337,26 @@ mod tests {
             Value::Timestamp(t).key_text().as_deref(),
             Some("2025-12-02T12:00:00.123456Z")
         );
+    }
+
+    #[test]
+    fn the_text_of_a_stored_moment_is_the_moment() {
+        for m in [
+            0,
+            1_764_676_800_123_456,
+            253_402_322_399_000_000,
+            -62_198_755_200_000_000,
+            i64::MAX,
+            i64::MIN,
+        ] {
+            let moment = Value::Timestamp(from_micros(m));
+            let stored = Value::String(moment.key_text().unwrap());
+            assert_eq!(stored.moment(), moment.moment(), "{stored:?}");
+            assert_eq!(stored.moment(), Some(from_micros(m)));
+        }
+        for none in [Value::Null, Value::Int(3), Value::from("yesterday")] {
+            assert_eq!(none.moment(), None);
+        }
     }
 
     #[cfg(feature = "serde")]

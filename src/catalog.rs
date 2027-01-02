@@ -1,4 +1,6 @@
-use crate::model::{Cardinality, Field, FieldType, Relation, Subject, Table, Trigger};
+use crate::model::{
+    Cardinality, Field, FieldType, Relation, Subject, Table, Trigger, Visible, Watch,
+};
 use crate::{Error, Finding};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -59,6 +61,20 @@ pub(crate) struct Raw {
     pub(crate) triggers: Vec<RawTrigger>,
     /// The column that names a row's tenant, if one was said.
     pub(crate) tenant: Option<String>,
+    /// What a sweep needs to know of each table and view, by its id.
+    pub(crate) details: HashMap<i64, RawDetail>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RawDetail {
+    /// Each column's type as a cast names it, if the role may.
+    pub(crate) types: BTreeMap<String, String>,
+    pub(crate) watch: Option<Watch>,
+    pub(crate) walk: Option<Vec<String>>,
+    pub(crate) visible: Visible,
+    /// The columns of each whole, valid B-tree index of the table — of the
+    /// one under a view — in order, as far as it orders them one way.
+    pub(crate) indexes: Vec<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -179,8 +195,43 @@ fn readable_name<'k>(key: &'k RawForeignKey, tenant: Option<&str>) -> Option<&'k
     }
 }
 
+/// What the linter says of `subject` where automations sweep it: that its
+/// changes are not noted; or, when they are, that no index serves a walk of
+/// one owner's keys, and that which of its rows are seen cannot be told.
+fn unswept(subject: &Subject, indexes: &[Vec<String>]) -> Vec<Finding> {
+    let (schema, table) = (subject.schema.clone(), subject.name.clone());
+    let Some(watch) = &subject.watch else {
+        return vec![Finding::UnwatchedTable { schema, table }];
+    };
+    let mut findings = Vec::new();
+    if let Some(key) = subject.walk.as_ref().or(subject.primary_key.as_ref()) {
+        let owner = watch.owner.as_ref().map(|(column, _)| column.as_str());
+        let columns: Vec<String> = owner
+            .into_iter()
+            .chain(
+                key.iter()
+                    .map(|c| watch.column(c))
+                    .filter(|c| Some(*c) != owner),
+            )
+            .map(str::to_owned)
+            .collect();
+        if !indexes.iter().any(|i| i.starts_with(&columns)) {
+            findings.push(Finding::UnindexedWalk {
+                schema: schema.clone(),
+                table: table.clone(),
+                columns,
+            });
+        }
+    }
+    if let Some(why) = subject.visible.untold.clone() {
+        findings.push(Finding::UntoldVisibility { schema, table, why });
+    }
+    findings
+}
+
 pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
     let mut findings = BTreeSet::new();
+    let mut details = raw.details;
     let invalid = |schema: &str, table: &str, name: &str| Finding::InvalidName {
         schema: schema.to_owned(),
         table: table.to_owned(),
@@ -215,6 +266,9 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
                 primary_key: None,
                 fields: Vec::new(),
                 relations: Vec::new(),
+                watch: None,
+                walk: None,
+                visible: Visible::default(),
             },
         );
     }
@@ -237,6 +291,9 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
                 column: c.name.clone(),
             });
         }
+        let declared = details
+            .get_mut(&c.table)
+            .and_then(|d| d.types.remove(&c.name));
         subject.fields.push(Field {
             name: c.name,
             ty: c.ty,
@@ -244,6 +301,7 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
             description,
             naive: c.naive,
             plain: c.plain,
+            declared,
         });
     }
 
@@ -252,11 +310,17 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
             .get(&table)
             .is_some_and(|r| columns.iter().all(|c| r.contains(c)))
     };
+    let mut said: HashMap<i64, Vec<Finding>> = HashMap::new();
     for t in &raw.tables {
         if let Some(subject) = subjects.get_mut(&t.id) {
+            let detail = details.entry(t.id).or_default();
             if !t.primary_key.is_empty() && reads(t.id, &t.primary_key) {
                 subject.primary_key = Some(t.primary_key.clone());
+                subject.walk = detail.walk.clone();
             }
+            subject.watch = detail.watch.clone();
+            subject.visible = detail.visible.clone();
+            said.insert(t.id, unswept(subject, &detail.indexes));
         }
     }
 
@@ -393,6 +457,8 @@ pub(crate) fn build(role: &str, raw: Raw) -> Result<Catalog, Error> {
             triggers: triggers.remove(&t.id).unwrap_or_default(),
             subject: t.readable && is_name(&t.name),
             view: t.view,
+            watched: details.get(&t.id).is_some_and(|d| d.watch.is_some()),
+            unswept: said.remove(&t.id).unwrap_or_default(),
         })
         .collect();
     tables.sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
@@ -496,6 +562,7 @@ pub(crate) mod tests {
             ],
             triggers: Vec::new(),
             tenant: None,
+            details: HashMap::new(),
         };
         build("automations", raw).expect("a catalogue")
     }
@@ -538,8 +605,133 @@ pub(crate) mod tests {
             ],
             triggers: Vec::new(),
             tenant: None,
+            details: HashMap::new(),
         };
         build("automations", raw).expect("a catalogue")
+    }
+
+    /// A table `a` of `tenant_id` and `id`, its key `id`, with what a sweep
+    /// needs to know of it.
+    pub(crate) fn swept(detail: RawDetail) -> Catalog {
+        let raw = Raw {
+            tables: vec![table(1, "a", true)],
+            columns: vec![
+                column(1, "tenant_id", FieldType::Integer),
+                column(1, "id", FieldType::Integer),
+            ],
+            details: HashMap::from([(1, detail)]),
+            ..Raw::default()
+        };
+        build("automations", raw).expect("a catalogue")
+    }
+
+    /// How the changes of `base.a` are noted, an owner's by `tenant_id`.
+    pub(crate) fn watch() -> Watch {
+        Watch {
+            source: "base.a".into(),
+            schema: "base".into(),
+            table: "a".into(),
+            owner: Some(("tenant_id".into(), "\"pg_catalog\".\"int4\"".into())),
+            columns: BTreeMap::new(),
+        }
+    }
+
+    fn indexed(indexes: &[&[&str]]) -> Vec<Vec<String>> {
+        indexes
+            .iter()
+            .map(|i| i.iter().map(|c| (*c).to_owned()).collect())
+            .collect()
+    }
+
+    fn said(catalog: &Catalog) -> Vec<String> {
+        catalog.tables()[0]
+            .unswept
+            .iter()
+            .map(Finding::key)
+            .collect()
+    }
+
+    #[test]
+    fn a_subject_keeps_how_it_is_swept_and_its_columns_types() {
+        let visible = Visible {
+            columns: BTreeSet::from(["archived_at".to_owned()]),
+            rules: vec!["(archived_at IS NULL)".into()],
+            untold: None,
+        };
+        let catalog = swept(RawDetail {
+            types: BTreeMap::from([("id".into(), "\"pg_catalog\".\"int8\"".into())]),
+            watch: Some(watch()),
+            walk: Some(vec!["id".into()]),
+            visible: visible.clone(),
+            indexes: Vec::new(),
+        });
+        let a = catalog.subject("a").unwrap();
+        assert_eq!(a.watch, Some(watch()));
+        assert_eq!(a.walk, Some(vec!["id".to_owned()]));
+        assert_eq!(a.visible, visible);
+        assert_eq!(
+            a.field("id").unwrap().declared.as_deref(),
+            Some("\"pg_catalog\".\"int8\"")
+        );
+        // The role may not name this one.
+        assert_eq!(a.field("tenant_id").unwrap().declared, None);
+        assert!(catalog.tables()[0].is_watched());
+    }
+
+    #[test]
+    fn a_table_nothing_notes_is_said_so_and_nothing_else() {
+        let catalog = swept(RawDetail {
+            visible: Visible {
+                untold: Some("a policy asks the time".into()),
+                ..Visible::default()
+            },
+            ..RawDetail::default()
+        });
+        assert!(!catalog.tables()[0].is_watched());
+        assert_eq!(said(&catalog), ["unwatched-table:public.a"]);
+        // Of no interest until the application says it is swept.
+        assert!(catalog.findings.is_empty());
+    }
+
+    #[test]
+    fn a_walk_is_indexed_by_the_owner_and_then_the_key_in_its_order() {
+        let watched = |owner: bool, indexes: &[&[&str]]| {
+            let mut watch = watch();
+            if !owner {
+                watch.owner = None;
+            }
+            said(&swept(RawDetail {
+                watch: Some(watch),
+                indexes: indexed(indexes),
+                ..RawDetail::default()
+            }))
+        };
+        let unindexed = ["unindexed-walk:public.a"];
+        assert_eq!(watched(true, &[&["id"], &["id", "tenant_id"]]), unindexed);
+        assert_eq!(watched(true, &[&["tenant_id"]]), unindexed);
+        assert!(watched(true, &[&["id"], &["tenant_id", "id", "x"]]).is_empty());
+        assert_eq!(watched(false, &[&["tenant_id", "id"]]), unindexed);
+        assert!(watched(false, &[&["id"]]).is_empty());
+    }
+
+    #[test]
+    fn a_walk_is_of_the_columns_under_a_view_the_owners_named_once() {
+        let mut watch = watch();
+        watch.columns = BTreeMap::from([("id".into(), "uid".into()), ("sum".into(), "".into())]);
+        assert_eq!(watch.column("id"), "uid");
+        assert_eq!(watch.column("tenant_id"), "tenant_id");
+        assert_eq!(watch.column("sum"), "");
+        let detail = |walk: &[&str]| RawDetail {
+            watch: Some(watch.clone()),
+            walk: Some(walk.iter().map(|c| (*c).to_owned()).collect()),
+            ..RawDetail::default()
+        };
+        let columns = |walk: &[&str]| match swept(detail(walk)).tables()[0].unswept.as_slice() {
+            [Finding::UnindexedWalk { columns, .. }] => columns.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(columns(&["id"]), ["tenant_id", "uid"]);
+        assert_eq!(columns(&["id", "tenant_id"]), ["tenant_id", "uid"]);
     }
 
     fn relations(catalog: &Catalog, subject: &str) -> Vec<(String, Cardinality, String)> {
@@ -607,6 +799,7 @@ pub(crate) mod tests {
             foreign_keys,
             triggers: Vec::new(),
             tenant: None,
+            details: HashMap::new(),
         }
     }
 
@@ -658,6 +851,7 @@ pub(crate) mod tests {
             foreign_keys: keys,
             triggers: Vec::new(),
             tenant: None,
+            details: HashMap::new(),
         }
     }
 

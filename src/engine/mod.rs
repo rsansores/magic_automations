@@ -58,14 +58,18 @@ pub mod jetstream;
 pub(crate) mod jobs;
 mod lease;
 pub(crate) mod log;
+mod notes;
+mod plan;
 mod reading;
 mod rules;
 mod run;
 mod schema;
 mod template;
 mod time;
+mod turns;
 mod uses;
 mod view;
+mod walk;
 
 #[cfg(test)]
 pub(crate) mod contract_tests;
@@ -440,6 +444,10 @@ struct Inner {
     clock: Arc<Clock>,
     events: Vec<EventType>,
     settings: Settings,
+    /// Whose page its sweeps and baselines read next.
+    turns: turns::Turns,
+    /// When it last did what it does now and then.
+    beats: notes::Beats,
 }
 
 /// How the engine runs.
@@ -452,7 +460,10 @@ struct Settings {
     first_retry: Duration,
     longest_retry: Duration,
     most_moments: usize,
+    most_backtest_rows: u64,
     thresholds: Thresholds,
+    review_every: Option<Duration>,
+    revision: Option<String>,
 }
 
 impl Default for Settings {
@@ -465,7 +476,10 @@ impl Default for Settings {
             first_retry: Duration::from_secs(30),
             longest_retry: Duration::from_secs(60 * 60),
             most_moments: 10_000,
+            most_backtest_rows: 500_000,
             thresholds: Thresholds::ANY,
+            review_every: None,
+            revision: None,
         }
     }
 }
@@ -829,11 +843,14 @@ impl Engine {
         &self.0.pool
     }
 
-    /// Records the baselines due ([`Engine::take_baselines`]), sweeps what
-    /// is due and runs the jobs that are, every poll, until stopped: in as
-    /// many processes as the application runs, each baseline, each sweep
-    /// and each job taken by one. The three run apart, so that a long sweep
-    /// delays neither the jobs nor the baseline of a rule just activated.
+    /// Records the baselines due ([`Engine::take_baselines`]), tells the
+    /// rules what changed in their tables, sweeps what is due and runs the
+    /// jobs that are, every poll, until stopped: in as many processes as the
+    /// application runs, each baseline, each sweep and each job taken by
+    /// one. The four run apart, so that a long sweep delays neither the jobs
+    /// nor the baseline of a rule just activated. Sweeps run side by side, a
+    /// page of each owner's at a time, on half of the pool's connections and
+    /// four of them at most.
     ///
     /// # Errors
     ///
@@ -845,7 +862,7 @@ impl Engine {
         // rows — what it had not decided enters at the next tick — and a
         // batch of jobs once its jobs are done, so that none is left running.
         let stopping = run::Stop::on(stopped.clone());
-        let until = stopping.clone();
+        let (until, tending) = (stopping.clone(), stopping.clone());
         let recorder = self.every_poll(stopped.clone(), move |engine| {
             let until = until.clone();
             async move {
@@ -858,10 +875,19 @@ impl Engine {
         let sweeper = self.every_poll(stopped.clone(), move |engine| {
             let stopping = stopping.clone();
             async move {
-                if let Err(e) = engine.sweep_due_until(&stopping).await {
+                if let Err(e) = engine.sweep_due_until(&stopping, true).await {
                     tracing::warn!(
                         "automations: a sweep failed, and runs again at its next tick: {e}"
                     );
+                }
+                false
+            }
+        });
+        let teller = self.every_poll(stopped.clone(), move |engine| {
+            let tending = tending.clone();
+            async move {
+                if let Err(e) = engine.tend(&tending).await {
+                    tracing::warn!("automations: what changed could not be told to every rule, and is again: {e}");
                 }
                 false
             }
@@ -879,7 +905,7 @@ impl Engine {
         });
         Ok(Running {
             stop,
-            tasks: vec![recorder, sweeper, worker],
+            tasks: vec![recorder, sweeper, teller, worker],
         })
     }
 
@@ -916,8 +942,8 @@ impl Engine {
     }
 }
 
-/// The engine's baselines, sweeps and jobs, running: [`Running::stop`]
-/// stops them.
+/// The engine's baselines, sweeps and jobs, and what tells the rules of
+/// changes, running: [`Running::stop`] stops them.
 #[derive(Debug)]
 pub struct Running {
     stop: watch::Sender<bool>,
@@ -925,7 +951,7 @@ pub struct Running {
 }
 
 impl Running {
-    /// Stops once the row a sweep decides and the batch of jobs under way
+    /// Stops once the row each sweep decides and the batch of jobs under way
     /// are done: what a sweep had not decided enters at the next tick, and a
     /// baseline not read yet is recorded by the next engine that runs.
     pub async fn stop(self) {
@@ -1068,6 +1094,36 @@ impl Builder {
         self
     }
 
+    /// The most rows a backtest reads, over all its moments: 500 000 by
+    /// default. A period that reads more is refused ([`Error::Period`]). Where
+    /// the history has the subject's past, and for an event rule, those the
+    /// database answers are counted, not those it went through.
+    #[must_use]
+    pub fn most_backtest_rows(mut self, rows: u64) -> Self {
+        self.settings.most_backtest_rows = rows;
+        self
+    }
+
+    /// Reads every row of each sweep again once `every` passed since it last
+    /// did: what finds a change nothing noted. Never, unless told.
+    #[must_use]
+    pub fn review_every(mut self, every: Duration) -> Self {
+        self.settings.review_every = Some(every);
+        self
+    }
+
+    /// What the application's own code and SQL that decide a rule's rows
+    /// are at: a registered fact's function, a function a policy asks.
+    /// Another revision reads every row of each sweep once more. Without
+    /// one, a rule that reads a registered fact
+    /// ([`Facts::register_fact`](crate::Facts::register_fact)) reads every
+    /// row at each tick. The same in every process of one release.
+    #[must_use]
+    pub fn revision(mut self, revision: impl Into<String>) -> Self {
+        self.settings.revision = Some(revision.into());
+        self
+    }
+
     /// The confidences an AI condition's threshold may be, both ends
     /// included: from 0 to 1 by default. A rule saved with another is
     /// refused at `ask.threshold` ([`InvalidCode::Threshold`]); one saved
@@ -1177,6 +1233,8 @@ impl Builder {
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
             events: self.events,
             settings: self.settings,
+            turns: turns::Turns::default(),
+            beats: notes::Beats::default(),
         }))
     }
 }

@@ -1,5 +1,180 @@
 # Changelog
 
+## 0.28.0 — unreleased
+
+**Breaking: the schema's version 9.** A sweep reads the rows that changed
+since the last one, and those whose time came, where it read every row of
+its subject at every tick. A table says what changes in it once a migration
+of the application has it do so (`magic_automations.watch_table`). A rule
+that reads a table which does not is read as before, every row at every
+tick, but a page of 500 rows at a time: no statement of it is long.
+
+- **`magic_automations.watch_table(table, owner_column)`**, a function of
+  the schema, gives a table four triggers that note its changes in the
+  transaction that makes them: only of the columns an active sweep, or a
+  policy that decides which rows it sees, reads; and only while an engine
+  runs. A `TRUNCATE`, and a transaction under `REPEATABLE READ` or
+  `SERIALIZABLE`, which cannot tell, leave one note of each table they change
+  all the same. `magic_automations.unwatch_table(table)` takes them off. A rule whose
+  every table does so, the related ones and the lists its calculated facts
+  run over among them, is read whole once, and by its changes from then on.
+- **Time passes with no change to a row**: a condition that compares a date
+  with `now`, and a calculated fact's window of hours, days or weeks, say
+  when a row's answer next may change, and the row is read again then.
+- **What the rows do not say** the application does:
+  **`Engine::recheck_in(conn, owner)`**, in the transaction that changes what
+  an owner's rules may see, has each of its sweeps read every row once more;
+  a trigger of **`magic_automations.note_recheck`** does the same from the
+  table that decides it. **`Introspection::announces`** names the functions a
+  policy asks that the application tells of so: a rule over a table whose
+  policy asks any other, or another table, is read whole at every tick.
+  **`Builder::revision`** says what the application's own code is at, for
+  its registered facts, and **`Builder::review_every`** has every sweep read
+  all its rows now and then, whatever was noted.
+- **`View::over(schema, table, columns)`** says which table a view's rows
+  are, one each, so that what notes the table's changes notes the view's;
+  **`View::walked_by(columns)`** the order of its key an index of that table
+  serves.
+- **`Session::begin_keys`** sets a transaction up to list the keys of an
+  owner's rows, seen by the rule or not, so that a rule which sees few rows
+  of many does not read far for each page. Rows whose owner's column is null
+  are listed with them, and the role it sets must see those too. It does
+  nothing unless an application writes it, and is asked only for a table
+  watched with an owner's column.
+- **The linter**: **`Conventions::is_swept`** says which tables automations
+  sweep (none, unless told), and of those it finds
+  **`Finding::UnwatchedTable`** (`unwatched-table:`),
+  **`Finding::UnindexedWalk`** (`unindexed-walk:`) and
+  **`Finding::UntoldVisibility`** (`untold-visibility:`).
+  **`Table::is_watched`** says whether a table notes its changes.
+- **Sweeps run side by side**, a page of each owner's at a time, on half of
+  the pool's connections and four of them at most: a long one holds back no
+  other owner's.
+- **A row that cannot be read** no longer fails its whole sweep: the rest are
+  read and decided, and it is logged with its error (`Entry::Evaluated`) and
+  read again after a wait that grows up to an hour. The reads that look for it
+  go by the index of the table's key, for it not to fail those of other rows
+  of a small table, which the database reads whole. A run that finds 20 such
+  ends there, as failed. **One that took too long is logged with no key**
+  (`LogEntry::key` is `None`) unless this version of the rule fired for it: it
+  may be a row the rule does not see. Its key is in a warning of `tracing`. An
+  application that groups a run's entries by key meets one that is about a row
+  and says none; the Vue package's log says its error.
+- **The rows an event or a request names** are read so too: one that cannot be
+  read is logged, by its key, and the others are decided; when none could be,
+  the run fails. `Engine::handle` fails, for the event to be handed again,
+  while any of its rows took too long, and not for one whose value cannot be
+  computed with. After 5 times or more over an hour or more the event is
+  given up, so as not to hold back those after it: `Engine::handle` answers
+  `Ok`, and the run ends `RunOutcome::Failed`. An application that counted on
+  an event being handed until it goes well looks for those runs.
+  `jetstream::Listener` waits a minute before it hands such an event again,
+  doubling, up to 30; after any other failure, a second to a minute, as
+  before.
+- **Baselines and `Engine::count_holding`** read by pages too. A row whose
+  condition cannot be computed is recorded as in the state, and the rest of
+  the baseline goes on; one that finds 20 such, or that could read no other,
+  fails as before.
+- **`Engine::backtest`** reads by pages where the history has no past of the
+  subject, and **`Builder::most_backtest_rows`** (500,000) bounds what it
+  reads over all its moments.
+- **`Engine::backlog`**: how many changes wait to be told to the rules, near
+  none while an engine runs.
+- **Schema version 9** (`engine::SCHEMA_VERSION`, `engine::migration(9)`):
+  the tables `links`, `watching`, `pending`, `spread` and `due`, the functions
+  above, and columns of `rules` and `engine`. `Engine::prune` takes away what
+  was kept for sweeps that no longer run; it does not count it.
+- **`testkit`**: **`plans`** and **`blocks`** say how the database runs each
+  statement a changed row has a sweep run, and how much it read — what an
+  application's own test holds to the same figure in a small database and a
+  large one; **`noted`** says whether a rule is read by its changes. `hold`
+  and `release` have the row read at the next sweep.
+
+What it does not do:
+
+- **Some rules are still read whole at every tick**, by pages: over a view
+  that joins, groups or says no table, or a continuous aggregate; over a
+  table without the triggers; over one whose policy or view reads another
+  table, the time, or a function not announced; with `now` in an
+  aggregation's filter, or in a comparison other than of a date moved by a
+  constant; with a window of hours or days, or a time and no window, over a
+  `timestamp` without time zone in a named zone; with a registered fact and
+  no `Builder::revision`.
+- **Some changes have a rule read whole once**: an activation; an edit of its
+  condition or its subject; a shared or owner's fact it reads, or a policy,
+  defined anew; a related row that over 50,000 rows hang from; over 50,000
+  changes waiting for it; a `TRUNCATE`; half an hour with no engine running.
+- **Reading one row still costs what its facts do**: a sum with no window
+  over a customer's orders reads them all each time one arrives.
+- **Triggers do not see everything.** TimescaleDB's `drop_chunks` and
+  retention, `session_replication_role = replica`, `DISABLE TRIGGER`, and a
+  statement on a partition rather than its table leave no note: call
+  `Engine::recheck_in` after one, or set `Builder::review_every`.
+- **In the hour a zone's clock is set back across midnight**, a condition over
+  dates may be read late, until the row changes or is read whole.
+
+What changes for a rule:
+
+- **A row that enters the state while its baseline is read** may be taken for
+  one that was in it already, until the page it is on is read. Before, it
+  was until the read began.
+- **A statement that reads a rule's rows is given 5 seconds**, where it had
+  no limit: one that takes longer is made again of fewer rows, down to one,
+  and a single row that takes longer is logged as one that cannot be read, and
+  read again later, or given up with its event, as above.
+- **A row whose key holds a moment is found again** by what keeps its key as
+  text, a follow-up among them: it was logged as one that could not be read.
+- **A key that is no value of its column's enum is refused** by the database
+  (`22P02`), and so cannot be read; it was one there is no row of.
+- **A window of hours over a `timestamp` without time zone** is read; the
+  database refused its statement.
+- **The rules of an owner may interleave** while the AI answers one of them:
+  another's page is read and decided meanwhile. One sweep of a rule at a time
+  is still all there is.
+- **`Engine::backtest` is refused** (`Error::Period`) for a period that reads
+  over `Builder::most_backtest_rows`, or whose rows take too long to read at
+  one moment: test a shorter one.
+- **`Engine::explain`** still explains a read of every row, which a rule read
+  by its changes does not make: what it costs is what such a rule costs once.
+
+Upgrading:
+
+- **The schema.** A build of 0.28 refuses a database at version 8, and a
+  build of 0.27 one at version 9. `engine::install` runs the step by itself;
+  an application that runs the engine's steps in migrations of its own adds
+  one running `engine::migration(9)`. Stop the processes of the earlier build
+  first. Nothing fires for the upgrade: what each rule held stands, and its
+  next sweep reads every row, by pages. There is no step back.
+- **The tables.** Nothing is lighter until they say what changes. In a
+  migration after the engine's own, run by the owner of the tables and, as
+  the functions are granted to nobody, as the role that made the schema or
+  one it grants `EXECUTE` on them and `USAGE` on the schema to:
+
+  ```sql
+  SELECT magic_automations.watch_table('customers', 'tenant_id');
+  SELECT magic_automations.watch_table('districts');  -- shared by every owner
+  ```
+
+  The column's text must be what the application gives as a rule's owner.
+  The triggers of a table whose columns no active sweep reads cost it a
+  lookup a statement. Renaming a table asks for `watch_table` again.
+- **The indexes.** A table swept needs one that leads with its owner's column
+  and its key, and a list a calculated fact runs over one that leads with its
+  foreign key, as before. Say `Conventions::is_swept` and the linter names
+  those missing.
+- **Views and policies.** Declare `View::over` for a view of one table, and
+  `Introspection::announces` for each function a policy asks, once whatever
+  changes its answer calls `Engine::recheck_in` or has a `note_recheck`
+  trigger. Announced and not told, a rule misses what changed.
+- **Who a rule reads as.** An application whose `Session` reads as somebody
+  calls `Engine::recheck_in` when it changes who, or what they may see.
+- **Registered facts.** Set `Builder::revision` to what changes with their
+  code — the release's version, say — the same in every process.
+- **An application that calls `Engine::sweep_due` itself** needs nothing new:
+  it tells the rules what changed first.
+- **Tests.** Call `testkit::hold` and `testkit::release` as before. A test
+  that read the plan of a sweep's statement asks `testkit::plans`.
+
 ## 0.27.0 — 2026-12-31
 
 **Breaking: the schema's version 8**, a new argument of `Engine::activate`,
