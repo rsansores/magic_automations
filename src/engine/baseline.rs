@@ -698,7 +698,13 @@ impl Engine {
         let (mut any, mut stuck, mut failed) = (false, 0, None);
         loop {
             // Given back with each page, for others to read between two.
-            let _slot = self.0.turns.slot(self.pool()).await;
+            // A count waits for its owner's turn too, as it may be asked for
+            // any number of times; a baseline does not, for a slow one to
+            // hold back none of its owner's other rules.
+            let (_turn, _slot) = match reads.records {
+                true => (None, Some(self.0.turns.slot(self.pool()).await)),
+                false => (Some(self.0.turns.of(self.pool(), &rule.owner).await), None),
+            };
             let (now, size) = (self.now(), pace.size);
             let mut reading = Reading::by(run, self.pool()).await?;
             let from = (after.as_deref(), size);

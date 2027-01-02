@@ -313,6 +313,7 @@ impl Engine {
         if entering && as_of && !moments.is_empty() {
             let only = condition_of(definition);
             let condition = only.condition.as_deref();
+            let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
             let (rows, _) = self
                 .read_as_of(&rule, &only, condition, &Scope::All, from, &around)
                 .await
@@ -331,6 +332,7 @@ impl Engine {
                     .await
                     .map_err(too_slow)?,
                 None => {
+                    let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
                     let (rows, _) = self
                         .read_as_of(
                             &rule,
@@ -415,6 +417,8 @@ impl Engine {
         let mut after: Option<Vec<Value>> = None;
         loop {
             let size = reads.pace.size;
+            // Given back with each page, for others to read between two.
+            let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
             let mut conn = self.pool().acquire().await?;
             let from = (after.as_deref(), size);
             let page = self.page_at(&mut conn, rule, query, from, when).await;
@@ -592,16 +596,20 @@ impl Engine {
             .in_time_zone(&rule.definition.time_zone)
             .map_err(|e| Invalid::new(InvalidCode::TimeZone, "time_zone", e.to_string()))?;
         let timeout_ms = timeout.as_millis().clamp(1, i32::MAX as u128);
+        let _turn = self.0.turns.of(self.pool(), &rule.owner).await;
         let mut tx = self.pool().begin().await?;
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *tx)
             .await?;
         self.0.session.begin(&mut tx, &rule).await?;
         crate::role::holds_row_security(&mut tx, None).await?;
-        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-            .bind(format!("{timeout_ms}ms"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT set_config('statement_timeout', $1, true), \
+                    set_config('max_parallel_workers_per_gather', '0', true)",
+        )
+        .bind(format!("{timeout_ms}ms"))
+        .execute(&mut *tx)
+        .await?;
         match query.explain(&mut *tx, &Scope::All, &at).await {
             Ok(plan) => {
                 tx.rollback().await?;

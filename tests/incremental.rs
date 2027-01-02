@@ -2338,3 +2338,149 @@ async fn a_backtest_reads_no_more_rows_than_it_may(pool: PgPool) {
     let refused = fewer.build().backtest(rule, from, to).await;
     assert!(matches!(refused, Err(Error::Period(_))), "{refused:?}");
 }
+
+/// A policy's function that `body` is of, asked of every row a rule reads.
+fn asked_of_rows(body: &str) -> String {
+    format!(
+        "CREATE FUNCTION asked(p_id bigint) RETURNS boolean
+         LANGUAGE plpgsql STABLE SECURITY DEFINER AS $$ BEGIN {body} RETURN true; END $$;
+         CREATE POLICY asked ON customers AS RESTRICTIVE TO automations_reader
+             USING (asked(id));
+         UPDATE customers SET balance = 60 WHERE id = 3;"
+    )
+}
+
+/// Every way a rule's rows are read holds the database to a few seconds a
+/// statement, and to one of its processors.
+#[sqlx::test(migrations = false)]
+async fn whatever_reads_rows_is_held_to_its_time_and_to_one_processor(pool: PgPool) {
+    let held = asked_of_rows(
+        "IF current_setting('max_parallel_workers_per_gather') <> '0'
+            OR (SELECT setting::int NOT BETWEEN 1 AND 5000 FROM pg_settings
+                 WHERE name = 'statement_timeout') THEN
+             RAISE EXCEPTION 'nothing holds this read' USING ERRCODE = '22012';
+         END IF;",
+    );
+    let shop = Shop::with(pool, &held).await;
+    let engine = &shop.engine;
+    let (_, recorded) = shop.recorded(when("balance > 50")).await;
+    assert_eq!(recorded, 1, "a baseline");
+
+    let sweep = shop.rule(when("balance > 50")).await;
+    assert_eq!(shop.sweep(sweep).await, [3], "a sweep");
+    assert_eq!(engine.count_holding(sweep).await.unwrap(), 1, "a count");
+    let (from, to) = (shop.now() - Days::days(3), shop.now());
+    let test = engine.backtest(sweep, from.into(), to.into()).await;
+    assert_eq!(test.unwrap().firings.len(), 1, "a test");
+    let longest = Duration::from_secs(5);
+    let explained = engine.explain(sweep, shop.now().into(), longest).await;
+    assert!(explained.unwrap().plan.is_some(), "a plan");
+
+    let told = when_told("balance > 50").action(Action::FollowUp {
+        after: engine::Interval::days(1),
+        recheck: None,
+        then: vec![Action::notify("sales", "Look again", "-")],
+    });
+    let told = shop.rule(told).await;
+    let event = Event::new("a", "e1", "customer.owes.v1", json!({"id": 3}));
+    let runs = engine.handle(&event).await.unwrap();
+    let log = engine.log(runs[0]).await.unwrap();
+    assert_eq!(fired(&log), [3], "an event");
+    let run = engine
+        .run(told, vec![vec![Value::Int(3)]], "r1", None)
+        .await;
+    let log = engine.log(run.unwrap()).await.unwrap();
+    assert_eq!(fired(&log), [3], "a request");
+
+    shop.advance(Duration::from_secs(25 * 60 * 60));
+    while engine.work().await.unwrap() > 0 {}
+    let log = engine.rule_log(told, None, 100).await.unwrap();
+    let still = log.iter().filter(|e| {
+        matches!(&e.entry, Entry::Action { outcome, .. } if *outcome == engine::Outcome::StillHolds)
+    });
+    assert_eq!(still.count(), 2, "a follow-up: {log:?}");
+}
+
+/// However much an owner asks for at once, by whatever way, the database
+/// reads two things for it at most: a page, and the rows something names. Its
+/// baselines are not among them: a slow one holds back none of the others.
+#[sqlx::test(migrations = false)]
+async fn an_owner_has_two_reads_at_once_whatever_it_asks_for(pool: PgPool) {
+    let mut shop = Shop::with(pool, &asked_of_rows("PERFORM pg_sleep(0.01);")).await;
+    let apart = (*shop.pool.connect_options()).clone();
+    let many = sqlx::postgres::PgPoolOptions::new().max_connections(16);
+    shop.pool = many.connect_with(apart.clone()).await.unwrap();
+    shop.again().await;
+    let told = shop.rule(when_told("balance > 50")).await;
+    let mut swept = Vec::new();
+    for _ in 0..3 {
+        swept.push(shop.rule(when("balance > 50")).await);
+    }
+    let (from, to) = (shop.now() - Days::days(2), shop.now());
+    let mut asked = tokio::task::JoinSet::new();
+    for n in 0..8 {
+        let (engine, rule) = (shop.engine.clone(), swept[n % 3]);
+        asked.spawn(async move {
+            let ids: Vec<_> = (1..=12).collect();
+            let event = Event::new("a", format!("e{n}"), "customer.owes.v1", json!({"id": ids}));
+            let keys = ids.iter().map(|id| vec![Value::Int(*id)]).collect();
+            let request = format!("r{n}");
+            let longest = Duration::from_secs(5);
+            let (event, run, count, test, plan, sweep) = tokio::join!(
+                engine.handle(&event),
+                engine.run(told, keys, &request, None),
+                engine.count_holding(rule),
+                engine.backtest(rule, from.into(), to.into()),
+                engine.explain(rule, to.into(), longest),
+                engine.sweep(rule),
+            );
+            event.unwrap();
+            run.unwrap();
+            count.unwrap();
+            test.unwrap();
+            plan.unwrap();
+            assert!(
+                matches!(sweep, Ok(_) | Err(Error::Sweeping(_))),
+                "{sweep:?}"
+            );
+        });
+    }
+    let mut look = <PgConnection as sqlx::Connection>::connect_with(&apart)
+        .await
+        .unwrap();
+    let (mut most, mut looks) = (0, 0);
+    while !asked.is_empty() {
+        let reading: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event = 'PgSleep'",
+        )
+        .fetch_one(&mut look)
+        .await
+        .unwrap();
+        (most, looks) = (most.max(reading), looks + 1);
+        while let Some(done) = asked.try_join_next() {
+            done.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    assert_eq!(most, 2, "in {looks} looks");
+}
+
+/// A row that would take the database ten minutes to read is given up after
+/// a few seconds, and nothing goes on reading it.
+#[sqlx::test(migrations = false)]
+async fn a_read_that_never_ends_is_cut_short(pool: PgPool) {
+    let body = "IF p_id = 3 THEN PERFORM pg_sleep(600); END IF;";
+    let shop = Shop::with(pool, &asked_of_rows(body)).await;
+    let told = shop.rule(when_told("balance > 50")).await;
+    let event = Event::new("a", "e1", "customer.owes.v1", json!({"id": 3}));
+    let began = std::time::Instant::now();
+    assert!(shop.engine.handle(&event).await.is_err());
+    // It is read twice: once alone, for another may have been what failed.
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert_eq!(shop.acted(told).await, [""; 0]);
+    let goes_on = "SELECT count(*) FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event = 'PgSleep'";
+    assert_eq!(shop.count(goes_on).await, 0);
+}

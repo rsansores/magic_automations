@@ -303,11 +303,12 @@ impl Engine {
             owned: &owned,
             past: None,
         };
+        let _turn = self.0.named.of(self.pool(), &rule.owner).await;
         self.read_as_of(rule, definition, condition, scope, at, &around)
             .await
     }
 
-    /// The same, `around` as given.
+    /// The same, `around` as given, in the turn of whoever asks.
     pub(crate) async fn read_as_of(
         &self,
         rule: &Rule,
@@ -329,7 +330,7 @@ impl Engine {
     /// The transaction `rule` reads in, on `conn`, as its session sets it
     /// up. One of `run` bears its name in the database ([`reading::name`]),
     /// and whatever is read in it is read as of one moment. No statement of
-    /// it takes longer than [`LONGEST_READ`].
+    /// it takes longer than [`LONGEST_READ`], nor is shared among processors.
     pub(crate) async fn opened<'c>(
         &self,
         conn: &'c mut PgConnection,

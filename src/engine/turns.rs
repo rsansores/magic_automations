@@ -1,6 +1,8 @@
 //! Whose page is read next. Every sweep and baseline reads a page at a time,
 //! and waits for its turn before each: an owner with much to read delays
-//! another by the pages in hand, never by all it has.
+//! another by the pages in hand, never by all it has. So does whatever else
+//! reads a rule's rows: none is read without a turn, and a process never has
+//! the database read more at once than it has slots.
 
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -11,10 +13,18 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// application's pool, and they leave it half of a smaller one.
 const AT_ONCE: u32 = 4;
 
+/// How many reads for an event, a request or a job there are at once, at
+/// most, and a quarter of a smaller pool's connections: beside the pages, for
+/// a long sweep not to hold back what just happened.
+const AT_ONCE_NAMED: u32 = 2;
+
 /// Whose page is read next: one owner after another, whatever each has to
 /// read.
-#[derive(Default)]
 pub(crate) struct Turns {
+    /// How many slots there are, at most, and for how many connections of
+    /// the pool there is one.
+    most: u32,
+    per: u32,
     slots: OnceLock<Arc<Semaphore>>,
     /// The turn of each owner that holds it or waits for it.
     owners: Mutex<HashMap<String, Weak<Semaphore>>>,
@@ -30,6 +40,25 @@ pub(crate) struct Turn {
 }
 
 impl Turns {
+    /// Those of what reads a page at a time.
+    pub(crate) fn of_pages() -> Turns {
+        Turns::new(AT_ONCE, 2)
+    }
+
+    /// Those of what reads the rows it is told of.
+    pub(crate) fn of_named() -> Turns {
+        Turns::new(AT_ONCE_NAMED, 4)
+    }
+
+    fn new(most: u32, per: u32) -> Turns {
+        Turns {
+            most,
+            per,
+            slots: OnceLock::new(),
+            owners: Mutex::default(),
+        }
+    }
+
     /// Waits for `owner`'s turn, then for a slot: first come, first served.
     pub(crate) async fn of(&self, pool: &PgPool, owner: &str) -> Turn {
         let owner = acquired(self.owner(owner)).await;
@@ -42,8 +71,8 @@ impl Turns {
     /// Waits for a slot alone: a baseline's page, a batch of notes.
     pub(crate) async fn slot(&self, pool: &PgPool) -> OwnedSemaphorePermit {
         let slots = self.slots.get_or_init(|| {
-            let half = pool.options().get_max_connections() / 2;
-            Arc::new(Semaphore::new(half.clamp(1, AT_ONCE) as usize))
+            let share = pool.options().get_max_connections() / self.per;
+            Arc::new(Semaphore::new(share.clamp(1, self.most) as usize))
         });
         acquired(Arc::clone(slots)).await
     }
@@ -86,7 +115,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_has_one_turn_and_leaves_the_other_slots() {
-        let (turns, pool) = (Turns::default(), pool(4));
+        let (turns, pool) = (Turns::of_pages(), pool(4));
         let one = turns.of(&pool, "acme").await;
         assert!(waits(&turns, &pool, "acme").await, "its turn is taken");
         // One that waits for its owner's turn holds no slot.
@@ -100,8 +129,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_pool_of_one_has_a_slot_and_a_large_one_four() {
-        for (connections, slots) in [(1, 1), (3, 1), (5, 2), (100, 4)] {
-            let (turns, pool) = (Turns::default(), pool(connections));
+        let pages = [(1, 1), (3, 1), (5, 2), (100, 4)].map(|of| (Turns::of_pages(), of));
+        let named = [(1, 1), (7, 1), (8, 2), (100, 2)].map(|of| (Turns::of_named(), of));
+        for (turns, (connections, slots)) in pages.into_iter().chain(named) {
+            let pool = pool(connections);
             let mut held = Vec::new();
             for i in 0..slots {
                 assert!(!waits(&turns, &pool, "free").await, "{connections}: {i}");
@@ -113,7 +144,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_nobody_waits_for_is_forgotten() {
-        let (turns, pool) = (Turns::default(), pool(4));
+        let (turns, pool) = (Turns::of_pages(), pool(4));
         for owner in ["a", "b", "c"] {
             drop(turns.of(&pool, owner).await);
         }

@@ -446,6 +446,8 @@ struct Inner {
     settings: Settings,
     /// Whose page its sweeps and baselines read next.
     turns: turns::Turns,
+    /// Whose rows are read next of those an event, a request or a job names.
+    named: turns::Turns,
     /// When it last did what it does now and then.
     beats: notes::Beats,
 }
@@ -1233,7 +1235,8 @@ impl Builder {
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
             events: self.events,
             settings: self.settings,
-            turns: turns::Turns::default(),
+            turns: turns::Turns::of_pages(),
+            named: turns::Turns::of_named(),
             beats: notes::Beats::default(),
         }))
     }

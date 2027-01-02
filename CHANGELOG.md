@@ -50,6 +50,17 @@ tick, but a page of 500 rows at a time: no statement of it is long.
 - **Sweeps run side by side**, a page of each owner's at a time, on half of
   the pool's connections and four of them at most: a long one holds back no
   other owner's.
+- **What a rule's reads may take of the database** is bounded, whatever reads
+  them. No statement takes over 5 seconds, nor more than one processor
+  (`max_parallel_workers_per_gather` is 0 in the engine's transactions). The
+  rows of sweeps, baselines, `Engine::count_holding`, `Engine::backtest` and
+  `Engine::explain` are read in those same slots, and the rows an event, a
+  request or a follow-up names in others, a quarter of the pool's connections
+  and two of them at most. An owner has one of each at once, its baselines
+  aside: what it asks beyond waits, and holds no connection as it does. So an engine has the
+  database read six things at once at most. After a read of a second or more a
+  sweep rests three times as long, up to 15 seconds. All of it is an engine's:
+  two processes may read twice as much.
 - **A row that cannot be read** no longer fails its whole sweep: the rest are
   read and decided, and it is logged with its error (`Entry::Evaluated`) and
   read again after a wait that grows up to an hour. The reads that look for it

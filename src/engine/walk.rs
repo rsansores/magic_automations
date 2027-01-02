@@ -31,7 +31,10 @@ const AT_ONCE: u32 = 4;
 
 /// How many times what a page took it then rests, and how long at most.
 const RESTS: u32 = 3;
-const LONGEST_REST: Duration = Duration::from_secs(1);
+const LONGEST_REST: Duration = Duration::from_secs(15);
+
+/// How long a read takes that is rested after at once, the first too.
+const LONG: Duration = Duration::from_secs(1);
 
 /// How long a row that could not be read waits to be read again, at most.
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
@@ -159,7 +162,7 @@ fn next_of(row: &Row, enters: bool, now: SystemTime) -> Option<Filed> {
 
 /// How long a walk rests after `pages` pages, the last of which took `took`.
 fn rest_after(pages: u32, took: Duration) -> Duration {
-    if pages < AT_ONCE {
+    if pages < AT_ONCE && took < LONG {
         return Duration::ZERO;
     }
     (took * RESTS).min(LONGEST_REST)
@@ -221,13 +224,16 @@ impl Engine {
     ) -> Result<Result<Look, RunOutcome>, Error> {
         let mut look = Look::default();
         let mut left = keys.as_slice();
+        let mut rest = Duration::ZERO;
         while !left.is_empty() {
             // The first is read in the turn there is.
-            if let Some(ended) = self.turn_over(course, Duration::ZERO).await? {
+            if let Some(ended) = self.turn_over(course, rest).await? {
                 return Ok(Err(ended));
             }
             let some = &left[..left.len().min(course.size as usize)];
+            let started = Instant::now();
             let rows = self.looked(course, query, some, now).await;
+            rest = rest_after(0, started.elapsed());
             course.used = course.sweep;
             match rows {
                 Ok(rows) => {
@@ -275,6 +281,11 @@ impl Engine {
             return Ok(Vec::new());
         }
         let rule = course.rule;
+        // A sweep has its own.
+        let _turn = match course.sweep {
+            true => None,
+            false => Some(self.0.named.of(self.pool(), &rule.owner).await),
+        };
         let mut conn = self.pool().acquire().await?;
         let mut tx = self.opened(&mut conn, rule, None).await?;
         if course.size < PAGE {
@@ -848,7 +859,11 @@ mod tests {
         assert_eq!(rest_after(1, took), Duration::ZERO);
         assert_eq!(rest_after(3, took), Duration::ZERO);
         assert_eq!(rest_after(4, took), Duration::from_millis(300));
-        assert_eq!(rest_after(9, Duration::from_secs(5)), LONGEST_REST);
+        assert_eq!(
+            rest_after(0, Duration::from_secs(1)),
+            Duration::from_secs(3)
+        );
+        assert_eq!(rest_after(9, Duration::from_secs(50)), LONGEST_REST);
     }
 
     #[test]

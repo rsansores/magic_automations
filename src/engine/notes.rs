@@ -82,12 +82,15 @@ impl Last {
 }
 
 /// Has every statement after this one, in the transaction `conn` is in, take
-/// `longest` at most, unless they are held to less already.
+/// `longest` at most, unless they are held to less already; and none of them
+/// more than one of the database's processors.
 pub(crate) async fn limit(conn: &mut PgConnection, longest: Duration) -> Result<(), sqlx::Error> {
     let millis = i64::try_from(longest.as_millis()).unwrap_or(i64::MAX);
     sqlx::query(
-        "SELECT set_config('statement_timeout', $1, true) FROM pg_settings \
-         WHERE name = 'statement_timeout' AND (setting::bigint = 0 OR setting::bigint > $2)",
+        "SELECT set_config('max_parallel_workers_per_gather', '0', true), \
+                CASE WHEN setting::bigint = 0 OR setting::bigint > $2 \
+                     THEN set_config('statement_timeout', $1, true) END \
+         FROM pg_settings WHERE name = 'statement_timeout'",
     )
     .bind(format!("{millis}ms"))
     .bind(millis)
